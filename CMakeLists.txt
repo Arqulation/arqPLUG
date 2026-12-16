@@ -70,3 +70,10 @@ endif()
 add_executable(coretest tests/coretest.c)
 target_include_directories(coretest PRIVATE arqulators/libretro)
 target_link_libraries(coretest ZLIB::ZLIB dl)
+
+# The µ'nSP against its manual, once for each instruction set
+foreach(isa 10 11 12)
+	add_executable(unsptest${isa} tests/unsptest.c)
+	target_include_directories(unsptest${isa} PRIVATE src)
+	target_compile_definitions(unsptest${isa} PRIVATE UNSP_ISA=${isa})
+endforeach()

@@ -4,7 +4,18 @@ Where sources disagree, numbered. Each stays open until a manual, a datasheet or
 settles it, or Jake decides it (under Decided, with why); none is settled quietly. Emulators are not
 evidence (Arqulators' docs/STRUCTURE.md).
 
-Nothing yet.
+1. **µ'nSP points the Programmer's Guide (V2.6) leaves unclear.** The core takes the reading
+   below for each; a hardware test or a game that depends on one settles it.
+   - POP sets N and Z from the last register popped (page 69's note). The core reads POP as a run
+     of LOADs, so a popped PC leaves the flags alone and RETF's flags are the popped SR's.
+   - `Rd = [Rd++]`: the core lets the loaded word win over the pointer's step.
+   - MULS: both pointers move on N words. Figure 1.29's text lost its layout and may say otherwise.
+   - Interrupt entry takes 8 cycles on every ISA. Only 1.2's figure gives a number.
+   - The OR forms of 1.2's multi-cycle shifts (ASROR, LSLOR, LSROR) leave C alone. The plain forms
+     put the last bit shifted out in C, but the page names only ROL and ROR.
+   - Encodings an ISA doesn't define run as 2-cycle no-ops.
+   - SBC, NEG and XOR's opcodes (3, 6, 8) come from Table 1.9's order alone. The other ALU opcodes
+     are confirmed by Sunplus's startup code and its assembled objects.
 
 ## Decided
 
