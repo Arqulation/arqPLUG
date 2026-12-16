@@ -17,14 +17,14 @@ struct PlugFamilyInfo {
 	const char* name;       // the chip family, as a message names it
 	unsigned width, height; // its screen
 	double fps;
-	unsigned soundRate;     // its sound's samples a second
+	double soundRate;       // its sound's samples a second
 };
 
 const struct PlugFamilyInfo* plugFamilyInfo(enum PlugFamily family);
 
 #define PLUG_MAX_WIDTH 640
 #define PLUG_MAX_HEIGHT 480
-#define PLUG_SOUND_FRAMES 2048 // the most one frame makes (48000 / 50 is 960)
+#define PLUG_SOUND_FRAMES 2048 // the most one frame makes (SPG2xx's 70312.5 Hz / 60 is 1172)
 
 // The buttons, as bits of Plug.buttons: a pad as the RetroPad has it, which each board maps to its own
 // controller (its stick, its buttons, its Menu or Pause).

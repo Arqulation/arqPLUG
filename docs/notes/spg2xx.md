@@ -130,3 +130,54 @@ copies at once.
 ### The screen
 
 320 by 240 shown of 262 lines, 60 Hz. Vertical blank begins at line 240. The CPU runs at 27 MHz.
+
+### Sound (0x3000–0x37ff)
+
+- **Layout.** Channel registers start at `0x3000 + 16×n` and phase registers at `0x3200 + 16×n`,
+  for 16 channels. The block's own registers start at `0x3400`.
+- **Channel registers.**
+  - 0: wave address, low 16 bits.
+  - 1: mode. Bits 0–5 hold the wave address's top bits and bits 6–11 the loop address's.
+    Bits 12–13 are the tone mode: 0 means the program writes samples, 1 plays once, 2 loops.
+    Bit 14 selects 16-bit samples and bit 15 ADPCM.
+  - 2: loop address, low 16 bits.
+  - 3: volume (bits 0–6) and pan (bits 8–14).
+  - 4: envelope step, a sign (bit 7) and a target (bits 8–14).
+  - 5: the envelope's level, EDD (bits 0–6), and its count (bits 8–15).
+  - 6: count load (bits 0–7), repeat (bit 8) and repeat count (bits 9–15).
+  - 7: the envelope address's top bits.
+  - 8: envelope address.
+  - 9: previous sample. 11: current sample, offset binary.
+  - 10: envelope loop offset (bits 0–8) and ramp-down step (bits 9–15).
+  - 13: 3.6-bit ADPCM (bit 15).
+- **Phase registers.**
+  - 0 and 4: the phase, 19 bits. The channel moves on by phase/2^17 samples per output sample.
+  - 3: the ramp-down clock.
+- **The block's registers.**
+  - 0: channel enable. 1: main volume. 2 and 3: FIQ enable and status.
+  - 4 and 5: the beat base and beat count. In register 5, bit 15 enables the beat interrupt and
+    bit 14 is its status; writing 1 to bit 14 clears it.
+  - 6–9: envelope clocks, 4 bits a channel.
+  - 10: ramp down. 11: stopped (write 1 to clear). 13: control (bit 9 turns off interpolation,
+    bits 6–7 set the mix level). 15: channel status (read only).
+  - 16 and 17: wave in. 21: manual envelope.
+- **Mixing.**
+  - The block makes one sample every 384 CPU cycles (70312.5 Hz).
+  - Each playing channel steps by its phase. Samples between steps are interpolated linearly,
+    scaled by EDD/128, then panned.
+  - A word of 0xFFFF (0xFF for 8-bit samples) ends a one-shot or jumps a loop to its loop address.
+    8-bit samples play the low byte first.
+  - ADPCM is IMA ADPCM, four bits a sample, low nibble first. A looped ADPCM sample plays on as
+    PCM after the jump.
+  - 3.6-bit ADPCM starts each block of 8 words with a header word: a shift in bits 0–3 and a
+    signed predictor in bits 4–9.
+- **Envelopes.**
+  - Every 4 to 8192 samples, set by the channel's clock, the count runs down.
+  - At zero, EDD moves by the step toward the target. A falling envelope that reaches 0 stops the
+    channel.
+  - At the target, the next step and load words are read from memory.
+- **Ramp down.** EDD falls by the ramp step every 13×4 to 13×8192 samples, until the channel stops.
+- **Interrupts.**
+  - The beat counter counts samples down from the beat base, then counts down the beat count. At
+    zero it raises IRQ4.
+  - Each channel with its FIQ enabled raises the FIQ at its sample rate.

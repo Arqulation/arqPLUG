@@ -6,7 +6,8 @@
 // Loads a set (its parent's archive beside it for a split clone) and runs it for a number of frames,
 // printing a CRC of each frame's picture and, at the end, of all the sound, and writes the last picture
 // as a PPM. PLUG_PPM_EVERY=n with a picture name writes every nth frame as <name>-<frame>.ppm too;
-// PLUG_REGIONS=1 prints each region the set loaded, its size and its CRC.
+// PLUG_REGIONS=1 prints each region the set loaded, its size and its CRC; PLUG_WAV=file writes the
+// sound as a WAV.
 #include "plug.h"
 
 #include <stdio.h>
@@ -27,6 +28,26 @@ static bool writePicture(const char* path) {
 		fwrite(rgb, 1, 3, out);
 	}
 	return fclose(out) == 0;
+}
+
+static void put32(uint8_t* p, uint32_t v) {
+	p[0] = (uint8_t) v;
+	p[1] = (uint8_t) (v >> 8);
+	p[2] = (uint8_t) (v >> 16);
+	p[3] = (uint8_t) (v >> 24);
+}
+
+// A 16-bit stereo WAV's header for `bytes` of samples
+static void wavHeader(FILE* out, uint32_t bytes) {
+	uint32_t const rate = (uint32_t) (plugFamilyInfo(plug.family)->soundRate + 0.5);
+	uint8_t h[44] = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
+		              0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a' };
+	put32(h + 4, 36 + bytes);
+	put32(h + 24, rate);
+	put32(h + 28, rate * 4);
+	put32(h + 40, bytes);
+	fseek(out, 0, SEEK_SET);
+	fwrite(h, 1, sizeof h, out);
 }
 
 int main(int argc, char** argv) {
@@ -50,11 +71,19 @@ int main(int argc, char** argv) {
 	const char* const every = getenv("PLUG_PPM_EVERY");
 	unsigned long const step = every ? strtoul(every, NULL, 10) : 0;
 	uLong sound = crc32(0, Z_NULL, 0);
+	FILE* const wav = getenv("PLUG_WAV") ? fopen(getenv("PLUG_WAV"), "wb") : NULL;
+	uint32_t wavBytes = 0;
+	if (wav) {
+		wavHeader(wav, 0);
+	}
 	for (unsigned long f = 0; f < frames; f++) {
 		plugRunFrame(&plug);
 		uLong const picture = crc32(0, (const Bytef*) plug.picture, (uInt) (plug.width * plug.height * sizeof(uint32_t)));
 		sound = crc32(sound, (const Bytef*) plug.sound, (uInt) (plug.soundFrames * 2 * sizeof(int16_t)));
 		printf("%lu %08lx\n", f, picture);
+		if (wav) {
+			wavBytes += (uint32_t) fwrite(plug.sound, 4, plug.soundFrames, wav) * 4;
+		}
 		if (step && argc > 3 && (f + 1) % step == 0) {
 			char name[4096];
 			snprintf(name, sizeof name, "%s-%05lu.ppm", argv[3], f + 1);
@@ -62,6 +91,10 @@ int main(int argc, char** argv) {
 		}
 	}
 	printf("sound %08lx\n", sound);
+	if (wav) {
+		wavHeader(wav, wavBytes);
+		fclose(wav);
+	}
 	bool const ok = argc <= 3 || writePicture(argv[3]);
 	plugUnload(&plug);
 	return ok ? 0 : 1;

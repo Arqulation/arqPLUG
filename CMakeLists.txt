@@ -15,6 +15,7 @@ set(CORE_SOURCES
 	src/sets.c
 	src/i2cmem.c
 	src/spg2xx/spg2xx.c
+	src/spg2xx/sound.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")

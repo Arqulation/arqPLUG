@@ -7,6 +7,7 @@
 #include "../unsp/unsp.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Sunplus's SPG2xx: the µ'nSP with its video, timers, ports and DMA, and the board around it (the ROM
@@ -19,14 +20,37 @@ struct SpgTick {
 	uint64_t next, period; // period 0: stopped
 };
 
-enum { SPG_TICK_4096, SPG_TICK_TMB1, SPG_TICK_TMB2, SPG_TICK_TIMER_A, SPG_TICK_TIMER_B, SPG_TICKS };
+enum { SPG_TICK_4096, SPG_TICK_TMB1, SPG_TICK_TMB2, SPG_TICK_TIMER_A, SPG_TICK_TIMER_B, SPG_TICK_SOUND, SPG_TICKS };
+
+// The sound block: 16 channels playing 8-bit, 16-bit or ADPCM samples from memory, each through an
+// envelope and a pan, mixed at 70312.5 Hz (a sample every 384 CPU cycles)
+enum { SPG_SOUND_CYCLES = 384 };
+
+struct SpgVoice {
+	uint32_t accum;             // the step toward the next sample, in 1/131072ths
+	uint32_t envelopeAddr;      // the next envelope pair in memory
+	uint32_t rampFrames, envelopeFrames; // samples to the next ramp-down and envelope steps
+	int16_t imaSignal;
+	uint8_t imaIndex;
+	uint8_t shift;              // the bit of the current word the next sample starts at
+	uint16_t header;            // 3.6-bit ADPCM's block header
+	uint8_t remaining;          // and its words left in the block
+	int16_t previous;
+	bool fiq;                   // the channel interrupts as it plays
+};
+
+struct SpgSound {
+	uint16_t channel[0x200], phase[0x200], control[0x400];
+	struct SpgVoice voice[16];
+	uint16_t beatBase;          // samples left to the beat counter's next step
+};
 
 // Everything a save state keeps
 struct SpgState {
 	struct Unsp cpu;
 	uint16_t ram[0x2800];
 	uint16_t video[0x100], scroll[0x100], hcomp[0x100], palette[0x100], sprites[0x400];
-	uint16_t sound[0x800];
+	struct SpgSound sound;
 	uint16_t io[0x100], dma[4];
 	struct SpgTick tick[SPG_TICKS];
 	// Timer A's and B's preloads, and timer A's count of source ticks toward its next step
@@ -49,6 +73,9 @@ struct Spg2xx {
 	uint16_t lineBuffer[SPG_WIDTH];
 	uint32_t* picture;  // SPG_WIDTH by SPG_HEIGHT
 	unsigned sprites;   // how many the chip draws
+	// Where the frame's sound goes, 16-bit stereo, and how much of it there is
+	int16_t* sound;
+	size_t soundFrames, soundMax;
 };
 
 // The board for a set, from MAME's names for its machine configuration and input ports (src/sets.h)
@@ -56,6 +83,17 @@ void spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, uint32_t mac
 void spgReset(struct Spg2xx* m);
 // The buttons (Plug's bits) into the board's port A
 void spgButtons(struct Spg2xx* m, uint16_t buttons, uint32_t ports);
-void spgRunFrame(struct Spg2xx* m, uint32_t* picture);
+// Runs a frame, drawing the picture and making at most soundMax stereo samples; returns how many
+size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t soundMax);
 // After a save state is put into m->s
 void spgLoaded(struct Spg2xx* m);
+
+// For the chip's parts: the bus as the CPU sees it, and the sound block (sound.c) at 0x3000-0x37FF
+uint16_t spgBusRead(struct Spg2xx* m, uint32_t a);
+void spgSoundReset(struct SpgSound* s);
+uint16_t spgSoundRead(struct Spg2xx* m, unsigned a);
+void spgSoundWrite(struct Spg2xx* m, unsigned a, uint16_t v);
+void spgSoundSample(struct Spg2xx* m);
+bool spgSoundIrq(const struct SpgSound* s);
+bool spgSoundFiq(const struct SpgSound* s);
+void spgSoundLoaded(struct SpgSound* s);

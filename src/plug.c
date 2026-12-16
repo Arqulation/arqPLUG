@@ -12,7 +12,7 @@
 // The families' screens, frame rates and sound rates: NTSC televisions, placeholders until each family's
 // video and sound are written from its chip's documents.
 static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
-	[PLUG_FAMILY_SPG2XX] = { "SPG2xx", 320, 240, 60.0, 48000 },
+	[PLUG_FAMILY_SPG2XX] = { "SPG2xx", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_SPG110] = { "SPG110", 320, 240, 60.0, 48000 },
 	[PLUG_FAMILY_GPL16250] = { "GPL16250", 320, 240, 60.0, 48000 },
 	[PLUG_FAMILY_XAVIX] = { "XaviX", 256, 240, 60.0, 48000 },
@@ -81,9 +81,11 @@ void plugReset(struct Plug* p) {
 void plugRunFrame(struct Plug* p) {
 	if (p->spg) {
 		spgButtons(p->spg, p->buttons, p->game.set->ports);
-		spgRunFrame(p->spg, p->picture);
+		p->soundFrames = spgRunFrame(p->spg, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->frame++;
+		return;
 	}
-	// Sound isn't written yet: silence, as long as a frame lasts
+	// A family not written yet: silence, as long as a frame lasts
 	const struct PlugFamilyInfo* const f = &families[p->family];
 	double const samples = f->soundRate / f->fps + p->soundCarry;
 	size_t const whole = (size_t) samples;

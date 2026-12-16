@@ -39,8 +39,9 @@ static unsigned irqLines(const struct SpgState* s, bool* fiq) {
 	lines |= (io & 0x1200) ? 1u << 5 : 0;
 	lines |= (io & 0x0070) ? 1u << 6 : 0;
 	lines |= (io & 0x008B) ? 1u << 7 : 0;
+	lines |= spgSoundIrq(&s->sound) ? 1u << 4 : 0;
 	bool const video = s->video[V_INT_STATUS] & s->video[V_INT_ENABLE];
-	*fiq = video && s->fiqSelect == 0;
+	*fiq = (video && s->fiqSelect == 0) || spgSoundFiq(&s->sound);
 	if (video && s->fiqSelect != 0) {
 		lines |= 1;
 	}
@@ -247,7 +248,7 @@ static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 	case 0x2B: return s->palette[a & 0xFF];
 	case 0x2C: case 0x2D: case 0x2E: case 0x2F: return s->sprites[a & 0x3FF];
 	case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
-		return s->sound[a & 0x7FF];
+		return spgSoundRead(m, a);
 	case 0x3D: return ioRead(m, a & 0xFF);
 	case 0x3E:
 		if ((a & 0xFF) < 4) {
@@ -275,7 +276,7 @@ static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
 	case 0x2B: s->palette[a & 0xFF] = v; return;
 	case 0x2C: case 0x2D: case 0x2E: case 0x2F: s->sprites[a & 0x3FF] = v; return;
 	case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
-		s->sound[a & 0x7FF] = v;
+		spgSoundWrite(m, a, v);
 		return;
 	case 0x3D: ioWrite(m, a & 0xFF, v); return;
 	case 0x3E:
@@ -302,6 +303,10 @@ static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
 	}
 }
 
+uint16_t spgBusRead(struct Spg2xx* m, uint32_t a) {
+	return spgRead(m, a);
+}
+
 static unsigned spgIrq(struct Spg2xx* m) {
 	bool fiq;
 	return irqLines(&m->s, &fiq);
@@ -323,8 +328,12 @@ static bool spgFiq(struct Spg2xx* m) {
 #include "../unsp/unsp.inc"
 
 // A periodic source fires
-static void ticked(struct SpgState* s, unsigned which) {
+static void ticked(struct Spg2xx* m, unsigned which) {
+	struct SpgState* const s = &m->s;
 	switch (which) {
+	case SPG_TICK_SOUND:
+		spgSoundSample(m);
+		break;
 	case SPG_TICK_4096:
 		s->io[IO_INT_STATUS] |= 0x0040;
 		if (++s->div2k == 2) {
@@ -384,7 +393,7 @@ static void runTo(struct Spg2xx* m, uint64_t until) {
 			struct SpgTick* const t = &s->tick[i];
 			while (t->period && t->next <= s->clock << 16) {
 				t->next += t->period;
-				ticked(s, i);
+				ticked(m, i);
 			}
 		}
 	}
@@ -617,6 +626,9 @@ void spgReset(struct Spg2xx* m) {
 	s->io[IO_RANDOM + 1] = 0x1658;
 	s->fiqSelect = 0xFF;
 	tickSet(s, SPG_TICK_4096, 4096);
+	spgSoundReset(&s->sound);
+	s->tick[SPG_TICK_SOUND].period = (uint64_t) SPG_SOUND_CYCLES << 16;
+	s->tick[SPG_TICK_SOUND].next = (s->clock + SPG_SOUND_CYCLES) << 16;
 	spgCpuReset(m, &s->cpu);
 }
 
@@ -642,9 +654,12 @@ void spgButtons(struct Spg2xx* m, uint16_t b, uint32_t ports) {
 	m->portA = v;
 }
 
-void spgRunFrame(struct Spg2xx* m, uint32_t* picture) {
+size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t soundMax) {
 	struct SpgState* const s = &m->s;
 	m->picture = picture;
+	m->sound = sound;
+	m->soundMax = soundMax;
+	m->soundFrames = 0;
 	uint64_t const start = s->clock;
 	for (unsigned line = 0; line < SPG_LINES; line++) {
 		s->line = (uint16_t) line;
@@ -666,12 +681,14 @@ void spgRunFrame(struct Spg2xx* m, uint32_t* picture) {
 			drawLine(m, line);
 		}
 	}
+	return m->soundFrames;
 }
 
 void spgLoaded(struct Spg2xx* m) {
 	struct SpgState* const s = &m->s;
 	spgCpuLoaded(&s->cpu);
 	i2cMemLoaded(&s->eeprom);
+	spgSoundLoaded(&s->sound);
 	if (s->line >= SPG_LINES) {
 		s->line = 0;
 	}
