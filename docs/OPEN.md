@@ -16,10 +16,17 @@ evidence (Arqulators' docs/STRUCTURE.md).
    - Encodings an ISA doesn't define run as 2-cycle no-ops.
    - SBC, NEG and XOR's opcodes (3, 6, 8) come from Table 1.9's order alone. The other ALU opcodes
      are confirmed by Sunplus's startup code and its assembled objects.
+   - The `[A16] = Rd - Rs` form shares its layout with `Rd = Rs - [A16]`, and the guide's names
+     don't say which field is the first operand. Settled by a game: it only reaches its title
+     screen if the Rs field comes first in both forms, so `[A16] = Rs # Rd` and a store writes Rs.
 2. **SPG2xx boots 10 frames ahead of MAME.** The first Jakks set's title screen matches MAME's
    pixel for pixel, but each picture appears 10 frames earlier, and the lead stays the same through
    the attract loop. It comes from somewhere in the boot: CPU cycle counts, the power-on state, or
    when MAME counts its first frame.
+3. **PAL boards run at NTSC timing.** The board table marks the 50 Hz boards, but the machine still
+   runs 262 lines at 60 Hz for every board.
+4. **Two Jakks sets still differ from MAME at the 30-second mark**, one by about half the screen and
+   one by a tenth. Not yet looked into.
 
 ## Decided
 
