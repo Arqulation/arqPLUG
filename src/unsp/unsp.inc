@@ -758,7 +758,8 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 	}
 
 	// Bits 8-6 are 4 to 6: 1, a shift (bits 7-5) and its places less one (bits 4-3); with no shift, bits
-	// 4-3 pick Rs (0), Rs # IM16 (1), Rs # [A16] (2) or [A16] = Rd # Rs (3)
+	// 4-3 pick Rs (0), Rs # IM16 (1), Rs # [A16] (2) or [A16] = Rs # Rd (3). In the two [A16] forms Rs is
+	// the first operand, and a store writes Rs
 	unsigned const sft = op >> 5 & 7;
 	if (sft) {
 		if (top == UNSP_STORE) {
@@ -783,21 +784,21 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 		UNSP_NAME(Result)(c, top, rd, c->r[rs], y);
 		return UNSP_T_IM16 + pcExtra;
 	}
-	case 2: { // Rd = Rs # [A16]; STORE writes Rd there
+	case 2: { // Rd = Rs # [A16]
 		uint16_t const a = UNSP_NAME(Fetch)(m, c);
 		if (top == UNSP_STORE) {
-			UNSP_WRITE(m, a, c->r[rd]);
+			UNSP_WRITE(m, a, c->r[rs]);
 			return UNSP_T_A16;
 		}
 		UNSP_NAME(Result)(c, top, rd, c->r[rs], UNSP_READ(m, a));
 		return UNSP_T_A16 + pcExtra;
 	}
-	default: { // [A16] = Rd # Rs
+	default: { // [A16] = Rs # Rd
 		uint16_t const a = UNSP_NAME(Fetch)(m, c);
 		if (top == UNSP_STORE) {
-			UNSP_WRITE(m, a, c->r[rd]);
+			UNSP_WRITE(m, a, c->r[rs]);
 		} else {
-			uint16_t const r = UNSP_NAME(Alu)(c, top, c->r[rd], c->r[rs], true);
+			uint16_t const r = UNSP_NAME(Alu)(c, top, c->r[rs], c->r[rd], true);
 			if (top != UNSP_CMP && top != UNSP_TEST) {
 				UNSP_WRITE(m, a, r);
 			}

@@ -159,6 +159,9 @@ static void memory(void) {
 	CHECK("[0x2000]", bus.mem[0x2000], 23);
 	CHECK("R1", cpu.r[R1], 23);
 	CHECK("R4", cpu.r[R4], 0x2001);
+	// [A16] = Rs - Rd: Rs is the first operand
+	RUN("a16 sub", IM6(LOAD, R1, 10), IM6(LOAD, R3, 3), A16W(SUB, R3, R1), 0x2100);
+	CHECK("[0x2100]", bus.mem[0x2100], 7);
 	// D:[Rs++] at 0xFFFF in page 2: ISA 1.0 wraps in the page, later ones carry into DS
 	RUN("ds carry", IM16(LOAD, SR, SR), 2 << 10, IM16(LOAD, R1, R1), 0xFFFF, AT(LOAD, R2, 1, 2, R1));
 	CHECK("R1", cpu.r[R1], 0);
