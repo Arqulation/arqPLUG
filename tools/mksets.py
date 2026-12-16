@@ -18,8 +18,9 @@ working).
 The table holds no names. A set is known by the CRC-32 of its name (the zip's name without .zip or .7z,
 in lower case) and its parent by the CRC-32 of the parent's, so a clone's archive can find its parent's
 in the same folder. A ROM is kept as MAME lists it, with the CRC-32 of its file's name in place of the
-name: its CRC, its size and where it goes, as steps for src/sets.c to follow. The machine configuration
-and the init are kept as the CRC-32s of their names too, for each family to pick its board by.
+name: its CRC, its size and where it goes, as steps for src/sets.c to follow. The machine
+configuration, the input ports and the init are kept as the CRC-32s of their names too, for each
+family to pick its board by.
 
 It stops on any ROM macro, region flag or entry line it doesn't know, so a new one is seen at once.
 """
@@ -208,14 +209,14 @@ ENTRY = re.compile(r"^\s*(CONS|COMP|SYST)\s*\((.*)\)\s*$", re.M)
 
 
 def entries(text, name):
-	"""A driver's entry lines: (set, parent, machine configuration, init, flags)."""
+	"""A driver's entry lines: (set, parent, machine configuration, input ports, init, flags)."""
 	out = []
 	for m in ENTRY.finditer(text):
 		a = split_args(m.group(2))
 		# year, name, parent, compat, machine, input, class, init, company, title, flags
 		if len(a) != 11:
 			sys.exit("mksets: an entry line in %s wasn't understood" % name)
-		out.append((a[1], a[2], a[4], a[7], a[10]))
+		out.append((a[1], a[2], a[4], a[5], a[7], a[10]))
 	if len(out) != len(re.findall(r"^\s*(?:CONS|COMP|SYST)\s*\(", text, re.M)):
 		sys.exit("mksets: an entry line in %s wasn't understood" % name)
 	return out
@@ -238,14 +239,14 @@ def main():
 	for path in files:
 		text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
 		roms = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
-		for name, parent, machine, init, flags in entries(text, os.path.basename(path)):
+		for name, parent, machine, ports, init, flags in entries(text, os.path.basename(path)):
 			if name not in roms:
 				sys.exit("mksets: set %08x has no ROM list" % crc(name))
 			steps, disk = steps_of(name, calls(roms[name]))
 			set_flags = (["PLUG_SET_NOT_WORKING"] if "MACHINE_NOT_WORKING" in flags else []) + (["PLUG_SET_DISK"] if disk else [])
 			first = len(all_steps)
 			all_steps += steps
-			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(init),
+			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				set_flags, first, len(steps)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
@@ -275,9 +276,9 @@ def main():
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, init, flags, first, count in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, %s, %d, %d}," % (
-			name, parent, family, machine, init, "|".join(flags) or "0", first, count))
+	for name, parent, family, machine, ports, init, flags, first, count in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d}," % (
+			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count))
 	out("};")
 	inc.close()
 

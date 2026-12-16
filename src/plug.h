@@ -40,9 +40,13 @@ enum PlugMemory {
 	PLUG_MEMORY_RAM,  // the chip's RAM
 };
 
+struct Spg2xx;
+
 struct Plug {
 	struct PlugGame game;
 	enum PlugFamily family;
+	// The family's machine, NULL until the family is written
+	struct Spg2xx* spg;
 	// The buttons held, for the next frame (the bits above)
 	uint16_t buttons;
 	// The last frame: width by height, 0RGB8888, a row each width pixels

@@ -16,6 +16,10 @@ evidence (Arqulators' docs/STRUCTURE.md).
    - Encodings an ISA doesn't define run as 2-cycle no-ops.
    - SBC, NEG and XOR's opcodes (3, 6, 8) come from Table 1.9's order alone. The other ALU opcodes
      are confirmed by Sunplus's startup code and its assembled objects.
+2. **SPG2xx boots 10 frames ahead of MAME.** The first Jakks set's title screen matches MAME's
+   pixel for pixel, but each picture appears 10 frames earlier, and the lead stays the same through
+   the attract loop. It comes from somewhere in the boot: CPU cycle counts, the power-on state, or
+   when MAME counts its first frame.
 
 ## Decided
 

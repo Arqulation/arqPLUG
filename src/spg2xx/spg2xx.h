@@ -1,0 +1,61 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "../i2cmem.h"
+#include "../unsp/unsp.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// Sunplus's SPG2xx: the µ'nSP with its video, timers, ports and DMA, and the board around it (the ROM
+// and an EEPROM on port C). docs/notes/spg2xx.md has the registers.
+
+enum { SPG_WIDTH = 320, SPG_HEIGHT = 240, SPG_LINES = 262 };
+
+// Fixed-point times of the periodic sources, in CPU cycles times 65536
+struct SpgTick {
+	uint64_t next, period; // period 0: stopped
+};
+
+enum { SPG_TICK_4096, SPG_TICK_TMB1, SPG_TICK_TMB2, SPG_TICK_TIMER_A, SPG_TICK_TIMER_B, SPG_TICKS };
+
+// Everything a save state keeps
+struct SpgState {
+	struct Unsp cpu;
+	uint16_t ram[0x2800];
+	uint16_t video[0x100], scroll[0x100], hcomp[0x100], palette[0x100], sprites[0x400];
+	uint16_t sound[0x800];
+	uint16_t io[0x100], dma[4];
+	struct SpgTick tick[SPG_TICKS];
+	// Timer A's and B's preloads, and timer A's count of source ticks toward its next step
+	uint16_t preloadA, preloadB, divider;
+	// The 4096 Hz tick's dividers toward 2048 Hz, 1024 Hz and 4 Hz
+	uint16_t div2k, div1k, div4;
+	// The video interrupt's routing, 0 for FIQ (0xFF until the program picks)
+	uint8_t fiqSelect;
+	uint16_t line;
+	uint64_t clock; // CPU cycles since power on
+	struct I2cMem eeprom;
+};
+
+struct Spg2xx {
+	struct SpgState s;
+	const uint16_t* rom;
+	uint32_t romMask;   // the ROM's words less one (a power of two), mirrored through the map
+	// Port A's buttons as the board wires them
+	uint16_t portA;
+	uint16_t lineBuffer[SPG_WIDTH];
+	uint32_t* picture;  // SPG_WIDTH by SPG_HEIGHT
+	unsigned sprites;   // how many the chip draws
+};
+
+// The board for a set, from MAME's names for its machine configuration and input ports (src/sets.h)
+void spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, uint32_t machine, uint32_t ports);
+void spgReset(struct Spg2xx* m);
+// The buttons (Plug's bits) into the board's port A
+void spgButtons(struct Spg2xx* m, uint16_t buttons, uint32_t ports);
+void spgRunFrame(struct Spg2xx* m, uint32_t* picture);
+// After a save state is put into m->s
+void spgLoaded(struct Spg2xx* m);

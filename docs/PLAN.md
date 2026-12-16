@@ -106,8 +106,9 @@ Shared code must not make an emulator that already uses it any slower.
 ## References
 
 - MAME 0.289's plug-and-play drivers, chip devices, CPUs and software lists, read for notes only.
-- Sunplus's and GeneralPlus's published manuals and datasheets: the µ'nSP instruction set summary
-  and programming guides, and the GPL162xx and SPG290 programming guides.
+- Sunplus's and GeneralPlus's published manuals and datasheets: the µ'nSP Programmer's Guide
+  (V2.6) and instruction set summary, and the GPL162xx and SPG290 programming guides. No SPG2xx
+  register manual is public, so its registers come from MAME's notes.
 - **The picture reference is MAME 0.289**, run as a libretro core through Arqulators' `retrorun`.
   Each set's zip goes in a folder of its own, and the core is run with the options
   `mame_softlists_enable=disabled` and `mame_media_type=rom`. Otherwise MAME's libretro core reads
@@ -129,8 +130,8 @@ Shared code must not make an emulator that already uses it any slower.
 1. The skeleton: set loading by checksum, the SPG2xx memory map, a black picture, `plugrun`, the
    libretro core.
 2. The µ'nSP (ISA 1.0 and 1.1) in `src/unsp`, with its tests.
-3. SPG2xx video (tile layers, sprites, palette), timers, interrupts and inputs, until `jak_batm`
-   reaches its title screen.
+3. SPG2xx video (tile layers, sprites, palette), timers, interrupts and inputs, until the first
+   Jakks set reaches its title screen.
 4. SPG2xx sound and DMA, I2C EEPROM saves, then every Jakks SPG2xx set swept.
 5. GameKeys and the rest of SPG2xx.
 6. SPG110, then GPL16250 (µ'nSP 2.0).

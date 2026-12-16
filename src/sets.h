@@ -68,7 +68,8 @@ struct PlugSet {
 	uint32_t name;   // the CRC-32 of the set's name, in lower case
 	uint32_t parent; // the same of its parent's, 0 for none
 	uint8_t family;  // enum PlugFamily
-	uint32_t machine, init; // the CRC-32s of MAME's names for its machine configuration and its init
+	// The CRC-32s of MAME's names for its machine configuration, its input ports and its init
+	uint32_t machine, ports, init;
 	uint16_t flags;
 	uint16_t first, count; // its steps
 };

@@ -1,0 +1,688 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "spg2xx.h"
+
+#include <string.h>
+
+enum {
+	CLOCK = 27000000,
+	FRAME_CYCLES = CLOCK / 60,
+	// I/O registers (0x3d00 on)
+	IO_TIMEBASE = 0x10, IO_TIMER_A = 0x12, IO_TIMER_A_CTRL = 0x13, IO_TIMER_A_CLEAR = 0x15, IO_TIMER_B = 0x16,
+	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_LINE = 0x1C, IO_INT_ENABLE = 0x21,
+	IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
+	IO_DS = 0x2F,
+	// Video registers (0x2800 on)
+	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
+};
+
+// The boards by MAME's names' CRC-32s (src/sets.h)
+enum { MACHINE_JAKKS = 0xe3aad72f, PORTS_FOUR_BUTTON = 0x2212280e };
+
+static uint32_t lineStart(unsigned line) {
+	return (uint32_t) ((uint64_t) line * FRAME_CYCLES / SPG_LINES);
+}
+
+static void tickSet(struct SpgState* s, unsigned which, uint32_t hz) {
+	struct SpgTick* const t = &s->tick[which];
+	t->period = hz ? ((uint64_t) CLOCK << 16) / hz : 0;
+	t->next = (s->clock << 16) + t->period;
+}
+
+// The CPU's interrupt lines from the I/O and video blocks' status and enables
+static unsigned irqLines(const struct SpgState* s, bool* fiq) {
+	unsigned const io = s->io[IO_INT_STATUS] & s->io[IO_INT_ENABLE];
+	unsigned lines = 0;
+	lines |= (io & 0x0C00) ? 1u << 2 : 0;
+	lines |= (io & 0x6100) ? 1u << 3 : 0;
+	lines |= (io & 0x1200) ? 1u << 5 : 0;
+	lines |= (io & 0x0070) ? 1u << 6 : 0;
+	lines |= (io & 0x008B) ? 1u << 7 : 0;
+	bool const video = s->video[V_INT_STATUS] & s->video[V_INT_ENABLE];
+	*fiq = video && s->fiqSelect == 0;
+	if (video && s->fiqSelect != 0) {
+		lines |= 1;
+	}
+	return lines;
+}
+
+// A port's pins: the buffer driven out where the direction says output (inverted where its attribute is
+// clear), the board's lines read in elsewhere, special function pins left out
+static uint16_t portPins(struct Spg2xx* m, unsigned port) {
+	uint16_t const* const r = &m->s.io[1 + 5 * port];
+	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
+	uint16_t const out = (uint16_t) ((buffer ^ (dir & ~attr)) & ~special);
+	uint16_t in = 0;
+	switch (port) {
+	case 0: in = m->portA; break;
+	case 2: in = m->s.eeprom.out ? 1 : 0; break;
+	}
+	return (uint16_t) ((out & dir) | (in & ~dir));
+}
+
+static void portWritten(struct Spg2xx* m, unsigned port) {
+	if (port != 2) {
+		return;
+	}
+	uint16_t const* const r = &m->s.io[1 + 5 * 2];
+	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
+	uint16_t const out = (uint16_t) ((buffer ^ (dir & ~attr)) & ~special);
+	uint16_t const driven = (uint16_t) (dir & ~special);
+	// The EEPROM's lines: SDA on bit 0, SCL on bit 1, high where nothing drives them
+	bool const sda = !(driven & 1) || (out & 1);
+	bool const scl = !(driven & 2) || (out & 2);
+	i2cMemLines(&m->s.eeprom, scl, sda);
+}
+
+static uint16_t ioRead(struct Spg2xx* m, unsigned r) {
+	struct SpgState* const s = &m->s;
+	switch (r) {
+	case 0x01: case 0x06: case 0x0B:
+		s->io[r] = portPins(m, (r - 1) / 5);
+		return s->io[r];
+	case IO_LINE:
+		return s->line;
+	case IO_NTSC_PAL:
+		return 0;
+	case IO_RANDOM: case IO_RANDOM + 1: {
+		uint16_t const v = s->io[r];
+		s->io[r] = (uint16_t) (((v << 1) | (((v >> 14) ^ (v >> 13)) & 1)) & 0x7FFF);
+		return v;
+	}
+	case IO_DS:
+		return (uint16_t) (s->cpu.r[UNSP_SR] >> 10);
+	}
+	return s->io[r];
+}
+
+static void timerASource(struct SpgState* s) {
+	static const uint16_t rates[8] = { 0, 0, 32768, 8192, 4096, 0, 0, 0 };
+	tickSet(s, SPG_TICK_TIMER_A, rates[s->io[IO_TIMER_A_CTRL] & 7]);
+}
+
+static void timerBSource(struct SpgState* s) {
+	static const uint16_t rates[8] = { 0, 0, 32768, 8192, 4096, 0, 0, 0 };
+	tickSet(s, SPG_TICK_TIMER_B, (s->io[IO_TIMER_B_ON] & 1) ? rates[s->io[IO_TIMER_B_CTRL] & 7] : 0);
+}
+
+// Source ticks between timer A's steps, by its control bits 3-5 (0 for none)
+static unsigned timerADivider(const struct SpgState* s) {
+	static const uint16_t rates[8] = { 0, 0, 32768, 8192, 4096, 0, 0, 0 };
+	unsigned const rate = rates[s->io[IO_TIMER_A_CTRL] & 7];
+	switch (s->io[IO_TIMER_A_CTRL] >> 3 & 7) {
+	case 0: return rate / 2048;
+	case 1: return rate / 1024;
+	case 2: return rate / 256;
+	case 4: return rate / 4;
+	case 5: return rate / 2;
+	case 6: return 1;
+	}
+	return 0;
+}
+
+static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
+	struct SpgState* const s = &m->s;
+	switch (r) {
+	case 0x01: case 0x06: case 0x0B:
+		// A data write goes to the buffer
+		s->io[r + 1] = v;
+		portWritten(m, (r - 1) / 5);
+		return;
+	case 0x02: case 0x03: case 0x04: case 0x05: case 0x07: case 0x08: case 0x09: case 0x0A: case 0x0C:
+	case 0x0D: case 0x0E: case 0x0F:
+		s->io[r] = v;
+		portWritten(m, (r - 1) / 5);
+		return;
+	case IO_TIMEBASE: {
+		static const uint32_t tmb1[2][4] = { { 8, 16, 32, 64 }, { 12000, 24000, 40000, 40000 } };
+		static const uint32_t tmb2[2][4] = { { 128, 256, 512, 1024 }, { 105000, 210000, 420000, 840000 } };
+		s->io[r] = v;
+		tickSet(s, SPG_TICK_TMB1, tmb1[v >> 4 & 1][v & 3]);
+		tickSet(s, SPG_TICK_TMB2, tmb2[v >> 4 & 1][v >> 2 & 3]);
+		return;
+	}
+	case IO_TIMEBASE + 1:
+		s->div2k = s->div1k = s->div4 = 0;
+		return;
+	case IO_TIMER_A:
+		s->io[r] = s->preloadA = v;
+		return;
+	case IO_TIMER_A_CTRL:
+		s->io[r] = v;
+		timerASource(s);
+		return;
+	case IO_TIMER_A_CLEAR:
+		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0800;
+		return;
+	case IO_TIMER_B:
+		s->io[r] = s->preloadB = v;
+		return;
+	case IO_TIMER_B_CTRL:
+		s->io[r] = v;
+		if (s->io[IO_TIMER_B_ON] & 1) {
+			timerBSource(s);
+		}
+		return;
+	case IO_TIMER_B_ON:
+		s->io[r] = v & 1;
+		timerBSource(s);
+		return;
+	case IO_TIMER_B_CLEAR:
+		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0400;
+		return;
+	case IO_INT_STATUS:
+		s->io[r] &= (uint16_t) ~v;
+		return;
+	case IO_RANDOM: case IO_RANDOM + 1:
+		s->io[r] = v & 0x7FFF;
+		return;
+	case IO_FIQ_SELECT:
+		s->io[r] = v;
+		s->fiqSelect = v & 7;
+		return;
+	case IO_DS:
+		s->cpu.r[UNSP_SR] = (uint16_t) ((s->cpu.r[UNSP_SR] & 0x3FF) | (v & 0x3F) << 10);
+		return;
+	}
+	s->io[r] = v;
+}
+
+static uint16_t spgRead(struct Spg2xx* m, uint32_t a);
+static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v);
+
+static void videoWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
+	struct SpgState* const s = &m->s;
+	switch (r) {
+	case 0x10: case 0x16: v &= 0x1FF; break;
+	case 0x11: case 0x17: v &= 0xFF; break;
+	case 0x2A: v &= 3; break;
+	case 0x30: v &= 0xFF; break;
+	case 0x36: case 0x37: v &= 0x1FF; break;
+	case 0x3E: case 0x3F: case V_LINE: return;
+	case V_INT_ENABLE: v &= 7; break;
+	case V_INT_STATUS:
+		s->video[r] &= (uint16_t) ~v;
+		return;
+	case 0x70: v &= 0x3FFF; break;
+	case 0x71: v &= 0x3FF; break;
+	case 0x72: {
+		// Sprite DMA from the first 16K words; anything past sprite RAM's end is dropped
+		unsigned const n = (v & 0x3FF) ? (v & 0x3FF) : 0x400;
+		for (unsigned i = 0; i < n; i++) {
+			unsigned const to = s->video[0x71] + i;
+			uint16_t const w = spgRead(m, s->video[0x70] + i);
+			if (to < 0x400) {
+				s->sprites[to] = w;
+			}
+		}
+		s->video[r] = 0;
+		if (s->video[V_INT_ENABLE] & 4) {
+			s->video[V_INT_STATUS] |= 4;
+		}
+		return;
+	}
+	}
+	s->video[r] = v;
+}
+
+static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
+	struct SpgState* const s = &m->s;
+	a &= 0x3FFFFF;
+	if (a >= 0x4000) {
+		return m->rom[a & m->romMask];
+	}
+	if (a < 0x2800) {
+		return s->ram[a];
+	}
+	switch (a >> 8) {
+	case 0x28:
+		switch (a & 0xFF) {
+		case V_LINE: return s->line;
+		case 0x3E: case 0x3F: return 0;
+		}
+		return s->video[a & 0xFF];
+	case 0x29: return s->scroll[a & 0xFF];
+	case 0x2A: return s->hcomp[a & 0xFF];
+	case 0x2B: return s->palette[a & 0xFF];
+	case 0x2C: case 0x2D: case 0x2E: case 0x2F: return s->sprites[a & 0x3FF];
+	case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
+		return s->sound[a & 0x7FF];
+	case 0x3D: return ioRead(m, a & 0xFF);
+	case 0x3E:
+		if ((a & 0xFF) < 4) {
+			return (a & 3) == 2 ? 0 : s->dma[a & 3];
+		}
+		return 0;
+	}
+	return 0;
+}
+
+static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
+	struct SpgState* const s = &m->s;
+	a &= 0x3FFFFF;
+	if (a >= 0x4000) {
+		return;
+	}
+	if (a < 0x2800) {
+		s->ram[a] = v;
+		return;
+	}
+	switch (a >> 8) {
+	case 0x28: videoWrite(m, a & 0xFF, v); return;
+	case 0x29: s->scroll[a & 0xFF] = v; return;
+	case 0x2A: s->hcomp[a & 0xFF] = v; return;
+	case 0x2B: s->palette[a & 0xFF] = v; return;
+	case 0x2C: case 0x2D: case 0x2E: case 0x2F: s->sprites[a & 0x3FF] = v; return;
+	case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
+		s->sound[a & 0x7FF] = v;
+		return;
+	case 0x3D: ioWrite(m, a & 0xFF, v); return;
+	case 0x3E:
+		switch (a & 0xFF) {
+		case 0: case 1: case 3:
+			s->dma[a & 3] = v;
+			return;
+		case 2:
+			// System DMA: a write of the length copies at once (lengths with the top two bits set are
+			// ignored), into the first 16K words
+			if (!(v & 0xC000)) {
+				uint32_t from = (uint32_t) (s->dma[1] & 0x3F) << 16 | s->dma[0];
+				uint16_t to = s->dma[3] & 0x3FFF;
+				for (unsigned i = 0; i < v; i++) {
+					spgWrite(m, (to + i) & 0x3FFF, spgRead(m, from + i));
+				}
+				from += v;
+				s->dma[0] = (uint16_t) from;
+				s->dma[1] = (from >> 16) & 0x3F;
+				s->dma[3] = (uint16_t) ((to + v) & 0x3FFF);
+			}
+			return;
+		}
+	}
+}
+
+static unsigned spgIrq(struct Spg2xx* m) {
+	bool fiq;
+	return irqLines(&m->s, &fiq);
+}
+
+static bool spgFiq(struct Spg2xx* m) {
+	bool fiq;
+	irqLines(&m->s, &fiq);
+	return fiq;
+}
+
+#define UNSP_NAME(x) spgCpu##x
+#define UNSP_BUS struct Spg2xx
+#define UNSP_READ(m, a) spgRead(m, a)
+#define UNSP_WRITE(m, a, v) spgWrite(m, a, v)
+#define UNSP_FIQ(m) spgFiq(m)
+#define UNSP_IRQ(m) spgIrq(m)
+#define UNSP_ISA 10
+#include "../unsp/unsp.inc"
+
+// A periodic source fires
+static void ticked(struct SpgState* s, unsigned which) {
+	switch (which) {
+	case SPG_TICK_4096:
+		s->io[IO_INT_STATUS] |= 0x0040;
+		if (++s->div2k == 2) {
+			s->div2k = 0;
+			s->io[IO_INT_STATUS] |= 0x0020;
+			if (++s->div1k == 2) {
+				s->div1k = 0;
+				s->io[IO_INT_STATUS] |= 0x0010;
+				if (++s->div4 == 256) {
+					s->div4 = 0;
+					s->io[IO_INT_STATUS] |= 0x0008;
+				}
+			}
+		}
+		break;
+	case SPG_TICK_TMB1:
+	case SPG_TICK_TMB2:
+		s->io[IO_INT_STATUS] |= (uint16_t) (1u << (which - SPG_TICK_TMB1));
+		break;
+	case SPG_TICK_TIMER_A: {
+		unsigned const every = timerADivider(s);
+		if (every && ++s->divider >= every) {
+			s->divider = 0;
+			if (++s->io[IO_TIMER_A] == 0) {
+				s->io[IO_TIMER_A] = s->preloadA;
+				s->io[IO_INT_STATUS] |= 0x0800;
+			}
+		}
+		break;
+	}
+	case SPG_TICK_TIMER_B:
+		if (++s->io[IO_TIMER_B] == 0) {
+			s->io[IO_TIMER_B] = s->preloadB;
+			s->io[IO_INT_STATUS] |= 0x0400;
+		}
+		break;
+	}
+}
+
+// Runs the CPU to cycle `until` of the machine's clock, firing the periodic sources on the way
+static void runTo(struct Spg2xx* m, uint64_t until) {
+	struct SpgState* const s = &m->s;
+	while (s->clock < until) {
+		uint64_t next = until;
+		for (unsigned i = 0; i < SPG_TICKS; i++) {
+			if (s->tick[i].period) {
+				uint64_t const at = (s->tick[i].next + 0xFFFF) >> 16;
+				if (at < next) {
+					next = at;
+				}
+			}
+		}
+		while (s->clock < next) {
+			s->clock += (uint64_t) spgCpuStep(m, &s->cpu);
+		}
+		for (unsigned i = 0; i < SPG_TICKS; i++) {
+			struct SpgTick* const t = &s->tick[i];
+			while (t->period && t->next <= s->clock << 16) {
+				t->next += t->period;
+				ticked(s, i);
+			}
+		}
+	}
+}
+
+static uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
+	uint16_t r = 0;
+	for (unsigned shift = 0; shift < 15; shift += 5) {
+		unsigned const a = under >> shift & 31, b = over >> shift & 31;
+		r |= (uint16_t) ((((32 - level) * a + level * b) >> 5) << shift);
+	}
+	return r;
+}
+
+// A row of a tile or sprite: w pixels of bpp bits from the word at addr on, high byte first, top bit
+// first, onto the line from x on (wrapping at wrap), through the palette from base
+static void strip(struct Spg2xx* m, int x, unsigned w, uint32_t addr, unsigned bpp, bool flipX, unsigned base,
+                  bool blend, unsigned wrap) {
+	static const uint8_t levels[4] = { 8, 16, 24, 32 };
+	unsigned const level = levels[m->s.video[0x2A] & 3];
+	uint32_t bits = 0;
+	unsigned have = 0;
+	for (unsigned i = 0; i < w; i++) {
+		if (have < bpp) {
+			uint16_t const v = spgRead(m, addr++);
+			bits = bits << 16 | (uint16_t) (v << 8 | v >> 8);
+			have += 16;
+		}
+		have -= bpp;
+		unsigned const pixel = bits >> have & ((1u << bpp) - 1);
+		unsigned const at = (unsigned) (x + (int) (flipX ? w - 1 - i : i)) & wrap;
+		if (at >= SPG_WIDTH) {
+			continue;
+		}
+		uint16_t const rgb = m->s.palette[(base + pixel) & 0xFF];
+		if (rgb & 0x8000) {
+			continue;
+		}
+		uint16_t* const to = &m->lineBuffer[at];
+		*to = blend && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
+	}
+}
+
+// The palette's first entry for a palette bank at a colour depth: bank times 16 with the depth's bits clear
+static unsigned paletteBase(unsigned attr, unsigned bpp) {
+	return ((attr & 0x0F00) >> 4) >> bpp << bpp;
+}
+
+// Page 0 or 1 at one depth on one line
+static void drawPage(struct Spg2xx* m, unsigned line, unsigned depth, unsigned page) {
+	struct SpgState* const s = &m->s;
+	uint16_t const* const r = &s->video[page ? 0x16 : 0x10];
+	unsigned const attr = r[2], ctrl = r[3];
+	if (!(ctrl & 8) || (attr >> 12 & 3) != depth) {
+		return;
+	}
+	unsigned const bpp = ((attr & 3) + 1) * 2;
+	uint32_t const graphics = (uint32_t) s->video[0x20 + page] * 0x40;
+	if (ctrl & 1) {
+		// Line map: each line's data from a table of addresses, a palette byte for each line
+		unsigned const row = (line + r[1]) & 0xFF;
+		uint16_t const low = spgRead(m, r[4] + row);
+		uint16_t pal = spgRead(m, r[5] + row / 2);
+		pal = (line & 1) ? pal >> 8 : pal & 0xFF;
+		uint32_t const from = (uint32_t) pal << 16 | low;
+		if (ctrl & 0x80) {
+			for (unsigned x = 0; x < SPG_WIDTH; x++) {
+				uint16_t const v = spgRead(m, from + x);
+				if (!(v & 0x8000)) {
+					m->lineBuffer[x] = v;
+				}
+			}
+		} else {
+			strip(m, 0, SPG_WIDTH, from, bpp, false, paletteBase(attr, bpp), false, 0x1FF);
+		}
+		return;
+	}
+	unsigned shown = line;
+	if (ctrl & 0x40) {
+		// Vertical compression: screen lines from the start line on step through the page's lines
+		int step = s->video[0x1E] & 0xFF;
+		step = step >= 0x80 ? step - 0x100 : step;
+		int inc = s->video[0x1C] << 4, count = 0;
+		int now = 0;
+		bool found = false;
+		for (unsigned i = s->video[0x1D]; i <= line; i++) {
+			if (i == line) {
+				found = now >= 0 && now < 256;
+				break;
+			}
+			count += inc;
+			while (count >= 0x200) {
+				now++;
+				inc += step;
+				count -= 0x200;
+			}
+		}
+		if (!found) {
+			return;
+		}
+		shown = (unsigned) now;
+	}
+	unsigned const tileW = 8u << (attr >> 4 & 3), tileH = 8u << (attr >> 6 & 3);
+	unsigned const across = 512 / tileW, wordsPerRow = bpp * tileW / 16, wordsPerTile = wordsPerRow * tileH;
+	unsigned const y = (shown + r[1]) & 0xFF, tileRow = y / tileH, inTile = y % tileH;
+	int xscroll = r[0];
+	if (ctrl & 0x10) {
+		xscroll += (int16_t) s->scroll[(shown + r[1]) & 0xFF];
+	}
+	int const first = xscroll >> (3 + (attr >> 4 & 3));
+	for (unsigned col = 0; col <= SPG_WIDTH / tileW; col++) {
+		unsigned const tx = (unsigned) (col + (unsigned) first) & (across - 1);
+		unsigned const at = tx + across * tileRow;
+		uint16_t const tile = spgRead(m, (ctrl & 4) ? r[4] : r[4] + at);
+		if (!tile) {
+			continue;
+		}
+		unsigned a = attr, blend = ctrl & 0x100;
+		if (!(ctrl & 2)) {
+			uint16_t e = spgRead(m, (ctrl & 4) ? r[5] : r[5] + at / 2);
+			e = (tx & 1) ? e >> 8 : e & 0xFF;
+			a = (a & ~0x0F0Cu) | (e >> 2 & 0x0C) | (e << 8 & 0x0F00);
+			blend = e & 0x40;
+		}
+		unsigned const row = (a & 8) ? tileH - 1 - inTile : inTile;
+		int const x = (int) (col * tileW) - (xscroll & (int) (tileW - 1));
+		strip(m, x, tileW, graphics + wordsPerTile * tile + wordsPerRow * row, bpp, a & 4, paletteBase(a, bpp), blend,
+		      0x1FF);
+	}
+}
+
+static void drawSprites(struct Spg2xx* m, unsigned line, unsigned depth) {
+	struct SpgState* const s = &m->s;
+	if (!(s->video[V_SPRITE_CTRL] & 1)) {
+		return;
+	}
+	uint32_t const graphics = (uint32_t) s->video[0x22] * 0x40;
+	for (unsigned n = 0; n < m->sprites; n++) {
+		uint16_t const* const sp = &s->sprites[4 * n];
+		unsigned const attr = sp[3];
+		if (!sp[0] || (attr >> 12 & 3) != depth) {
+			continue;
+		}
+		unsigned const w = 8u << (attr >> 4 & 3), h = 8u << (attr >> 6 & 3);
+		int x = (int16_t) sp[1], y = (int16_t) sp[2];
+		if (!(s->video[V_SPRITE_CTRL] & 2)) {
+			// From the centre of the screen, Y up
+			x = 160 + x - (int) w / 2;
+			y = 128 - y - (int) h / 2;
+		}
+		unsigned const row = (line - (unsigned) y) & 0x1FF;
+		if (row >= h) {
+			continue;
+		}
+		unsigned const bpp = ((attr & 3) + 1) * 2, wordsPerRow = bpp * w / 16;
+		unsigned const r = (attr & 8) ? h - 1 - row : row;
+		strip(m, x & 0x1FF, w, graphics + wordsPerRow * h * sp[0] + wordsPerRow * r, bpp, attr & 4, paletteBase(attr, bpp),
+		      attr & 0x4000, 0x1FF);
+	}
+}
+
+static uint32_t rgb888(const struct SpgState* s, uint16_t c) {
+	int ch[3];
+	for (int i = 0; i < 3; i++) {
+		unsigned const v = c >> (10 - 5 * i) & 31;
+		ch[i] = (int) (v << 3 | v >> 2);
+	}
+	unsigned const sat = s->video[0x3C] & 0xFF;
+	if (sat != 0x20) {
+		// Saturation: each channel moved from the grey of the same brightness, by (255 - sat) / 223
+		int const luma = (ch[0] * 299 + ch[1] * 587 + ch[2] * 114) / 1000;
+		for (int i = 0; i < 3; i++) {
+			int v = luma + (ch[i] - luma) * (255 - (int) sat) / 223;
+			ch[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+		}
+	}
+	unsigned const fade = s->video[0x30];
+	for (int i = 0; i < 3; i++) {
+		ch[i] = ch[i] > (int) fade ? ch[i] - (int) fade : 0;
+	}
+	return (uint32_t) ch[0] << 16 | (uint32_t) ch[1] << 8 | (uint32_t) ch[2];
+}
+
+static void drawLine(struct Spg2xx* m, unsigned line) {
+	for (unsigned x = 0; x < SPG_WIDTH; x++) {
+		m->lineBuffer[x] = 0x8000;
+	}
+	for (unsigned depth = 0; depth < 4; depth++) {
+		drawPage(m, line, depth, 0);
+		drawPage(m, line, depth, 1);
+		drawSprites(m, line, depth);
+	}
+	uint32_t* const to = &m->picture[line * SPG_WIDTH];
+	for (unsigned x = 0; x < SPG_WIDTH; x++) {
+		uint16_t const c = m->lineBuffer[x];
+		to[x] = rgb888(&m->s, (c & 0x8000) ? 0 : c);
+	}
+}
+
+void spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, uint32_t machine, uint32_t ports) {
+	(void) ports;
+	memset(m, 0, sizeof *m);
+	m->rom = rom;
+	// The ROM is mirrored through the 4M-word map; Jakks's usual board decodes 2M words
+	uint32_t size = 1;
+	while (size * 2 <= words && size * 2 <= 0x400000) {
+		size <<= 1;
+	}
+	if (machine == MACHINE_JAKKS && size > 0x200000) {
+		size = 0x200000;
+	}
+	m->romMask = size - 1;
+	m->sprites = 256;
+}
+
+void spgReset(struct Spg2xx* m) {
+	struct SpgState* const s = &m->s;
+	uint8_t eeprom[I2CMEM_MAX];
+	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
+	uint64_t const clock = s->clock;
+	memset(s, 0, sizeof *s);
+	s->clock = clock;
+	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
+	i2cMemReset(&s->eeprom, 512);
+	s->video[0x36] = s->video[0x37] = 0x1FF;
+	s->video[0x3C] = 0x20;
+	s->video[V_SPRITE_CTRL] = 1;
+	s->io[IO_EXT_MEMORY] = 0x0028;
+	s->io[IO_RANDOM] = 0x1418;
+	s->io[IO_RANDOM + 1] = 0x1658;
+	s->fiqSelect = 0xFF;
+	tickSet(s, SPG_TICK_4096, 4096);
+	spgCpuReset(m, &s->cpu);
+}
+
+void spgButtons(struct Spg2xx* m, uint16_t b, uint32_t ports) {
+	enum { UP = 1 << 0, DOWN = 1 << 1, LEFT = 1 << 2, RIGHT = 1 << 3, A = 1 << 4, B = 1 << 5, X = 1 << 6,
+	       START = 1 << 10 };
+	uint16_t v = 0;
+	v |= (b & UP) ? 0x8000 : 0;
+	v |= (b & DOWN) ? 0x4000 : 0;
+	v |= (b & LEFT) ? 0x2000 : 0;
+	v |= (b & RIGHT) ? 0x1000 : 0;
+	v |= (b & A) ? 0x0800 : 0;
+	if (ports == PORTS_FOUR_BUTTON) {
+		// A, Menu, B and X across bits 11-8
+		v |= (b & START) ? 0x0400 : 0;
+		v |= (b & B) ? 0x0200 : 0;
+		v |= (b & X) ? 0x0100 : 0;
+	} else {
+		// Jakks's usual pad: A, B, and Menu on bit 5
+		v |= (b & B) ? 0x0400 : 0;
+		v |= (b & START) ? 0x0020 : 0;
+	}
+	m->portA = v;
+}
+
+void spgRunFrame(struct Spg2xx* m, uint32_t* picture) {
+	struct SpgState* const s = &m->s;
+	m->picture = picture;
+	uint64_t const start = s->clock;
+	for (unsigned line = 0; line < SPG_LINES; line++) {
+		s->line = (uint16_t) line;
+		if (line == 0) {
+			s->video[V_INT_STATUS] &= (uint16_t) ~1;
+		} else if (line == SPG_HEIGHT && (s->video[V_INT_ENABLE] & 1)) {
+			s->video[V_INT_STATUS] |= 1;
+		}
+		uint64_t const begin = start + lineStart(line), end = start + lineStart(line + 1);
+		if (line == s->video[0x36] && s->video[0x36] < 240 && s->video[0x37] < 160) {
+			// The screen position interrupt, at its dot (counted in pairs across the line)
+			runTo(m, begin + (end - begin) * s->video[0x37] * 2 / SPG_WIDTH);
+			if (s->video[V_INT_ENABLE] & 2) {
+				s->video[V_INT_STATUS] |= 2;
+			}
+		}
+		runTo(m, end);
+		if (line < SPG_HEIGHT) {
+			drawLine(m, line);
+		}
+	}
+}
+
+void spgLoaded(struct Spg2xx* m) {
+	struct SpgState* const s = &m->s;
+	spgCpuLoaded(&s->cpu);
+	i2cMemLoaded(&s->eeprom);
+	if (s->line >= SPG_LINES) {
+		s->line = 0;
+	}
+	for (unsigned i = 0; i < SPG_TICKS; i++) {
+		// A crafted state's tick far behind the clock would fire for ever
+		uint64_t const now = s->clock << 16;
+		if (s->tick[i].period && s->tick[i].period < ((uint64_t) CLOCK << 16) / 1000000) {
+			s->tick[i].period = 0;
+		}
+		if (s->tick[i].period && s->tick[i].next + ((uint64_t) CLOCK << 16) < now) {
+			s->tick[i].next = now + s->tick[i].period;
+		}
+	}
+}

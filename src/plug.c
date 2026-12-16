@@ -3,6 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "plug.h"
 
+#include "spg2xx/spg2xx.h"
+
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // The families' screens, frame rates and sound rates: NTSC televisions, placeholders until each family's
@@ -30,11 +34,35 @@ bool plugLoad(struct Plug* p, const char* path) {
 		return false;
 	}
 	p->family = (enum PlugFamily) p->game.set->family;
+	if (p->family == PLUG_FAMILY_SPG2XX) {
+		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINCPU];
+		if (rom->size < 2) {
+			snprintf(p->game.problem, sizeof p->game.problem, "the set has no program ROM");
+			plugGameFree(&p->game);
+			return false;
+		}
+		// MAME's µ'nSP map is big-endian, so its regions hold each word high byte first: turned around once
+		// here for the CPU to read them as host words
+		for (uint32_t i = 0; i + 1 < rom->size; i += 2) {
+			uint8_t const t = rom->data[i];
+			rom->data[i] = rom->data[i + 1];
+			rom->data[i + 1] = t;
+		}
+		p->spg = malloc(sizeof *p->spg);
+		if (!p->spg) {
+			snprintf(p->game.problem, sizeof p->game.problem, "out of memory");
+			plugGameFree(&p->game);
+			return false;
+		}
+		spgInit(p->spg, (const uint16_t*) rom->data, rom->size / 2, p->game.set->machine, p->game.set->ports);
+	}
 	plugReset(p);
 	return true;
 }
 
 void plugUnload(struct Plug* p) {
+	free(p->spg);
+	p->spg = NULL;
 	plugGameFree(&p->game);
 }
 
@@ -45,10 +73,17 @@ void plugReset(struct Plug* p) {
 	p->soundFrames = 0;
 	p->frame = 0;
 	p->soundCarry = 0;
+	if (p->spg) {
+		spgReset(p->spg);
+	}
 }
 
 void plugRunFrame(struct Plug* p) {
-	// No family runs yet: a black screen and silence, as long as a frame lasts
+	if (p->spg) {
+		spgButtons(p->spg, p->buttons, p->game.set->ports);
+		spgRunFrame(p->spg, p->picture);
+	}
+	// Sound isn't written yet: silence, as long as a frame lasts
 	const struct PlugFamilyInfo* const f = &families[p->family];
 	double const samples = f->soundRate / f->fps + p->soundCarry;
 	size_t const whole = (size_t) samples;
@@ -59,8 +94,14 @@ void plugRunFrame(struct Plug* p) {
 }
 
 void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
-	(void) p;
-	(void) which;
+	if (p->spg) {
+		if (which == PLUG_MEMORY_SAVE) {
+			*size = p->spg->s.eeprom.size;
+			return p->spg->s.eeprom.data;
+		}
+		*size = sizeof p->spg->s.ram;
+		return p->spg->s.ram;
+	}
 	*size = 0;
 	return NULL;
 }
@@ -70,8 +111,7 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 enum { STATE_VERSION = 1, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 
 size_t plugStateSize(const struct Plug* p) {
-	(void) p;
-	return STATE_SIZE;
+	return STATE_SIZE + (p->spg ? sizeof p->spg->s : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -91,6 +131,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	put32(data + 12, (uint32_t) p->frame);
 	put32(data + 16, (uint32_t) (p->frame >> 32));
 	memcpy(data + 20, &p->soundCarry, 8);
+	if (p->spg) {
+		memcpy(data + STATE_SIZE, &p->spg->s, sizeof p->spg->s);
+	}
 }
 
 bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
@@ -106,5 +149,9 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	}
 	p->frame = get32(data + 12) | (uint64_t) get32(data + 16) << 32;
 	p->soundCarry = carry;
+	if (p->spg) {
+		memcpy(&p->spg->s, data + STATE_SIZE, sizeof p->spg->s);
+		spgLoaded(p->spg);
+	}
 	return true;
 }

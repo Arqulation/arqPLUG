@@ -1,0 +1,104 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "i2cmem.h"
+
+// READY is a read's device byte being acknowledged, before the first byte goes out
+enum { IDLE, DEVICE, ADDRESS, WRITE, READY, READ };
+
+void i2cMemReset(struct I2cMem* e, unsigned size) {
+	e->size = (uint16_t) size;
+	e->address = 0;
+	e->phase = IDLE;
+	e->bit = e->shift = 0;
+	e->scl = e->sda = e->out = true;
+	e->acked = false;
+}
+
+static void received(struct I2cMem* e) {
+	switch (e->phase) {
+	case DEVICE:
+		if ((e->shift & 0xF0) != 0xA0) {
+			e->phase = IDLE;
+			return;
+		}
+		// The device byte's three middle bits are the address's top bits on the bigger chips
+		e->address = (uint16_t) ((e->address & 0xFF) | ((e->shift >> 1 & 7) << 8));
+		e->address &= (uint16_t) (e->size - 1);
+		e->phase = (e->shift & 1) ? READY : ADDRESS;
+		break;
+	case ADDRESS:
+		e->address = (uint16_t) (((e->address & 0x700) | e->shift) & (e->size - 1));
+		e->phase = WRITE;
+		break;
+	case WRITE:
+		e->data[e->address] = e->shift;
+		e->address = (uint16_t) ((e->address & ~15u) | ((e->address + 1) & 15u));
+		break;
+	}
+	e->out = false;
+}
+
+void i2cMemLines(struct I2cMem* e, bool scl, bool sda) {
+	bool const rise = scl && !e->scl, fall = !scl && e->scl;
+	if (scl && e->scl && sda != e->sda) {
+		// SDA changing while SCL is high: a start (falling) or a stop (rising)
+		e->phase = sda ? IDLE : DEVICE;
+		e->bit = e->shift = 0;
+		e->out = true;
+	} else if (rise && e->phase != IDLE) {
+		if (e->phase == READ) {
+			if (e->bit == 8) {
+				e->acked = !sda;
+			}
+		} else if (e->bit < 8) {
+			e->shift = (uint8_t) (e->shift << 1 | sda);
+		}
+	} else if (fall && e->phase != IDLE) {
+		e->bit++;
+		if (e->phase == READ) {
+			if (e->bit < 8) {
+				e->out = e->data[e->address] >> (7 - e->bit) & 1;
+			} else if (e->bit == 8) {
+				e->out = true;
+				e->address = (uint16_t) ((e->address + 1) & (e->size - 1));
+			} else {
+				e->bit = 0;
+				if (e->acked) {
+					e->out = e->data[e->address] >> 7 & 1;
+				} else {
+					e->phase = IDLE;
+				}
+			}
+		} else if (e->bit == 8) {
+			received(e);
+		} else if (e->bit == 9) {
+			e->bit = 0;
+			e->shift = 0;
+			e->out = true;
+			if (e->phase == READY) {
+				e->phase = READ;
+				e->out = e->data[e->address] >> 7 & 1;
+			}
+		}
+	}
+	e->scl = scl;
+	e->sda = sda;
+}
+
+void i2cMemLoaded(struct I2cMem* e) {
+	if (e->size < 128 || e->size > I2CMEM_MAX || (e->size & (e->size - 1))) {
+		e->size = 512;
+	}
+	e->address &= (uint16_t) (e->size - 1);
+	if (e->phase > READ) {
+		e->phase = IDLE;
+	}
+	if (e->bit > 9) {
+		e->bit = 0;
+	}
+	e->scl = e->scl != 0;
+	e->sda = e->sda != 0;
+	e->out = e->out != 0;
+	e->acked = e->acked != 0;
+}

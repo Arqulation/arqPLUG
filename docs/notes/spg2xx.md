@@ -56,3 +56,77 @@ The map is in words.
 - **Saves**: many boards keep high scores in a small I2C EEPROM, driven by bit-banging two lines of
   port C.
 - **Controllers**: pads with analogue sticks on some, and one wheel read through the ADC.
+
+## Registers, as MAME has them
+
+Word addresses. Unlisted registers read back what was written.
+
+### Interrupt lines
+
+| Line | Source |
+| --- | --- |
+| FIQ | a sound channel; or the video block when `0x3d2e` (FIQ select) is 0 |
+| IRQ0 | video (unless routed to FIQ) |
+| IRQ2 | timers A and B |
+| IRQ3 | UART, SPI, ADC |
+| IRQ4 | sound (the beat counter) |
+| IRQ5 | external interrupts |
+| IRQ6 | the 1024, 2048 and 4096 Hz ticks |
+| IRQ7 | timebases 1 and 2, the 4 Hz tick, key change |
+
+### Video (`0x2800`)
+
+- `0x10`/`0x11`: page 1 X scroll (9 bits) and Y scroll (8 bits); `0x16`/`0x17` for page 2.
+- `0x12`/`0x18` attributes: bits 0-1 colour depth (2, 4, 6 or 8 bits a pixel), 2 flip X, 3 flip Y,
+  4-5 tile width and 6-7 tile height (8 << n), 8-11 palette bank, 12-13 depth (priority 0-3).
+- `0x13`/`0x19` control: bit 0 line map mode, 1 attributes from the register, not the attribute map,
+  2 one tile for the whole page, 3 enable, 4 row scroll, 6 vertical compression, 7 high colour
+  (line map words are colours), 8 blend.
+- `0x14`/`0x1a`: the tile map's address; `0x15`/`0x1b`: the attribute map's (a byte a tile: low
+  nibble palette bank, bits 4-5 flips, bit 6 blend).
+- `0x20`/`0x21`: each page's graphics, in units of 64 words; `0x22` the sprites'.
+- `0x1c`-`0x1e`: vertical compression amount, start line and step.
+- `0x2a`: blend level (0-3 for 8, 16, 24 or 32 of 32). `0x30`: fade, subtracted from each 8-bit
+  channel. `0x3c`: saturation (0x20 normal).
+- `0x36`/`0x37`: the line and dot (in pairs) of the position interrupt. `0x38`: the current line.
+- `0x3e`/`0x3f`: light gun Y and X.
+- `0x42` sprite control: bit 0 enable, bit 1 sprite coordinates from the top left (else from the
+  centre, Y up).
+- `0x62` interrupt enable, `0x63` status (a write of 1s acknowledges): bit 0 vertical blank, 1 the
+  screen position, 2 sprite DMA done.
+- `0x70`-`0x72`: sprite DMA source (14 bits), destination in sprite RAM, and length (0 is 1024);
+  writing the length runs it.
+
+Pages are 512 by 256 pixels, wrapping. A tile number of 0 is not drawn. Graphics are a bit stream
+of words taken high byte first, top bit first. A pixel's colour index is the palette bank times 16,
+with its low depth bits cleared, plus the pixel. A palette entry with bit 15 set is transparent; the
+rest is RGB555. Each line draws depths 0 to 3, and at each depth page 1, then page 2, then the
+sprites. A blended pixel mixes with what is under it.
+
+Sprites are four words each in sprite RAM: tile, X, Y, attributes (as a page's, plus bit 14 blend).
+
+### I/O (`0x3d00`)
+
+- `0x01`-`0x0f`: ports A, B and C, five registers each: data, buffer, direction, attributes, special
+  function mask. A data write goes to the buffer. Outputs are the buffer, inverted where a pin is an
+  output with its attribute clear; inputs read through.
+- `0x10` timebase setup, `0x11` clear. `0x12`-`0x15` timer A (data, control, on, interrupt clear),
+  `0x16`-`0x19` timer B. A timer counts up from its preload and interrupts when it wraps.
+- `0x1c`: the current line.
+- `0x20` system control (bit 15 watchdog); `0x21` interrupt enable; `0x22` interrupt status (a
+  write of 1s clears): bits 0-1 timebases 1 and 2, 3 the 4 Hz tick, 4-6 1024, 2048 and 4096 Hz,
+  7 key change, 8 UART/SPI, 9 and 12 external, 10 timer B, 11 timer A, 13 ADC, 14 SPI.
+- `0x23` external memory control (reset 0x0028). `0x24` watchdog clear (0x55aa).
+- `0x25`-`0x27` ADC. `0x2b` NTSC/PAL.
+- `0x2c`/`0x2d`: two 15-bit random generators, stepped on each read.
+- `0x2e` FIQ select. `0x2f`: the CPU's DS, read and written.
+- `0x30`-`0x37` UART, `0x40`-`0x45` SPI, `0x50`-`0x55` serial flash, `0x58`-`0x5f` I2C.
+
+### System DMA (`0x3e00`)
+
+Source (22 bits over two words), length, destination in the first 16K words. Writing the length
+copies at once.
+
+### The screen
+
+320 by 240 shown of 262 lines, 60 Hz. Vertical blank begins at line 240. The CPU runs at 27 MHz.
