@@ -1,0 +1,70 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "sets.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// arqPLUG's machines: the plug-and-play TV games, one set at a time, its family and board picked by the
+// set (src/sets.h). Each family is written from its chip's documents in src/<family>; until a family's
+// machine lands, its sets load and show a black screen.
+
+struct PlugFamilyInfo {
+	const char* name;       // the chip family, as a message names it
+	unsigned width, height; // its screen
+	double fps;
+	unsigned soundRate;     // its sound's samples a second
+};
+
+const struct PlugFamilyInfo* plugFamilyInfo(enum PlugFamily family);
+
+#define PLUG_MAX_WIDTH 640
+#define PLUG_MAX_HEIGHT 480
+#define PLUG_SOUND_FRAMES 2048 // the most one frame makes (48000 / 50 is 960)
+
+// The buttons, as bits of Plug.buttons: a pad as the RetroPad has it, which each board maps to its own
+// controller (its stick, its buttons, its Menu or Pause).
+enum {
+	PLUG_UP = 1 << 0, PLUG_DOWN = 1 << 1, PLUG_LEFT = 1 << 2, PLUG_RIGHT = 1 << 3,
+	PLUG_A = 1 << 4, PLUG_B = 1 << 5, PLUG_X = 1 << 6, PLUG_Y = 1 << 7,
+	PLUG_L = 1 << 8, PLUG_R = 1 << 9, PLUG_START = 1 << 10, PLUG_SELECT = 1 << 11,
+};
+
+// The memories a frontend keeps or looks into
+enum PlugMemory {
+	PLUG_MEMORY_SAVE, // the board's EEPROM or its flash, where it keeps scores and progress
+	PLUG_MEMORY_RAM,  // the chip's RAM
+};
+
+struct Plug {
+	struct PlugGame game;
+	enum PlugFamily family;
+	// The buttons held, for the next frame (the bits above)
+	uint16_t buttons;
+	// The last frame: width by height, 0RGB8888, a row each width pixels
+	uint32_t picture[PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT];
+	unsigned width, height;
+	// Its sound, 16-bit stereo at the family's soundRate
+	int16_t sound[2 * PLUG_SOUND_FRAMES];
+	size_t soundFrames;
+	// Frames since power on, and the sound's fraction of a sample carried between frames
+	uint64_t frame;
+	double soundCarry;
+};
+
+// Loads the set in the archive at path (src/sets.h). False with the reason in p->game.problem.
+bool plugLoad(struct Plug* p, const char* path);
+void plugUnload(struct Plug* p);
+void plugReset(struct Plug* p);
+void plugRunFrame(struct Plug* p);
+// One of the memories above, or NULL (and size 0) where the set has none
+void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size);
+
+size_t plugStateSize(const struct Plug* p);
+void plugSave(const struct Plug* p, uint8_t* data);
+// False, and nothing changed, if the state isn't one of this set's.
+bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size);

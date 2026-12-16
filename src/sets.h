@@ -1,0 +1,98 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "regions.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// The sets arqPLUG knows, and a set loaded from its archive (and its parent's) into the regions its
+// machine reads. The table is src/sets.inc and src/regions.h, made by tools/mksets.py from MAME 0.289's
+// ROM lists. Regions hold their bytes as MAME holds them on a little-endian host, so a 16-bit CPU's
+// words read little-endian whatever the host.
+
+// The chip families, by the driver MAME has them in (docs/PLAN.md)
+enum PlugFamily {
+	PLUG_FAMILY_SPG2XX,
+	PLUG_FAMILY_SPG110,
+	PLUG_FAMILY_GPL16250,
+	PLUG_FAMILY_XAVIX,
+	PLUG_FAMILY_ELAN,
+	PLUG_FAMILY_VT1682,
+	PLUG_FAMILY_SPG29X,
+	PLUG_FAMILY_XAVIX2,
+	PLUG_FAMILY_GPARM,
+	PLUG_FAMILY_OTHER,
+	PLUG_FAMILIES
+};
+
+enum PlugStepOp {
+	PLUG_STEP_REGION,   // a region of `length` bytes, filled with the low byte of `crc`
+	PLUG_STEP_LOAD,     // `length` bytes of a file (of `fileSize` bytes in all) into the last region made
+	PLUG_STEP_CONTINUE, // the same file's next `length` bytes, at `offset`
+	PLUG_STEP_RELOAD,   // the same file's first `length` bytes again, at `offset`
+	PLUG_STEP_IGNORE,   // the same file's next `length` bytes passed over
+	PLUG_STEP_FILL,     // `length` bytes at `offset` set to the value in `crc`
+	PLUG_STEP_COPY,     // `length` bytes from region `flags` at offset `crc`, to `offset`
+};
+
+enum {
+	PLUG_ROM_SWAP = 1 << 0,    // each group's bytes reversed
+	PLUG_ROM_NODUMP = 1 << 1,  // never read out of a board: nothing to load
+	PLUG_ROM_BADDUMP = 1 << 2, // MAME marks the dump as known to be bad
+	PLUG_REGION_BE16 = 1 << 3, // a big-endian region of 16-bit words
+	PLUG_REGION_BE32 = 1 << 4, // the same of 32-bit words
+};
+
+// A step of a set's loading, as MAME lists its ROMs. A file's `length` bytes go to `offset` in the
+// region, `group` bytes at a time with `skip` bytes passed over after each group.
+struct PlugStep {
+	uint8_t op, region;
+	uint32_t name; // the CRC-32 of the file's name, in lower case
+	uint32_t crc;
+	uint32_t offset, length;
+	uint32_t fileSize;
+	uint8_t group, skip;
+	uint8_t flags;
+};
+
+enum {
+	PLUG_SET_NOT_WORKING = 1 << 0, // MAME 0.289 marks it not working
+	PLUG_SET_DISK = 1 << 1,        // it has a CD or DVD as well, which isn't read
+};
+
+struct PlugSet {
+	uint32_t name;   // the CRC-32 of the set's name, in lower case
+	uint32_t parent; // the same of its parent's, 0 for none
+	uint8_t family;  // enum PlugFamily
+	uint32_t machine, init; // the CRC-32s of MAME's names for its machine configuration and its init
+	uint16_t flags;
+	uint16_t first, count; // its steps
+};
+
+struct PlugRegionData {
+	uint8_t* data;
+	uint32_t size;
+};
+
+struct PlugGame {
+	const struct PlugSet* set;
+	struct PlugRegionData region[PLUG_REGIONS];
+	int badDumps;      // files loaded that MAME marks as bad dumps
+	char problem[512]; // why it didn't load
+};
+
+// Loads the set in the archive (.zip or .7z) at path: the set its name names, or else the one whose files
+// it holds, every file found by its CRC in it or in its parent's archive beside it. False with the reason
+// in g->problem.
+bool plugGameLoad(struct PlugGame* g, const char* path);
+void plugGameFree(struct PlugGame* g);
+// The set whose archive has this name (a path; the folders and .zip or .7z are dropped), NULL for none.
+const struct PlugSet* plugSetByName(const char* path);
+// The CRC-32 of a name in lower case, as tools/mksets.py keeps names.
+uint32_t plugNameCrc(const char* name, size_t n);
+extern const char* const plugRegionNames[PLUG_REGIONS];
+extern const size_t plugSetCount;

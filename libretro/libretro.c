@@ -1,0 +1,244 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "libretro.h"
+#include "options.h"
+#include "plug.h"
+
+#include <stdio.h>
+#include <string.h>
+
+// The libretro core: a set's archive (.zip or .7z, by MAME's name or by its files), the family and board
+// picked by the set. The core takes the path, not the bytes: a clone's files may be in its parent's
+// archive beside it.
+
+static retro_environment_t environ_cb;
+static retro_video_refresh_t video_cb;
+static retro_audio_sample_batch_t audio_batch_cb;
+static retro_input_poll_t input_poll_cb;
+static retro_input_state_t input_state_cb;
+
+static struct Plug plug;
+static bool loaded;
+
+// Keys and values match saved configurations; labels are what the menu shows. The sections and their
+// order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator. None yet.
+static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
+};
+
+static struct retro_core_option_v2_category categories[] = {
+	{ NULL, NULL, NULL },
+};
+
+static struct retro_core_options_v2 options = { categories, optionDefinitions };
+
+void retro_set_environment(retro_environment_t cb) {
+	environ_cb = cb;
+	bool noGame = false;
+	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+	static const struct retro_controller_description pads[] = {
+		{ "Controller", RETRO_DEVICE_JOYPAD },
+	};
+	static const struct retro_controller_info info[] = {
+		{ pads, 1 }, { NULL, 0 },
+	};
+	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) info);
+	optionsGive(cb, &options);
+}
+
+void retro_set_video_refresh(retro_video_refresh_t cb) {
+	video_cb = cb;
+}
+
+void retro_set_audio_sample(retro_audio_sample_t cb) {
+	(void) cb;
+}
+
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) {
+	audio_batch_cb = cb;
+}
+
+void retro_set_input_poll(retro_input_poll_t cb) {
+	input_poll_cb = cb;
+}
+
+void retro_set_input_state(retro_input_state_t cb) {
+	input_state_cb = cb;
+}
+
+void retro_init(void) {
+}
+
+void retro_deinit(void) {
+}
+
+unsigned retro_api_version(void) {
+	return RETRO_API_VERSION;
+}
+
+void retro_get_system_info(struct retro_system_info* info) {
+	memset(info, 0, sizeof(*info));
+	info->library_name = "arqPLUG";
+	info->library_version = "0.1";
+	info->valid_extensions = "zip|7z";
+	info->need_fullpath = true;
+	info->block_extract = true;
+}
+
+void retro_get_system_av_info(struct retro_system_av_info* info) {
+	memset(info, 0, sizeof(*info));
+	const struct PlugFamilyInfo* const f = plugFamilyInfo(loaded ? plug.family : PLUG_FAMILY_SPG2XX);
+	info->geometry = (struct retro_game_geometry) { f->width, f->height, PLUG_MAX_WIDTH, PLUG_MAX_HEIGHT,
+		4.0f / 3.0f };
+	info->timing.fps = f->fps;
+	info->timing.sample_rate = f->soundRate;
+}
+
+void retro_set_controller_port_device(unsigned port, unsigned device) {
+	(void) port;
+	(void) device;
+}
+
+void retro_reset(void) {
+	if (loaded) {
+		plugReset(&plug);
+	}
+}
+
+// The RetroPad as it comes, until each board names its own controller's buttons
+struct Button {
+	unsigned id;
+	uint16_t bit;
+	const char* name;
+};
+
+static const struct Button buttons[] = {
+	{ RETRO_DEVICE_ID_JOYPAD_UP, PLUG_UP, "Up" },
+	{ RETRO_DEVICE_ID_JOYPAD_DOWN, PLUG_DOWN, "Down" },
+	{ RETRO_DEVICE_ID_JOYPAD_LEFT, PLUG_LEFT, "Left" },
+	{ RETRO_DEVICE_ID_JOYPAD_RIGHT, PLUG_RIGHT, "Right" },
+	{ RETRO_DEVICE_ID_JOYPAD_A, PLUG_A, "A" },
+	{ RETRO_DEVICE_ID_JOYPAD_B, PLUG_B, "B" },
+	{ RETRO_DEVICE_ID_JOYPAD_X, PLUG_X, "X" },
+	{ RETRO_DEVICE_ID_JOYPAD_Y, PLUG_Y, "Y" },
+	{ RETRO_DEVICE_ID_JOYPAD_L, PLUG_L, "L" },
+	{ RETRO_DEVICE_ID_JOYPAD_R, PLUG_R, "R" },
+	{ RETRO_DEVICE_ID_JOYPAD_START, PLUG_START, "Start" },
+	{ RETRO_DEVICE_ID_JOYPAD_SELECT, PLUG_SELECT, "Select" },
+};
+
+enum { BUTTONS = sizeof buttons / sizeof *buttons };
+
+static void describeButtons(void) {
+	struct retro_input_descriptor descriptors[BUTTONS + 1];
+	for (size_t i = 0; i < BUTTONS; i++) {
+		descriptors[i] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
+	}
+	descriptors[BUTTONS] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
+}
+
+void retro_run(void) {
+	input_poll_cb();
+	uint16_t held = 0;
+	for (size_t i = 0; i < BUTTONS; i++) {
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
+			held |= buttons[i].bit;
+		}
+	}
+	plug.buttons = held;
+	plugRunFrame(&plug);
+	if (plug.soundFrames) {
+		audio_batch_cb(plug.sound, plug.soundFrames);
+	}
+	video_cb(plug.picture, plug.width, plug.height, plug.width * sizeof(uint32_t));
+}
+
+bool retro_load_game(const struct retro_game_info* game) {
+	loaded = false;
+	if (!game || !game->path) {
+		return false;
+	}
+	enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+	if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
+		return false;
+	}
+	if (!plugLoad(&plug, game->path)) {
+		static char text[600];
+		snprintf(text, sizeof text, "arqPLUG: %s", plug.game.problem);
+		struct retro_message message = { text, 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		return false;
+	}
+	loaded = true;
+	describeButtons();
+	return true;
+}
+
+bool retro_load_game_special(unsigned type, const struct retro_game_info* info, size_t num) {
+	(void) type;
+	(void) info;
+	(void) num;
+	return false;
+}
+
+void retro_unload_game(void) {
+	if (loaded) {
+		plugUnload(&plug);
+		loaded = false;
+	}
+}
+
+unsigned retro_get_region(void) {
+	return RETRO_REGION_NTSC;
+}
+
+size_t retro_serialize_size(void) {
+	return loaded ? plugStateSize(&plug) : 0;
+}
+
+bool retro_serialize(void* data, size_t size) {
+	if (!loaded || size < plugStateSize(&plug)) {
+		return false;
+	}
+	plugSave(&plug, data);
+	return true;
+}
+
+bool retro_unserialize(const void* data, size_t size) {
+	return loaded && plugLoadState(&plug, data, size);
+}
+
+void retro_cheat_reset(void) {
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char* code) {
+	(void) index;
+	(void) enabled;
+	(void) code;
+}
+
+// The save (the board's EEPROM or flash) and the chip's RAM
+static void* memory(unsigned id, size_t* size) {
+	*size = 0;
+	if (!loaded) {
+		return NULL;
+	}
+	switch (id) {
+	case RETRO_MEMORY_SAVE_RAM: return plugMemory(&plug, PLUG_MEMORY_SAVE, size);
+	case RETRO_MEMORY_SYSTEM_RAM: return plugMemory(&plug, PLUG_MEMORY_RAM, size);
+	default: return NULL;
+	}
+}
+
+void* retro_get_memory_data(unsigned id) {
+	size_t size;
+	return memory(id, &size);
+}
+
+size_t retro_get_memory_size(unsigned id) {
+	size_t size;
+	memory(id, &size);
+	return size;
+}

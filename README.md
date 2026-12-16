@@ -4,7 +4,22 @@ A libretro core, with its own standalone app, for plug-and-play TV games on ARM 
 starts with Jakks Pacific's games on Sunplus's SPG2xx chips and goes on to the other plug-and-play chip
 families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
 
-**Early days.** Nothing runs yet. The plan is in docs/PLAN.md.
+**Early days.** Sets load but nothing runs yet. The plan is in docs/PLAN.md.
+
+## Games
+
+arqPLUG plays MAME 0.289's sets: a set's .zip or .7z, split, merged or non-merged. A clone's archive
+finds its parent's in the same folder. Files are matched by their CRC, so a renamed archive still loads.
+
+## Building
+
+    git submodule update --init
+    cmake -S . -B build
+    cmake --build build --target arq_plug_libretro
+
+This makes `arq_plug_libretro.so`; `libretro/arq_plug_libretro.info` goes in RetroArch's info
+directory. The build is C only. `tools/mksets.py` makes the set table (`src/sets.inc`,
+`src/regions.h`) from a MAME source tree.
 
 ## Legal
 
