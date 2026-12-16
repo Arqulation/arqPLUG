@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../i2cmem.h"
+#include "../sets.h"
 #include "../unsp/unsp.h"
 
 #include <stdbool.h>
@@ -66,10 +67,13 @@ struct SpgState {
 
 struct Spg2xx {
 	struct SpgState s;
+	const struct PlugBoard* board;
+	const struct PlugPorts* ports;
 	const uint16_t* rom;
-	uint32_t romMask;   // the ROM's words less one (a power of two), mirrored through the map
-	// Port A's buttons as the board wires them
-	uint16_t portA;
+	uint32_t romWords;
+	uint32_t romMask;   // the ROM's words (to a power of two) less one
+	uint16_t* ram;      // the board's RAM (board->ramWords), NULL for none
+	uint16_t pins[3];   // what the board puts on ports A, B and C
 	uint16_t lineBuffer[SPG_WIDTH];
 	uint32_t* picture;  // SPG_WIDTH by SPG_HEIGHT
 	unsigned sprites;   // how many the chip draws
@@ -78,11 +82,13 @@ struct Spg2xx {
 	size_t soundFrames, soundMax;
 };
 
-// The board for a set, from MAME's names for its machine configuration and input ports (src/sets.h)
-void spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, uint32_t machine, uint32_t ports);
+// The machine on a set's board with its ROM; false when the board's RAM can't be had
+bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
+             const struct PlugPorts* ports);
+void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);
-// The buttons (Plug's bits) into the board's port A
-void spgButtons(struct Spg2xx* m, uint16_t buttons, uint32_t ports);
+// The buttons (Plug's bits) onto the board's ports
+void spgButtons(struct Spg2xx* m, uint16_t buttons);
 // Runs a frame, drawing the picture and making at most soundMax stereo samples; returns how many
 size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t soundMax);
 // After a save state is put into m->s

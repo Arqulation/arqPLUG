@@ -22,6 +22,15 @@ name: its CRC, its size and where it goes, as steps for src/sets.c to follow. Th
 configuration, the input ports and the init are kept as the CRC-32s of their names too, for each
 family to pick its board by.
 
+Each set's input ports (its INPUT_PORTS_START block, with the blocks it includes and modifies) go in a
+table of their own: what ports P1, P2 and P3 read with nothing pressed (active-low bits set, switches
+at their defaults), and the bit of the first player's joystick and buttons that Plug's buttons press.
+
+Each set's machine configuration, followed through the configurations it builds on, goes in a table of
+boards: its program address map (how big the ROM's window is, whether it repeats, and any RAM with
+it), its I2C EEPROM's size, whether the RAM is kept by a battery and whether it's a PAL board. A map
+that does more than that (banking, flash, its own handlers) is marked custom for the family to build.
+
 It stops on any ROM macro, region flag or entry line it doesn't know, so a new one is seen at once.
 """
 
@@ -222,6 +231,169 @@ def entries(text, name):
 	return out
 
 
+PORT_TAGS = ["P1", "P2", "P3"]
+
+# MAME's input types for Plug's buttons, in the order of PLUG_UP to PLUG_SELECT (src/plug.h)
+BUTTON_TYPES = [
+	["IPT_JOYSTICK_UP"], ["IPT_JOYSTICK_DOWN"], ["IPT_JOYSTICK_LEFT"], ["IPT_JOYSTICK_RIGHT"],
+	["IPT_BUTTON1"], ["IPT_BUTTON2"], ["IPT_BUTTON3"], ["IPT_BUTTON4"], ["IPT_BUTTON5"], ["IPT_BUTTON6"],
+	["IPT_START", "IPT_START1"], ["IPT_SELECT"],
+]
+PLUG_START = 10
+
+
+def port_blocks(text):
+	"""A driver's INPUT_PORTS_START blocks: name to macro calls."""
+	return {m.group(1): calls(m.group(2)) for m in
+		re.finditer(r"INPUT_PORTS_START\(\s*(\w+)\s*\)(.*?)INPUT_PORTS_END", text, re.S)}
+
+
+def resolve_ports(blocks, name, seen=()):
+	"""A block's ports, includes and modifies applied: tag to fields, each a dict."""
+	if name in seen or name not in blocks:
+		sys.exit("mksets: input ports %08x can't be resolved" % crc(name))
+	ports, tag, field = {}, None, None
+	for macro, args in blocks[name]:
+		if macro == "PORT_INCLUDE":
+			for t, fields in resolve_ports(blocks, args[0], seen + (name,)).items():
+				ports[t] = [dict(f) for f in fields]
+		elif macro == "PORT_START":
+			tag = args[0].strip('"')
+			ports[tag] = []
+		elif macro == "PORT_MODIFY":
+			tag = args[0].strip('"')
+			ports.setdefault(tag, [])
+		elif macro in ("PORT_BIT", "PORT_DIPNAME", "PORT_CONFNAME"):
+			if tag is None:
+				sys.exit("mksets: input ports %08x: a field before any port" % crc(name))
+			mask = number(args[0])
+			for f in ports[tag]:
+				f["mask"] &= ~mask
+			ports[tag] = [f for f in ports[tag] if f["mask"]]
+			if macro == "PORT_BIT":
+				field = {"mask": mask, "low": args[1] == "IP_ACTIVE_LOW", "type": args[2], "player": 1, "name": "",
+					"default": None, "custom": False}
+			else:
+				field = {"mask": mask, "low": False, "type": "DIP", "player": 1, "name": "", "default": number(args[1]),
+					"custom": False}
+			ports[tag].append(field)
+		elif macro == "PORT_PLAYER" and field:
+			field["player"] = number(args[0])
+		elif macro == "PORT_NAME" and field:
+			field["name"] = args[0].strip('"')
+		elif macro in ("PORT_READ_LINE_MEMBER", "PORT_READ_LINE_DEVICE_MEMBER", "PORT_CUSTOM_MEMBER") and field:
+			field["custom"] = True
+	return ports
+
+
+def ports_entry(ports):
+	"""A resolved block as its table entry: the idle values, then each button's port and mask.
+
+	The first player's joystick is Plug's pad. A button named as a menu or pause is Plug's Start (when
+	no start button is), and the other buttons, by their numbers, are A, B, X, Y, L and R."""
+	idle = [0, 0, 0]
+	buttons = [(0xFF, 0)] * len(BUTTON_TYPES)
+	pressed = []
+	for i, tag in enumerate(PORT_TAGS):
+		for f in ports.get(tag, []):
+			if f["default"] is not None:
+				idle[i] |= f["default"] & f["mask"]
+			elif f["low"] and not f["custom"]:
+				idle[i] |= f["mask"]
+			if f["player"] == 1 and not f["custom"]:
+				pressed.append((i, f))
+	for b, types in enumerate(BUTTON_TYPES):
+		if b in range(4, 10):
+			continue
+		for i, f in pressed:
+			if f["type"] in types:
+				buttons[b] = (i, f["mask"])
+				break
+	numbered = sorted(((int(f["type"][10:]), i, f) for i, f in pressed if re.fullmatch(r"IPT_BUTTON\d+", f["type"])), key=lambda x: x[:2])
+	if buttons[PLUG_START][0] == 0xFF:
+		for n, i, f in numbered:
+			if re.search(r"menu|pause", f["name"], re.I):
+				buttons[PLUG_START] = (i, f["mask"])
+				numbered = [x for x in numbered if x[2] is not f]
+				break
+	for b, (n, i, f) in zip(range(4, 10), numbered):
+		buttons[b] = (i, f["mask"])
+	return (tuple(idle), tuple(buttons))
+
+
+EEPROMS = {"01": 128, "02": 256, "04": 512, "08": 1024, "16": 2048}
+
+
+def config_bodies(text):
+	"""A driver's machine configurations and address maps: name to body."""
+	configs = {m.group(1): m.group(2) for m in
+		re.finditer(r"void\s+\w+::(\w+)\s*\(\s*machine_config\s*&\s*config\s*\)\s*\{(.*?)\n\}", text, re.S)}
+	maps = {m.group(1): m.group(2) for m in
+		re.finditer(r"void\s+\w+::(\w+)\s*\(\s*address_map\s*&\s*map\s*\)\s*\{(.*?)\n\}", text, re.S)}
+	return configs, maps
+
+
+def board_of(name, configs, maps, base_configs, base_maps, seen=()):
+	"""A machine configuration's board: a dict of map, eeprom, pal and nvram."""
+	if name in seen:
+		sys.exit("mksets: machine %08x calls itself" % crc(name))
+	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False}
+	body = configs.get(name, base_configs.get(name))
+	if body is None:
+		return board
+	for line in body.split(";"):
+		m = re.match(r"\s*(\w+)\s*\(\s*config\s*\)\s*$", line)
+		if m and (m.group(1) in configs or m.group(1) in base_configs):
+			for k, v in board_of(m.group(1), configs, maps, base_configs, base_maps, seen + (name,)).items():
+				if v:
+					board[k] = v
+			continue
+		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*\w+::(\w+)\s*\)", line)
+		if m:
+			board["map"] = m.group(1)
+		m = re.search(r"\bI2C_24C(\d\d)\s*\(", line)
+		if m:
+			board["eeprom"] = EEPROMS[m.group(1)]
+		if re.search(r"set_pal\s*\(\s*true\s*\)", line):
+			board["pal"] = True
+		if re.search(r"\bNVRAM\s*\(", line):
+			board["nvram"] = True
+	return board
+
+
+def board_entry(board, maps, base_maps):
+	"""A board as its table entry: ROM window words, ROM mirrored, RAM start and words, EEPROM bytes,
+	flags."""
+	flags = []
+	if board["pal"]:
+		flags.append("PLUG_BOARD_PAL")
+	rom, mirrored, ram, ram_words = 0x400000, True, 0, 0
+	body = maps.get(board["map"], base_maps.get(board["map"])) if board["map"] else None
+	if body is None:
+		if board["map"]:
+			flags.append("PLUG_BOARD_CUSTOM")
+	else:
+		rom = 0
+		for line in body.split(";"):
+			m = re.search(r"map\s*\(\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)\s*\)(.*)", line)
+			if not m:
+				continue
+			start, end, rest = number(m.group(1)), number(m.group(2)), m.group(3)
+			if 'bankr("cartbank")' in rest and start == 0 and rom == 0:
+				rom = end + 1
+				mm = re.search(r"\.mirror\s*\(\s*(0x[0-9a-fA-F]+)\s*\)", rest)
+				mirrored = bool(mm) or rom == 0x400000
+			elif re.search(r"\.ram\s*\(\s*\)", rest) and ram_words == 0:
+				ram, ram_words = start, end - start + 1
+				if 'share("nvram")' in rest and board["nvram"]:
+					flags.append("PLUG_BOARD_RAM_SAVED")
+			else:
+				flags.append("PLUG_BOARD_CUSTOM")
+		if rom == 0:
+			flags.append("PLUG_BOARD_CUSTOM")
+	return (rom, mirrored, ram, ram_words, board["eeprom"], tuple(sorted(set(flags))))
+
+
 def family_of(path):
 	base = os.path.basename(path)
 	for prefix, family in FAMILIES:
@@ -235,11 +407,25 @@ def main():
 		sys.exit("usage: tools/mksets.py MAME_SOURCE src")
 	root = os.path.join(sys.argv[1], "src/mame")
 	files = sorted(glob.glob(os.path.join(root, "tvgames/*.cpp"))) + [os.path.join(root, "nintendo/vt1682.cpp")]
-	all_steps, sets = [], []
+	all_steps, sets, port_table, board_table = [], [], [], []
+	base_configs, base_maps = config_bodies(strip_comments(open(os.path.join(root, "tvgames/spg2xx.cpp"),
+		encoding="utf-8", errors="replace").read()))
 	for path in files:
 		text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
 		roms = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
+		blocks = port_blocks(text)
+		configs, maps = config_bodies(text)
+		own = os.path.basename(path).startswith("spg2xx")
 		for name, parent, machine, ports, init, flags in entries(text, os.path.basename(path)):
+			entry = ports_entry(resolve_ports(blocks, ports)) if ports in blocks else ((0, 0, 0), ((0xFF, 0),) * 12)
+			if entry not in port_table:
+				port_table.append(entry)
+			if own:
+				board = board_entry(board_of(machine, configs, maps, base_configs, base_maps), maps, base_maps)
+			else:
+				board = (0x400000, True, 0, 0, 0, ("PLUG_BOARD_CUSTOM",))
+			if board not in board_table:
+				board_table.append(board)
 			if name not in roms:
 				sys.exit("mksets: set %08x has no ROM list" % crc(name))
 			steps, disk = steps_of(name, calls(roms[name]))
@@ -247,7 +433,7 @@ def main():
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
-				set_flags, first, len(steps)))
+				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
 	with open(os.path.join(sys.argv[2], "regions.h"), "w") as f:
@@ -275,10 +461,22 @@ def main():
 			op, region, fname, file_crc, offset, length, size, group, skip, "|".join(f) or "0"))
 	out("};")
 	out()
+	out("const struct PlugPorts plugPorts[] = {")
+	for idle, buttons in port_table:
+		out("\t{{0x%04x, 0x%04x, 0x%04x}, {%s}, {%s}}," % (idle + (", ".join("%d" % b[0] for b in buttons),
+			", ".join("0x%04x" % b[1] for b in buttons))))
+	out("};")
+	out()
+	out("const struct PlugBoard plugBoards[] = {")
+	for rom, mirrored, ram, ram_words, eeprom, flags in board_table:
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %s}," % (rom, "true" if mirrored else "false", ram, ram_words, eeprom,
+			"|".join(flags) or "0"))
+	out("};")
+	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, ports, init, flags, first, count in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d}," % (
-			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count))
+	for name, parent, family, machine, ports, init, flags, first, count, index, board in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d}," % (
+			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board))
 	out("};")
 	inc.close()
 

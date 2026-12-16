@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "spg2xx.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -16,9 +17,6 @@ enum {
 	// Video registers (0x2800 on)
 	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
 };
-
-// The boards by MAME's names' CRC-32s (src/sets.h)
-enum { MACHINE_JAKKS = 0xe3aad72f, PORTS_FOUR_BUTTON = 0x2212280e };
 
 static uint32_t lineStart(unsigned line) {
 	return (uint32_t) ((uint64_t) line * FRAME_CYCLES / SPG_LINES);
@@ -54,25 +52,25 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
 	uint16_t const out = (uint16_t) ((buffer ^ (dir & ~attr)) & ~special);
-	uint16_t in = 0;
-	switch (port) {
-	case 0: in = m->portA; break;
-	case 2: in = m->s.eeprom.out ? 1 : 0; break;
+	uint16_t in = m->pins[port];
+	if (port == 2 && m->board->eeprom) {
+		in = (uint16_t) ((in & ~1) | (m->s.eeprom.out ? 1 : 0));
 	}
 	return (uint16_t) ((out & dir) | (in & ~dir));
 }
 
 static void portWritten(struct Spg2xx* m, unsigned port) {
-	if (port != 2) {
+	if (port != 2 || !m->board->eeprom) {
 		return;
 	}
 	uint16_t const* const r = &m->s.io[1 + 5 * 2];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
 	uint16_t const out = (uint16_t) ((buffer ^ (dir & ~attr)) & ~special);
 	uint16_t const driven = (uint16_t) (dir & ~special);
-	// The EEPROM's lines: SDA on bit 0, SCL on bit 1, high where nothing drives them
-	bool const sda = !(driven & 1) || (out & 1);
-	bool const scl = !(driven & 2) || (out & 2);
+	// The EEPROM's lines: SDA on bit 0, SCL on bit 1. A line the port doesn't drive keeps the level it
+	// was last driven to, as MAME has it
+	bool const sda = (driven & 1) ? (out & 1) : m->s.eeprom.sda;
+	bool const scl = (driven & 2) ? (out & 2) : m->s.eeprom.scl;
 	i2cMemLines(&m->s.eeprom, scl, sda);
 }
 
@@ -231,7 +229,13 @@ static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 	struct SpgState* const s = &m->s;
 	a &= 0x3FFFFF;
 	if (a >= 0x4000) {
-		return m->rom[a & m->romMask];
+		if (a - m->board->ram < m->board->ramWords) {
+			return m->ram[a - m->board->ram];
+		}
+		if (m->board->mirrored) {
+			return m->rom[a & m->romMask];
+		}
+		return a < m->board->rom ? m->rom[a < m->romWords ? a : a & m->romMask] : 0;
 	}
 	if (a < 0x2800) {
 		return s->ram[a];
@@ -263,6 +267,9 @@ static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
 	struct SpgState* const s = &m->s;
 	a &= 0x3FFFFF;
 	if (a >= 0x4000) {
+		if (a - m->board->ram < m->board->ramWords) {
+			m->ram[a - m->board->ram] = v;
+		}
 		return;
 	}
 	if (a < 0x2800) {
@@ -593,20 +600,36 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 	}
 }
 
-void spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, uint32_t machine, uint32_t ports) {
-	(void) ports;
+bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
+             const struct PlugPorts* ports) {
 	memset(m, 0, sizeof *m);
+	m->board = board;
+	m->ports = ports;
 	m->rom = rom;
-	// The ROM is mirrored through the 4M-word map; Jakks's usual board decodes 2M words
+	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it
 	uint32_t size = 1;
 	while (size * 2 <= words && size * 2 <= 0x400000) {
 		size <<= 1;
 	}
-	if (machine == MACHINE_JAKKS && size > 0x200000) {
-		size = 0x200000;
+	if (board->mirrored && size > board->rom) {
+		size = board->rom;
 	}
 	m->romMask = size - 1;
+	m->romWords = words;
 	m->sprites = 256;
+	memcpy(m->pins, ports->idle, sizeof m->pins);
+	if (board->ramWords) {
+		m->ram = calloc(board->ramWords, sizeof *m->ram);
+		if (!m->ram) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void spgFree(struct Spg2xx* m) {
+	free(m->ram);
+	m->ram = NULL;
 }
 
 void spgReset(struct Spg2xx* m) {
@@ -617,7 +640,7 @@ void spgReset(struct Spg2xx* m) {
 	memset(s, 0, sizeof *s);
 	s->clock = clock;
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
-	i2cMemReset(&s->eeprom, 512);
+	i2cMemReset(&s->eeprom, m->board->eeprom ? m->board->eeprom : 512);
 	s->video[0x36] = s->video[0x37] = 0x1FF;
 	s->video[0x3C] = 0x20;
 	s->video[V_SPRITE_CTRL] = 1;
@@ -632,26 +655,13 @@ void spgReset(struct Spg2xx* m) {
 	spgCpuReset(m, &s->cpu);
 }
 
-void spgButtons(struct Spg2xx* m, uint16_t b, uint32_t ports) {
-	enum { UP = 1 << 0, DOWN = 1 << 1, LEFT = 1 << 2, RIGHT = 1 << 3, A = 1 << 4, B = 1 << 5, X = 1 << 6,
-	       START = 1 << 10 };
-	uint16_t v = 0;
-	v |= (b & UP) ? 0x8000 : 0;
-	v |= (b & DOWN) ? 0x4000 : 0;
-	v |= (b & LEFT) ? 0x2000 : 0;
-	v |= (b & RIGHT) ? 0x1000 : 0;
-	v |= (b & A) ? 0x0800 : 0;
-	if (ports == PORTS_FOUR_BUTTON) {
-		// A, Menu, B and X across bits 11-8
-		v |= (b & START) ? 0x0400 : 0;
-		v |= (b & B) ? 0x0200 : 0;
-		v |= (b & X) ? 0x0100 : 0;
-	} else {
-		// Jakks's usual pad: A, B, and Menu on bit 5
-		v |= (b & B) ? 0x0400 : 0;
-		v |= (b & START) ? 0x0020 : 0;
+void spgButtons(struct Spg2xx* m, uint16_t buttons) {
+	memcpy(m->pins, m->ports->idle, sizeof m->pins);
+	for (unsigned i = 0; i < 12; i++) {
+		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
+			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
+		}
 	}
-	m->portA = v;
 }
 
 size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t soundMax) {

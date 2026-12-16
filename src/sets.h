@@ -72,6 +72,33 @@ struct PlugSet {
 	uint32_t machine, ports, init;
 	uint16_t flags;
 	uint16_t first, count; // its steps
+	uint16_t input;        // its input ports in plugPorts
+	uint16_t board;        // its board in plugBoards
+};
+
+enum {
+	PLUG_BOARD_PAL = 1 << 0,       // a 50 Hz board
+	PLUG_BOARD_RAM_SAVED = 1 << 1, // its RAM is kept by a battery
+	PLUG_BOARD_CUSTOM = 1 << 2,    // its map does more than a ROM window and RAM
+};
+
+// A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
+// ROM repeats through the whole map, RAM over the map's top, and its I2C EEPROM's size (bytes, 0 for
+// none)
+struct PlugBoard {
+	uint32_t rom;
+	bool mirrored;
+	uint32_t ram, ramWords;
+	uint16_t eeprom;
+	uint16_t flags;
+};
+
+// A set's input ports, as MAME describes them: what P1, P2 and P3 read with nothing pressed, and the
+// port (0-2, 0xFF for none) and bit each of Plug's buttons flips
+struct PlugPorts {
+	uint16_t idle[3];
+	uint8_t port[12];
+	uint16_t mask[12];
 };
 
 struct PlugRegionData {
@@ -96,4 +123,6 @@ const struct PlugSet* plugSetByName(const char* path);
 // The CRC-32 of a name in lower case, as tools/mksets.py keeps names.
 uint32_t plugNameCrc(const char* name, size_t n);
 extern const char* const plugRegionNames[PLUG_REGIONS];
+extern const struct PlugPorts plugPorts[];
+extern const struct PlugBoard plugBoards[];
 extern const size_t plugSetCount;

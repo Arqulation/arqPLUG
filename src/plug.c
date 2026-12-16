@@ -54,13 +54,23 @@ bool plugLoad(struct Plug* p, const char* path) {
 			plugGameFree(&p->game);
 			return false;
 		}
-		spgInit(p->spg, (const uint16_t*) rom->data, rom->size / 2, p->game.set->machine, p->game.set->ports);
+		if (!spgInit(p->spg, (const uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
+		             &plugPorts[p->game.set->input])) {
+			snprintf(p->game.problem, sizeof p->game.problem, "out of memory");
+			free(p->spg);
+			p->spg = NULL;
+			plugGameFree(&p->game);
+			return false;
+		}
 	}
 	plugReset(p);
 	return true;
 }
 
 void plugUnload(struct Plug* p) {
+	if (p->spg) {
+		spgFree(p->spg);
+	}
 	free(p->spg);
 	p->spg = NULL;
 	plugGameFree(&p->game);
@@ -80,7 +90,7 @@ void plugReset(struct Plug* p) {
 
 void plugRunFrame(struct Plug* p) {
 	if (p->spg) {
-		spgButtons(p->spg, p->buttons, p->game.set->ports);
+		spgButtons(p->spg, p->buttons);
 		p->soundFrames = spgRunFrame(p->spg, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;
@@ -98,8 +108,17 @@ void plugRunFrame(struct Plug* p) {
 void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 	if (p->spg) {
 		if (which == PLUG_MEMORY_SAVE) {
-			*size = p->spg->s.eeprom.size;
-			return p->spg->s.eeprom.data;
+			// What the board keeps: its EEPROM, or its RAM if a battery keeps that
+			if (p->spg->board->eeprom) {
+				*size = p->spg->s.eeprom.size;
+				return p->spg->s.eeprom.data;
+			}
+			if (p->spg->board->flags & PLUG_BOARD_RAM_SAVED) {
+				*size = p->spg->board->ramWords * 2;
+				return p->spg->ram;
+			}
+			*size = 0;
+			return NULL;
 		}
 		*size = sizeof p->spg->s.ram;
 		return p->spg->s.ram;
@@ -113,7 +132,7 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 enum { STATE_VERSION = 1, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 
 size_t plugStateSize(const struct Plug* p) {
-	return STATE_SIZE + (p->spg ? sizeof p->spg->s : 0);
+	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -135,6 +154,7 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	memcpy(data + 20, &p->soundCarry, 8);
 	if (p->spg) {
 		memcpy(data + STATE_SIZE, &p->spg->s, sizeof p->spg->s);
+		memcpy(data + STATE_SIZE + sizeof p->spg->s, p->spg->ram, p->spg->board->ramWords * 2);
 	}
 }
 
@@ -153,6 +173,7 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	p->soundCarry = carry;
 	if (p->spg) {
 		memcpy(&p->spg->s, data + STATE_SIZE, sizeof p->spg->s);
+		memcpy(p->spg->ram, data + STATE_SIZE + sizeof p->spg->s, p->spg->board->ramWords * 2);
 		spgLoaded(p->spg);
 	}
 	return true;
