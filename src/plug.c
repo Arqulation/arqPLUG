@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "plug.h"
 
+#include "scramble.h"
 #include "spg2xx/spg2xx.h"
 
 #include <stdio.h>
@@ -48,6 +49,11 @@ bool plugLoad(struct Plug* p, const char* path) {
 			uint8_t const t = rom->data[i];
 			rom->data[i] = rom->data[i + 1];
 			rom->data[i + 1] = t;
+		}
+		if (!plugUnscramble((uint16_t*) rom->data, rom->size / 2, (enum PlugScramble) p->game.set->scramble)) {
+			snprintf(p->game.problem, sizeof p->game.problem, "the program ROM can't be unscrambled");
+			plugGameFree(&p->game);
+			return false;
 		}
 		p->spg = malloc(sizeof *p->spg);
 		if (!p->spg) {

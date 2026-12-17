@@ -74,6 +74,7 @@ struct PlugSet {
 	uint16_t first, count; // its steps
 	uint16_t input;        // its input ports in plugPorts
 	uint16_t board;        // its board in plugBoards
+	uint8_t scramble;      // enum PlugScramble: how its board crosses the ROM's lines
 };
 
 enum {

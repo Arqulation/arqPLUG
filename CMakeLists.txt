@@ -13,6 +13,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 set(CORE_SOURCES
 	src/plug.c
 	src/sets.c
+	src/scramble.c
 	src/i2cmem.c
 	src/spg2xx/spg2xx.c
 	src/spg2xx/sound.c

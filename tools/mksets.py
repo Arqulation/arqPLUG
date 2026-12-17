@@ -435,6 +435,13 @@ def board_entry(board, maps, base_maps, axes):
 		(board["sprites"] or 256, tuple(sorted(set(flags)))))
 
 
+# The inits that undo a board's crossed ROM lines, and the scramble in src/scramble.c each one is
+SCRAMBLES = {
+	"init_zeus": 1, "init_cybrtvfe": 1, "init_ablkickb": 2, "init_vsplus": 2, "init_mysprtcp": 2, "init_pdc150t": 3,
+	"init_pdc40t": 4, "init_taikeegr": 5, "init_reactmd": 6, "init_zone40": 7,
+}
+
+
 def family_of(path):
 	base = os.path.basename(path)
 	for prefix, family in FAMILIES:
@@ -475,6 +482,7 @@ def main():
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
+				SCRAMBLES.get(init, 0),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
@@ -516,9 +524,9 @@ def main():
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, ports, init, flags, first, count, index, board in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d}," % (
-			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board))
+	for name, parent, family, machine, ports, init, scramble, flags, first, count, index, board in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d}," % (
+			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board, scramble))
 	out("};")
 	inc.close()
 
