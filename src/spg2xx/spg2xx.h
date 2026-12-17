@@ -67,6 +67,7 @@ struct SpgState {
 	uint16_t line;
 	uint64_t clock; // CPU cycles since power on
 	struct I2cMem eeprom;
+	uint8_t bank;   // the ROM's 4M-word bank the board's port pins pick
 };
 
 struct Spg2xx {

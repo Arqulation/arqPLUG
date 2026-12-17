@@ -73,8 +73,28 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	return (uint16_t) ((out & dir) | (in & ~dir));
 }
 
+// The bank the board's bank lines pick: a line on an output follows it, one on an input follows the
+// chip's pull (or the board's pull-up), one left floating reads low
+static uint8_t bankOf(const struct Spg2xx* m) {
+	const struct PlugBoard* const b = m->board;
+	uint16_t const* const r = &m->s.io[1 + 5 * b->bankPort];
+	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
+	uint16_t const driven = (uint16_t) (dir & ~special);
+	uint16_t const out = (uint16_t) (buffer ^ (dir & ~attr));
+	uint16_t const level = (b->flags & PLUG_BOARD_BANK_PULLED_UP) ? (uint16_t) ((out & driven) | ~driven) :
+		(uint16_t) ((out & driven) | (buffer & ~driven & ~attr));
+	unsigned bank = 0;
+	for (unsigned i = 0; i < b->bankLines; i++) {
+		bank |= (unsigned) (level >> b->bankPins[i] & 1) << i;
+	}
+	return (uint8_t) (bank ^ b->bankInvert);
+}
+
 static void portWritten(struct Spg2xx* m, unsigned port) {
 	const struct PlugBoard* const b = m->board;
+	if (port == b->bankPort) {
+		m->s.bank = bankOf(m);
+	}
 	if (port != b->eepromPort || !b->eeprom) {
 		return;
 	}
@@ -281,6 +301,9 @@ static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 	if (a >= 0x4000) {
 		if (a - m->board->ram < m->board->ramWords) {
 			return m->ram[a - m->board->ram];
+		}
+		if (m->board->bankLines) {
+			return m->rom[((uint32_t) m->s.bank << 22 | (a & (m->board->rom - 1))) & m->romMask];
 		}
 		if (m->board->mirrored) {
 			return m->rom[a & m->romMask];
@@ -668,12 +691,14 @@ bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct
 	m->board = board;
 	m->ports = ports;
 	m->rom = rom;
-	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it
+	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it; a
+	// banked board's ROM goes on through its banks
+	uint32_t const most = board->bankLines ? (uint32_t) 0x400000 << board->bankLines : 0x400000;
 	uint32_t size = 1;
-	while (size * 2 <= words && size * 2 <= 0x400000) {
+	while (size * 2 <= words && size * 2 <= most) {
 		size <<= 1;
 	}
-	if (board->mirrored && size > board->rom) {
+	if (board->mirrored && !board->bankLines && size > board->rom) {
 		size = board->rom;
 	}
 	m->romMask = size - 1;
@@ -716,6 +741,9 @@ void spgReset(struct Spg2xx* m) {
 	s->io[IO_RANDOM] = 0x1418;
 	s->io[IO_RANDOM + 1] = 0x1658;
 	s->fiqSelect = 0xFF;
+	if (m->board->bankLines) {
+		s->bank = bankOf(m);
+	}
 	tickSet(s, SPG_TICK_4096, 4096);
 	spgSoundReset(&s->sound);
 	s->tick[SPG_TICK_SOUND].period = (uint64_t) SPG_SOUND_CYCLES << 16;

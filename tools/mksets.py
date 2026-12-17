@@ -218,14 +218,14 @@ ENTRY = re.compile(r"^\s*(CONS|COMP|SYST)\s*\((.*)\)\s*$", re.M)
 
 
 def entries(text, name):
-	"""A driver's entry lines: (set, parent, machine configuration, input ports, init, flags)."""
+	"""A driver's entry lines: (set, parent, machine configuration, input ports, class, init, flags)."""
 	out = []
 	for m in ENTRY.finditer(text):
 		a = split_args(m.group(2))
 		# year, name, parent, compat, machine, input, class, init, company, title, flags
 		if len(a) != 11:
 			sys.exit("mksets: an entry line in %s wasn't understood" % name)
-		out.append((a[1], a[2], a[4], a[5], a[7], a[10]))
+		out.append((a[1], a[2], a[4], a[5], a[6], a[7], a[10]))
 	if len(out) != len(re.findall(r"^\s*(?:CONS|COMP|SYST)\s*\(", text, re.M)):
 		sys.exit("mksets: an entry line in %s wasn't understood" % name)
 	return out
@@ -456,6 +456,23 @@ def board_entry(board, maps, base_maps, axes):
 		(board["sprites"] or 256, tuple(sorted(set(flags)))))
 
 
+# The boards whose port pins drive the ROM's address lines above its 4M-word window (docs/notes/banks.md):
+# the port (0-2), the pin for each line from the lowest, the lines turned around, and whether the lines
+# are pulled up on the board
+BANKS = {
+	"spg2xx_pdc_game_state": (0, (0, 1, 2, 8), 0, True),
+	"spg2xx_pdc150t_game_state": (0, (0, 1, 2, 8), 0, True),
+	"spg2xx_pdc200_game_state": (0, (0, 1, 2, 15), 0, True),
+	"spg2xx_game_pballpup_state": (0, (12,), 0, False),
+	"spg2xx_game_dreamlss_state": (0, (12,), 0, False),
+	"spg2xx_game_prail_state": (1, (1, 0, 2, 3), 0, False),
+	"spg2xx_cybrtvfe_game_state": (1, (0, 1, 2), 0, False),
+	"spg2xx_vsplus_game_state": (1, (7,), 0, False),
+	"spg2xx_lexiseal_game_state": (1, (7, 5), 0, False),
+	"wireless60_state": (1, (0, 1, 2, 3), 0, False),
+}
+NO_BANK = (0xFF, (), 0, False)
+
 # The inits that undo a board's crossed ROM lines, and the scramble in src/scramble.c each one is
 SCRAMBLES = {
 	"init_zeus": 1, "init_cybrtvfe": 1, "init_ablkickb": 2, "init_vsplus": 2, "init_mysprtcp": 2, "init_pdc150t": 3,
@@ -485,16 +502,16 @@ def main():
 		blocks = port_blocks(text)
 		configs, maps = config_bodies(text)
 		own = os.path.basename(path).startswith("spg2xx")
-		for name, parent, machine, ports, init, flags in entries(text, os.path.basename(path)):
+		for name, parent, machine, ports, cls, init, flags in entries(text, os.path.basename(path)):
 			entry = ports_entry(resolve_ports(blocks, ports)) if ports in blocks else ((0, 0, 0), (0, 0, 0), ((0xFF, 0),) * 12)
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:
 				board = board_of(machine, configs, maps, base_configs, base_maps)
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] else (2, 0, 1)
-				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text)) + wiring
+				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text)) + wiring + (BANKS.get(cls, NO_BANK),)
 			else:
-				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1)
+				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1, NO_BANK)
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -540,10 +557,13 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
-	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl in board_table:
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %s}," % (rom,
+	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl, bank in board_table:
+		bank_port, lines, invert, up = bank
+		if up:
+			flags = flags + ("PLUG_BOARD_BANK_PULLED_UP",)
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, 0x%x, %d, {%s}, 0x%x, %s}," % (rom,
 			"true" if mirrored else "false", ram, ram_words, eeprom, port, sda, scl, adc, x, y, turned, sprites,
-			"|".join(flags) or "0"))
+			bank_port, len(lines), ", ".join(str(l) for l in lines) or "0", invert, "|".join(flags) or "0"))
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")

@@ -81,12 +81,15 @@ enum {
 	PLUG_BOARD_PAL = 1 << 0,       // a 50 Hz board
 	PLUG_BOARD_RAM_SAVED = 1 << 1, // its RAM is kept by a battery
 	PLUG_BOARD_CUSTOM = 1 << 2,    // its map does more than a ROM window and RAM
+	PLUG_BOARD_BANK_PULLED_UP = 1 << 3, // its bank lines read high where the port doesn't drive them
 };
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
 // ROM repeats through the whole map, RAM over the map's top, its I2C EEPROM's size (bytes, 0 for
 // none) and the port and bits its SDA and SCL are on, the ADC channels something is wired to, those
-// reading a stick's X, its Y, or either turned around (a bit each), and the sprites the chip draws
+// reading a stick's X, its Y, or either turned around (a bit each), the sprites the chip draws, and the
+// port (0xFF for none) and pins driving the ROM's lines above its 4M-word window, lowest first, with
+// those turned around
 struct PlugBoard {
 	uint32_t rom;
 	bool mirrored;
@@ -95,6 +98,7 @@ struct PlugBoard {
 	uint8_t eepromPort, eepromSda, eepromScl;
 	uint8_t adc, stickX, stickY, stickTurned;
 	uint16_t sprites;
+	uint8_t bankPort, bankLines, bankPins[5], bankInvert;
 	uint16_t flags;
 };
 
