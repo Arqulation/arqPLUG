@@ -117,7 +117,12 @@ Sprites are four words each in sprite RAM: tile, X, Y, attributes (as a page's, 
   write of 1s clears): bits 0-1 timebases 1 and 2, 3 the 4 Hz tick, 4-6 1024, 2048 and 4096 Hz,
   7 key change, 8 UART/SPI, 9 and 12 external, 10 timer B, 11 timer A, 13 ADC, 14 SPI.
 - `0x23` external memory control (reset 0x0028). `0x24` watchdog clear (0x55aa).
-- `0x25`-`0x27` ADC. `0x2b` NTSC/PAL.
+- `0x25`-`0x27` ADC: control, channel enables (a bit each), data. Control bit 0 turns it on, bits 2-3
+  set a conversion's length (16 << n cycles), 4-5 pick one of four channels, 9 enables its interrupt
+  (status bit 13), 10 converts 8000 times a second, 12 starts a conversion, and 13 reads as ready (a 1
+  written while it's set acknowledges the interrupt). Data holds 12 bits, with bit 15 set once a
+  conversion lands. Boards wire sticks, dials or touch panels to the channels.
+- `0x2b` NTSC/PAL.
 - `0x2c`/`0x2d`: two 15-bit random generators, stepped on each read.
 - `0x2e` FIQ select. `0x2f`: the CPU's DS, read and written.
 - `0x30`-`0x37` UART, `0x40`-`0x45` SPI, `0x50`-`0x55` serial flash, `0x58`-`0x5f` I2C.

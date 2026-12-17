@@ -12,7 +12,8 @@ enum {
 	// I/O registers (0x3d00 on)
 	IO_TIMEBASE = 0x10, IO_TIMER_A = 0x12, IO_TIMER_A_CTRL = 0x13, IO_TIMER_A_CLEAR = 0x15, IO_TIMER_B = 0x16,
 	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_LINE = 0x1C, IO_INT_ENABLE = 0x21,
-	IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
+	IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_ADC_CTRL = 0x25, IO_ADC_PAD = 0x26, IO_ADC_DATA = 0x27,
+	IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
 	IO_DS = 0x2F,
 	// Video registers (0x2800 on)
 	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
@@ -120,6 +121,33 @@ static unsigned timerADivider(const struct SpgState* s) {
 	return 0;
 }
 
+// The ADC's control: bit 0 on, 2-3 the conversion's length (16 << n cycles), 4-5 the channel, 9 its
+// interrupt, 10 a conversion 8000 times a second, 12 a conversion now, 13 ready (a 1 written while it's
+// set acknowledges the interrupt)
+static void adcControl(struct SpgState* s, uint16_t v) {
+	uint16_t const old = s->io[IO_ADC_CTRL];
+	struct SpgTick* const t = &s->tick[SPG_TICK_ADC];
+	s->io[IO_ADC_CTRL] = v & (uint16_t) ~0x2000;
+	if ((old & v) & 0x2000) {
+		s->io[IO_INT_STATUS] &= (uint16_t) ~0x2000;
+	}
+	if (!(v & 1)) {
+		t->period = 0;
+		return;
+	}
+	s->io[IO_ADC_CTRL] |= 0x2000;
+	if ((v & ~old) & 0x1000) {
+		s->io[IO_ADC_CTRL] &= (uint16_t) ~0x3000;
+		s->io[IO_ADC_DATA] &= 0x7FFF;
+		t->period = (uint64_t) (16u << (v >> 2 & 3)) << 16;
+		t->next = (s->clock << 16) + t->period;
+	}
+	if (v & 0x0400) {
+		s->io[IO_ADC_DATA] &= 0x7FFF;
+		tickSet(s, SPG_TICK_ADC, 8000);
+	}
+}
+
 static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 	struct SpgState* const s = &m->s;
 	switch (r) {
@@ -172,6 +200,15 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		return;
 	case IO_INT_STATUS:
 		s->io[r] &= (uint16_t) ~v;
+		return;
+	case IO_ADC_CTRL:
+		adcControl(s, v);
+		return;
+	case IO_ADC_PAD:
+		s->io[r] = v;
+		if (!(v >> (s->io[IO_ADC_CTRL] >> 4 & 3) & 1)) {
+			s->tick[SPG_TICK_ADC].period = 0;
+		}
 		return;
 	case IO_RANDOM: case IO_RANDOM + 1:
 		s->io[r] = v & 0x7FFF;
@@ -340,6 +377,17 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 	switch (which) {
 	case SPG_TICK_SOUND:
 		spgSoundSample(m);
+		break;
+	case SPG_TICK_ADC:
+		// A conversion done; only the 8000-a-second kind comes round again
+		if (!(s->io[IO_ADC_CTRL] & 0x0400)) {
+			s->tick[SPG_TICK_ADC].period = 0;
+		}
+		s->io[IO_ADC_DATA] = (uint16_t) (m->adc[s->io[IO_ADC_CTRL] >> 4 & 3] | 0x8000);
+		s->io[IO_ADC_CTRL] |= 0x2000;
+		if (s->io[IO_ADC_CTRL] & 0x0200) {
+			s->io[IO_INT_STATUS] |= 0x2000;
+		}
 		break;
 	case SPG_TICK_4096:
 		s->io[IO_INT_STATUS] |= 0x0040;
@@ -618,6 +666,10 @@ bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct
 	m->romWords = words;
 	m->sprites = 256;
 	memcpy(m->pins, ports->idle, sizeof m->pins);
+	// A wired channel rests at its middle, as a stick does; one with nothing on it reads full scale
+	for (unsigned i = 0; i < 4; i++) {
+		m->adc[i] = (board->adc >> i & 1) ? 0x800 : 0xFFF;
+	}
 	// A new EEPROM comes erased
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
 	if (board->ramWords) {
@@ -707,7 +759,7 @@ void spgLoaded(struct Spg2xx* m) {
 	for (unsigned i = 0; i < SPG_TICKS; i++) {
 		// A crafted state's tick far behind the clock would fire for ever
 		uint64_t const now = s->clock << 16;
-		if (s->tick[i].period && s->tick[i].period < ((uint64_t) CLOCK << 16) / 1000000) {
+		if (s->tick[i].period && s->tick[i].period < (uint64_t) 16 << 16) {
 			s->tick[i].period = 0;
 		}
 		if (s->tick[i].period && s->tick[i].next + ((uint64_t) CLOCK << 16) < now) {

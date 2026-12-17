@@ -28,6 +28,9 @@ evidence (Arqulators' docs/STRUCTURE.md).
 4. **Two Jakks sets still differ from MAME at the 30-second mark**, one by about half the screen and
    one by a tenth. Not yet looked into.
 
+5. **ADC inputs other than sticks** (dials, touch panels, spare pins) rest mid-scale, as a stick does.
+   MAME's input ports may rest some of them elsewhere.
+
 ## Decided
 
 - **C only** (Jake, 2026-12-16): no C++ anywhere in the build.

@@ -334,10 +334,10 @@ def config_bodies(text):
 
 
 def board_of(name, configs, maps, base_configs, base_maps, seen=()):
-	"""A machine configuration's board: a dict of map, eeprom, pal and nvram."""
+	"""A machine configuration's board: a dict of map, eeprom, pal, nvram and adc."""
 	if name in seen:
 		sys.exit("mksets: machine %08x calls itself" % crc(name))
-	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False}
+	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0}
 	body = configs.get(name, base_configs.get(name))
 	if body is None:
 		return board
@@ -345,9 +345,14 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 		m = re.match(r"\s*(\w+)\s*\(\s*config\s*\)\s*$", line)
 		if m and (m.group(1) in configs or m.group(1) in base_configs):
 			for k, v in board_of(m.group(1), configs, maps, base_configs, base_maps, seen + (name,)).items():
-				if v:
+				if k == "adc":
+					board[k] |= v
+				elif v:
 					board[k] = v
 			continue
+		m = re.search(r"adc_in\s*<\s*(\d)\s*>\s*\(\s*\)\s*\.\s*set(_ioport)?\s*\(", line)
+		if m:
+			board["adc"] |= 1 << int(m.group(1))
 		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*\w+::(\w+)\s*\)", line)
 		if m:
 			board["map"] = m.group(1)
@@ -363,7 +368,7 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 
 def board_entry(board, maps, base_maps):
 	"""A board as its table entry: ROM window words, ROM mirrored, RAM start and words, EEPROM bytes,
-	flags."""
+	ADC channels something is wired to, flags."""
 	flags = []
 	if board["pal"]:
 		flags.append("PLUG_BOARD_PAL")
@@ -391,7 +396,7 @@ def board_entry(board, maps, base_maps):
 				flags.append("PLUG_BOARD_CUSTOM")
 		if rom == 0:
 			flags.append("PLUG_BOARD_CUSTOM")
-	return (rom, mirrored, ram, ram_words, board["eeprom"], tuple(sorted(set(flags))))
+	return (rom, mirrored, ram, ram_words, board["eeprom"], board["adc"], tuple(sorted(set(flags))))
 
 
 def family_of(path):
@@ -423,7 +428,7 @@ def main():
 			if own:
 				board = board_entry(board_of(machine, configs, maps, base_configs, base_maps), maps, base_maps)
 			else:
-				board = (0x400000, True, 0, 0, 0, ("PLUG_BOARD_CUSTOM",))
+				board = (0x400000, True, 0, 0, 0, 0, ("PLUG_BOARD_CUSTOM",))
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -468,9 +473,9 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
-	for rom, mirrored, ram, ram_words, eeprom, flags in board_table:
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %s}," % (rom, "true" if mirrored else "false", ram, ram_words, eeprom,
-			"|".join(flags) or "0"))
+	for rom, mirrored, ram, ram_words, eeprom, adc, flags in board_table:
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, 0x%x, %s}," % (rom, "true" if mirrored else "false", ram, ram_words,
+			eeprom, adc, "|".join(flags) or "0"))
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")

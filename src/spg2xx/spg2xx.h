@@ -21,7 +21,10 @@ struct SpgTick {
 	uint64_t next, period; // period 0: stopped
 };
 
-enum { SPG_TICK_4096, SPG_TICK_TMB1, SPG_TICK_TMB2, SPG_TICK_TIMER_A, SPG_TICK_TIMER_B, SPG_TICK_SOUND, SPG_TICKS };
+enum {
+	SPG_TICK_4096, SPG_TICK_TMB1, SPG_TICK_TMB2, SPG_TICK_TIMER_A, SPG_TICK_TIMER_B, SPG_TICK_SOUND, SPG_TICK_ADC,
+	SPG_TICKS
+};
 
 // The sound block: 16 channels playing 8-bit, 16-bit or ADPCM samples from memory, each through an
 // envelope and a pan, mixed at 70312.5 Hz (a sample every 384 CPU cycles)
@@ -74,6 +77,7 @@ struct Spg2xx {
 	uint32_t romMask;   // the ROM's words (to a power of two) less one
 	uint16_t* ram;      // the board's RAM (board->ramWords), NULL for none
 	uint16_t pins[3];   // what the board puts on ports A, B and C
+	uint16_t adc[4];    // what each ADC channel reads, 12 bits
 	uint16_t lineBuffer[SPG_WIDTH];
 	uint32_t* picture;  // SPG_WIDTH by SPG_HEIGHT
 	unsigned sprites;   // how many the chip draws
