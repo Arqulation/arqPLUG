@@ -87,8 +87,8 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 		in = (uint16_t) ((in & ~0x20u) | (busy ? 0x20u : 0));
 		if (!busy && s->keyAsked && s->keyEdges >= 13) {
 			in = (uint16_t) ((in & ~0xFu) | keyAnswers[s->keyQuery & 15]);
-		} else if (!busy && !s->keyAsked && s->keyEdges >= 2) {
-			in |= 0xF;
+		} else if (!busy && !s->keyAsked && s->keyEdges >= 2 && s->keyEdges <= 5) {
+			in = (uint16_t) ((in & ~0xFu) | (~m->keyPressed >> 4 * (s->keyEdges - 2) & 0xF));
 		}
 	}
 	if (m->pulse && port == m->pulse->port && m->s.pulseRunning) {
@@ -959,6 +959,11 @@ void spgReset(struct Spg2xx* m) {
 
 void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
+	static uint16_t const keyButtons[8] = { PLUG_RIGHT, PLUG_LEFT, PLUG_DOWN, PLUG_UP, PLUG_A, PLUG_X, PLUG_B, PLUG_START };
+	m->keyPressed = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		m->keyPressed |= (uint16_t) ((buttons & keyButtons[i]) ? 1u << i : 0);
+	}
 	for (unsigned i = 0; i < 12; i++) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];

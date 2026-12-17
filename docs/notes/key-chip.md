@@ -16,5 +16,7 @@ The answers to the 16 queries are the same in every game that has the chip, each
 full table to check against: 4 d a 8 7 6 b f 2 c 5 e 3 0 1 9.
 
 How long pin 5 stays high isn't known; we hold it for 20 µs, which the games' polling loops accept.
-Which button sits on which bit isn't wired up yet, so the chip reports nothing pressed. The boards are
-in `KEY_CHIPS` in `tools/mksets.py`.
+The first byte's bits, found by pressing each one in the games' menus: 0 right, 1 left, 2 down, 3 up,
+4 a select button, 5 nothing seen yet, 6 back, 7 another select button, which we give to Start. What the
+second byte carries isn't known, so it reports nothing pressed. The boards are in `KEY_CHIPS` in
+`tools/mksets.py`.
