@@ -58,6 +58,10 @@ static unsigned irqLines(const struct SpgState* s, bool* fiq) {
 
 // A port's pins: the buffer driven out where the direction says output (inverted where its attribute is
 // clear), the board's lines read in elsewhere, special function pins left out
+// A key chip's answer to each query, and how long it stays busy after one (docs/notes/key-chip.md)
+static uint8_t const keyAnswers[16] = { 4, 13, 10, 8, 7, 6, 11, 15, 2, 12, 5, 14, 3, 0, 1, 9 };
+enum { KEY_BUSY = CLOCK / 50000 };
+
 static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
@@ -72,6 +76,20 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	}
 	if (m->serialPort && port == m->serialPort - 1u) {
 		in = (uint16_t) ((in & ~1u) | m->s.serialOut);
+	}
+	if (m->keyChip && port == 0) {
+		struct SpgState* const s = &m->s;
+		if (s->keyBusy && s->clock >= s->keyBusy) {
+			s->keyBusy = 0;
+			s->keyEdges = 0;
+		}
+		bool const busy = s->keyBusy != 0;
+		in = (uint16_t) ((in & ~0x20u) | (busy ? 0x20u : 0));
+		if (!busy && s->keyAsked && s->keyEdges >= 13) {
+			in = (uint16_t) ((in & ~0xFu) | keyAnswers[s->keyQuery & 15]);
+		} else if (!busy && !s->keyAsked && s->keyEdges >= 2) {
+			in |= 0xF;
+		}
 	}
 	if (m->pulse && port == m->pulse->port && m->s.pulseRunning) {
 		struct SpgState* const s = &m->s;
@@ -147,10 +165,50 @@ static void serialWritten(struct Spg2xx* m) {
 	s->serialClock = clock;
 }
 
+// A key chip on port A (docs/notes/key-chip.md). Pin 6 low resets it and pin 5 low says it's ready.
+// Once pin 4 falls, each edge of it moves the chip on. If pin 3 is high at the first rising edge, it puts
+// out four nibbles of buttons on pins 0-3, one at each edge from that one. If it's low, the falling edges
+// after the next four rising ones take pin 3's bit (low bit first), and the falling edge after that puts
+// the answer on pins 0-3. The rising edge after either raises pin 5 for a moment.
+static void keyWritten(struct Spg2xx* m) {
+	struct SpgState* const s = &m->s;
+	uint16_t const level = (uint16_t) (s->io[2] ^ (s->io[3] & ~s->io[4]));
+	bool const clock = level & 0x10;
+	if (!(level & 0x40) || (s->keyBusy && s->clock >= s->keyBusy)) {
+		s->keyBusy = 0;
+		s->keyEdges = 0;
+	}
+	if (!(level & 0x40)) {
+		s->keyClock = clock;
+		return;
+	}
+	if (clock == s->keyClock) {
+		return;
+	}
+	s->keyClock = clock;
+	if (s->keyBusy || (clock && s->keyEdges == 0)) {
+		return;
+	}
+	if (s->keyEdges == 1) {
+		s->keyAsked = !(level & 8);
+	}
+	s->keyEdges++;
+	if (s->keyAsked && !clock && s->keyEdges >= 5 && s->keyEdges <= 11) {
+		unsigned const bit = (s->keyEdges - 5u) / 2;
+		s->keyQuery = (uint8_t) ((s->keyQuery & ~(1u << bit)) | (level >> 3 & 1) << bit);
+	}
+	if (s->keyEdges == (s->keyAsked ? 14 : 6)) {
+		s->keyBusy = s->clock + KEY_BUSY;
+	}
+}
+
 static void portWritten(struct Spg2xx* m, unsigned port) {
 	const struct PlugBoard* const b = m->board;
 	if (m->serialPort && port == m->serialPort - 1u) {
 		serialWritten(m);
+	}
+	if (m->keyChip && port == 0) {
+		keyWritten(m);
 	}
 	if (m->pulse && port == m->pulse->port) {
 		uint16_t const* const r = &m->s.io[1 + 5 * port];
@@ -823,12 +881,13 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 }
 
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse) {
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, bool keyChip) {
 	memset(m, 0, sizeof *m);
 	m->board = board;
 	m->ports = ports;
 	m->rom = rom;
 	m->serialPort = serialPort;
+	m->keyChip = keyChip;
 	m->pulse = pulse;
 	m->flash = (board->flags & PLUG_BOARD_FLASH) ? rom : NULL;
 	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it; a

@@ -498,6 +498,9 @@ NO_BANK = ()
 # The V-Tac sets' serial ID chips (docs/notes/serial-id.md): the port each one's on (0-2)
 SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2}
 
+# The boards with a key chip on port A (docs/notes/key-chip.md)
+KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
+
 # Boards where a rising edge on one pin starts a square wave on another (docs/notes/pulse.md): the port
 # (0-2), the starting pin, the wave's pin, and the wave's half period in milliseconds
 PULSES = {
@@ -554,7 +557,7 @@ def main():
 			all_steps += steps
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
-				PULSE_ORDER.index(PULSES[name]) + 1 if name in PULSES else 0,
+				PULSE_ORDER.index(PULSES[name]) + 1 if name in PULSES else 0, int(name in KEY_CHIPS),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
@@ -600,10 +603,10 @@ def main():
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, ports, init, scramble, serial, pulse, flags, first, count, index, board in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d}," % (
+	for name, parent, family, machine, ports, init, scramble, serial, pulse, key, flags, first, count, index, board in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d, %d}," % (
 			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board, scramble,
-			serial, pulse))
+			serial, pulse, key))
 	out("};")
 	out()
 	out("const struct PlugPulse plugPulses[] = {")

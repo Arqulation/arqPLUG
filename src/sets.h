@@ -77,6 +77,7 @@ struct PlugSet {
 	uint8_t scramble;      // enum PlugScramble: how its board crosses the ROM's lines
 	uint8_t serialPort;    // the port its serial ID chip is on plus one, 0 for none
 	uint8_t pulse;         // its square-wave device in plugPulses, 0 for none
+	bool keyChip;          // it has a key chip on port A
 };
 
 enum {
