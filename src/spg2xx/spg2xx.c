@@ -675,7 +675,7 @@ bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct
 	}
 	m->romMask = size - 1;
 	m->romWords = words;
-	m->sprites = 256;
+	m->sprites = board->sprites;
 	memcpy(m->pins, ports->idle, sizeof m->pins);
 	// A wired channel rests at its middle, as a stick does; one with nothing on it reads full scale
 	for (unsigned i = 0; i < 4; i++) {

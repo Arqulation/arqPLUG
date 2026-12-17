@@ -334,11 +334,11 @@ def config_bodies(text):
 
 
 def board_of(name, configs, maps, base_configs, base_maps, seen=()):
-	"""A machine configuration's board: a dict of map, eeprom, pal, nvram, adc and what each ADC channel
-	reads (an input port's name, or the function that reads it)."""
+	"""A machine configuration's board: a dict of map, eeprom, pal, nvram, adc, what each ADC channel
+	reads (an input port's name, or the function that reads it) and the chip's sprites."""
 	if name in seen:
 		sys.exit("mksets: machine %08x calls itself" % crc(name))
-	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0, "adc_from": {}}
+	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0, "adc_from": {}, "sprites": 0}
 	body = configs.get(name, base_configs.get(name))
 	if body is None:
 		return board
@@ -360,6 +360,9 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*\w+::(\w+)\s*\)", line)
 		if m:
 			board["map"] = m.group(1)
+		m = re.search(r"\b(SPG24X|SPG2XX_128|SPG28X)\s*\(\s*config", line)
+		if m:
+			board["sprites"] = {"SPG24X": 256, "SPG2XX_128": 128, "SPG28X": 64}[m.group(1)]
 		m = re.search(r"\bI2C_24C(\d\d)\s*\(", line)
 		if m:
 			board["eeprom"] = EEPROMS[m.group(1)]
@@ -399,7 +402,8 @@ def adc_axes(board, text):
 
 def board_entry(board, maps, base_maps, axes):
 	"""A board as its table entry: ROM window words, ROM mirrored, RAM start and words, EEPROM bytes,
-	ADC channels something is wired to, those reading a stick's X and Y and those turned around, flags."""
+	ADC channels something is wired to, those reading a stick's X and Y and those turned around, the chip's
+	sprites, flags."""
 	flags = []
 	if board["pal"]:
 		flags.append("PLUG_BOARD_PAL")
@@ -427,7 +431,8 @@ def board_entry(board, maps, base_maps, axes):
 				flags.append("PLUG_BOARD_CUSTOM")
 		if rom == 0:
 			flags.append("PLUG_BOARD_CUSTOM")
-	return (rom, mirrored, ram, ram_words, board["eeprom"], board["adc"]) + axes + (tuple(sorted(set(flags))),)
+	return ((rom, mirrored, ram, ram_words, board["eeprom"], board["adc"]) + axes +
+		(board["sprites"] or 256, tuple(sorted(set(flags)))))
 
 
 def family_of(path):
@@ -460,7 +465,7 @@ def main():
 				board = board_of(machine, configs, maps, base_configs, base_maps)
 				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text))
 			else:
-				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, ("PLUG_BOARD_CUSTOM",))
+				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",))
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -505,9 +510,9 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
-	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, flags in board_table:
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, 0x%x, 0x%x, 0x%x, 0x%x, %s}," % (rom, "true" if mirrored else "false",
-			ram, ram_words, eeprom, adc, x, y, turned, "|".join(flags) or "0"))
+	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags in board_table:
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %s}," % (rom, "true" if mirrored else "false",
+			ram, ram_words, eeprom, adc, x, y, turned, sprites, "|".join(flags) or "0"))
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
