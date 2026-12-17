@@ -287,15 +287,19 @@ def resolve_ports(blocks, name, seen=()):
 
 
 def ports_entry(ports):
-	"""A resolved block as its table entry: the idle values, then each button's port and mask.
+	"""A resolved block as its table entry: the idle values, the bits the board drives (all but those
+	marked unused or not described), then each button's port and mask.
 
 	The first player's joystick is Plug's pad. A button named as a menu or pause is Plug's Start (when
 	no start button is), and the other buttons, by their numbers, are A, B, X, Y, L and R."""
 	idle = [0, 0, 0]
+	driven = [0, 0, 0]
 	buttons = [(0xFF, 0)] * len(BUTTON_TYPES)
 	pressed = []
 	for i, tag in enumerate(PORT_TAGS):
 		for f in ports.get(tag, []):
+			if f["type"] != "IPT_UNUSED":
+				driven[i] |= f["mask"]
 			if f["default"] is not None:
 				idle[i] |= f["default"] & f["mask"]
 			elif f["low"] and not f["custom"]:
@@ -318,7 +322,7 @@ def ports_entry(ports):
 				break
 	for b, (n, i, f) in zip(range(4, 10), numbered):
 		buttons[b] = (i, f["mask"])
-	return (tuple(idle), tuple(buttons))
+	return (tuple(idle), tuple(driven), tuple(buttons))
 
 
 EEPROMS = {"01": 128, "02": 256, "04": 512, "08": 1024, "16": 2048}
@@ -338,7 +342,7 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 	reads (an input port's name, or the function that reads it) and the chip's sprites."""
 	if name in seen:
 		sys.exit("mksets: machine %08x calls itself" % crc(name))
-	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0, "adc_from": {}, "sprites": 0}
+	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0, "adc_from": {}, "sprites": 0, "port_out": {}}
 	body = configs.get(name, base_configs.get(name))
 	if body is None:
 		return board
@@ -348,7 +352,7 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 			for k, v in board_of(m.group(1), configs, maps, base_configs, base_maps, seen + (name,)).items():
 				if k == "adc":
 					board[k] |= v
-				elif k == "adc_from":
+				elif k in ("adc_from", "port_out"):
 					board[k].update(v)
 				elif v:
 					board[k] = v
@@ -357,6 +361,9 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 		if m:
 			board["adc"] |= 1 << int(m.group(1))
 			board["adc_from"][int(m.group(1))] = m.group(3) or m.group(4)
+		m = re.search(r"port([abc])_out\s*\(\s*\)\s*\.\s*set\s*\(\s*FUNC\s*\(\s*\w+::(\w+)", line)
+		if m:
+			board["port_out"]["abc".index(m.group(1))] = m.group(2)
 		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*\w+::(\w+)\s*\)", line)
 		if m:
 			board["map"] = m.group(1)
@@ -398,6 +405,20 @@ def adc_axes(board, text):
 		if re.search(r"PORT_(INVERT|REVERSE)\b", m.group(1)):
 			turned |= 1 << channel
 	return x, y, turned
+
+
+def eeprom_wiring(board, text):
+	"""The port an I2C EEPROM hangs on and its SDA and SCL bits, from the function that writes the port's
+	pins to it: port C's bits 0 and 1 where none does."""
+	for port, fn in sorted(board["port_out"].items()):
+		m = re.search(r"::%s\s*\([^)]*\)\s*\{(.*?)\n\}" % fn, text, re.S)
+		if not m:
+			continue
+		scl = re.search(r"write_scl\s*\(\s*BIT\s*\([^,]*,\s*(\d+)\s*\)", m.group(1))
+		sda = re.search(r"write_sda\s*\(\s*BIT\s*\([^,]*,\s*(\d+)\s*\)", m.group(1))
+		if scl and sda:
+			return (port, int(sda.group(1)), int(scl.group(1)))
+	return (2, 0, 1)
 
 
 def board_entry(board, maps, base_maps, axes):
@@ -465,14 +486,15 @@ def main():
 		configs, maps = config_bodies(text)
 		own = os.path.basename(path).startswith("spg2xx")
 		for name, parent, machine, ports, init, flags in entries(text, os.path.basename(path)):
-			entry = ports_entry(resolve_ports(blocks, ports)) if ports in blocks else ((0, 0, 0), ((0xFF, 0),) * 12)
+			entry = ports_entry(resolve_ports(blocks, ports)) if ports in blocks else ((0, 0, 0), (0, 0, 0), ((0xFF, 0),) * 12)
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:
 				board = board_of(machine, configs, maps, base_configs, base_maps)
-				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text))
+				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] else (2, 0, 1)
+				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text)) + wiring
 			else:
-				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",))
+				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1)
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -512,15 +534,16 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugPorts plugPorts[] = {")
-	for idle, buttons in port_table:
-		out("\t{{0x%04x, 0x%04x, 0x%04x}, {%s}, {%s}}," % (idle + (", ".join("%d" % b[0] for b in buttons),
-			", ".join("0x%04x" % b[1] for b in buttons))))
+	for idle, driven, buttons in port_table:
+		out("\t{{0x%04x, 0x%04x, 0x%04x}, {0x%04x, 0x%04x, 0x%04x}, {%s}, {%s}}," % (idle + driven + (
+			", ".join("%d" % b[0] for b in buttons), ", ".join("0x%04x" % b[1] for b in buttons))))
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
-	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags in board_table:
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %s}," % (rom, "true" if mirrored else "false",
-			ram, ram_words, eeprom, adc, x, y, turned, sprites, "|".join(flags) or "0"))
+	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl in board_table:
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %s}," % (rom,
+			"true" if mirrored else "false", ram, ram_words, eeprom, port, sda, scl, adc, x, y, turned, sprites,
+			"|".join(flags) or "0"))
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")

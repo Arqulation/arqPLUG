@@ -85,22 +85,24 @@ enum {
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
 // ROM repeats through the whole map, RAM over the map's top, its I2C EEPROM's size (bytes, 0 for
-// none), the ADC channels something is wired to, those reading a stick's X, its Y, or either turned
-// around (a bit each), and the sprites the chip draws
+// none) and the port and bits its SDA and SCL are on, the ADC channels something is wired to, those
+// reading a stick's X, its Y, or either turned around (a bit each), and the sprites the chip draws
 struct PlugBoard {
 	uint32_t rom;
 	bool mirrored;
 	uint32_t ram, ramWords;
 	uint16_t eeprom;
+	uint8_t eepromPort, eepromSda, eepromScl;
 	uint8_t adc, stickX, stickY, stickTurned;
 	uint16_t sprites;
 	uint16_t flags;
 };
 
-// A set's input ports, as MAME describes them: what P1, P2 and P3 read with nothing pressed, and the
-// port (0-2, 0xFF for none) and bit each of Plug's buttons flips
+// A set's input ports, as MAME describes them: what P1, P2 and P3 read with nothing pressed, the bits
+// the board drives (the chip's pulls decide the rest), and the port (0-2, 0xFF for none) and bit each
+// of Plug's buttons flips
 struct PlugPorts {
-	uint16_t idle[3];
+	uint16_t idle[3], driven[3];
 	uint8_t port[12];
 	uint16_t mask[12];
 };

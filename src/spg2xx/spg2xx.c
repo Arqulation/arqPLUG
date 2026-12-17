@@ -62,25 +62,29 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
 	uint16_t const out = (uint16_t) ((buffer ^ (dir & ~attr)) & ~special);
-	uint16_t in = m->pins[port];
-	if (port == 2 && m->board->eeprom) {
-		in = (uint16_t) ((in & ~1) | (m->s.eeprom.out ? 1 : 0));
+	// A pin the board leaves alone reads the chip's pull, up or down as the buffer bit says, unless the
+	// attribute bit floats it (GPL162002A guide, section 5.3)
+	uint16_t const driven = m->ports->driven[port];
+	uint16_t in = (uint16_t) ((m->pins[port] & driven) | (~driven & ((buffer & ~attr) | (m->pins[port] & attr))));
+	const struct PlugBoard* const b = m->board;
+	if (port == b->eepromPort && b->eeprom) {
+		in = (uint16_t) ((in & ~(1u << b->eepromSda)) | (m->s.eeprom.out ? 1u << b->eepromSda : 0));
 	}
 	return (uint16_t) ((out & dir) | (in & ~dir));
 }
 
 static void portWritten(struct Spg2xx* m, unsigned port) {
-	if (port != 2 || !m->board->eeprom) {
+	const struct PlugBoard* const b = m->board;
+	if (port != b->eepromPort || !b->eeprom) {
 		return;
 	}
-	uint16_t const* const r = &m->s.io[1 + 5 * 2];
+	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
 	uint16_t const out = (uint16_t) ((buffer ^ (dir & ~attr)) & ~special);
 	uint16_t const driven = (uint16_t) (dir & ~special);
-	// The EEPROM's lines: SDA on bit 0, SCL on bit 1. A line the port doesn't drive keeps the level it
-	// was last driven to, as MAME has it
-	bool const sda = (driven & 1) ? (out & 1) : m->s.eeprom.sda;
-	bool const scl = (driven & 2) ? (out & 2) : m->s.eeprom.scl;
+	// A line the port doesn't drive keeps the level it was last driven to, as MAME has it
+	bool const sda = (driven >> b->eepromSda & 1) ? (out >> b->eepromSda & 1) : m->s.eeprom.sda;
+	bool const scl = (driven >> b->eepromScl & 1) ? (out >> b->eepromScl & 1) : m->s.eeprom.scl;
 	i2cMemLines(&m->s.eeprom, scl, sda);
 }
 
