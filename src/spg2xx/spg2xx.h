@@ -92,8 +92,8 @@ bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct
              const struct PlugPorts* ports);
 void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);
-// The buttons (Plug's bits) onto the board's ports
-void spgButtons(struct Spg2xx* m, uint16_t buttons);
+// The buttons (Plug's bits) onto the board's ports, and the stick (Plug's) onto its ADC channels
+void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]);
 // Runs a frame, drawing the picture and making at most soundMax stereo samples; returns how many
 size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t soundMax);
 // After a save state is put into m->s

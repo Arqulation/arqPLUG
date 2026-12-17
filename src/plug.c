@@ -91,7 +91,7 @@ void plugReset(struct Plug* p) {
 
 void plugRunFrame(struct Plug* p) {
 	if (p->spg) {
-		spgButtons(p->spg, p->buttons);
+		spgButtons(p->spg, p->buttons, p->stick);
 		p->soundFrames = spgRunFrame(p->spg, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;

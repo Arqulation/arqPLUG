@@ -131,11 +131,15 @@ static const struct Button buttons[] = {
 enum { BUTTONS = sizeof buttons / sizeof *buttons };
 
 static void describeButtons(void) {
-	struct retro_input_descriptor descriptors[BUTTONS + 1];
+	struct retro_input_descriptor descriptors[BUTTONS + 3];
 	for (size_t i = 0; i < BUTTONS; i++) {
 		descriptors[i] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
 	}
-	descriptors[BUTTONS] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+	descriptors[BUTTONS] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+		RETRO_DEVICE_ID_ANALOG_X, "Stick X" };
+	descriptors[BUTTONS + 1] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+		RETRO_DEVICE_ID_ANALOG_Y, "Stick Y" };
+	descriptors[BUTTONS + 2] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
 }
 
@@ -148,6 +152,8 @@ void retro_run(void) {
 		}
 	}
 	plug.buttons = held;
+	plug.stick[0] = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	plug.stick[1] = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 	plugRunFrame(&plug);
 	if (plug.soundFrames) {
 		audio_batch_cb(plug.sound, plug.soundFrames);

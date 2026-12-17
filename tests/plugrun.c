@@ -7,7 +7,8 @@
 // printing a CRC of each frame's picture and, at the end, of all the sound, and writes the last picture
 // as a PPM. PLUG_PPM_EVERY=n with a picture name writes every nth frame as <name>-<frame>.ppm too;
 // PLUG_REGIONS=1 prints each region the set loaded, its size and its CRC; PLUG_WAV=file writes the
-// sound as a WAV.
+// sound as a WAV. PLUG_INPUT="frame:buttons:x:y,..." holds Plug's buttons (hex) and stick from each
+// frame on.
 #include "plug.h"
 
 #include <stdio.h>
@@ -76,7 +77,17 @@ int main(int argc, char** argv) {
 	if (wav) {
 		wavHeader(wav, 0);
 	}
+	const char* input = getenv("PLUG_INPUT");
 	for (unsigned long f = 0; f < frames; f++) {
+		unsigned long from;
+		unsigned buttons;
+		int x, y, used;
+		while (input && sscanf(input, "%lu:%x:%d:%d%n", &from, &buttons, &x, &y, &used) == 4 && from <= f) {
+			plug.buttons = (uint16_t) buttons;
+			plug.stick[0] = (int16_t) x;
+			plug.stick[1] = (int16_t) y;
+			input += used + (input[used] == ',');
+		}
 		plugRunFrame(&plug);
 		uLong const picture = crc32(0, (const Bytef*) plug.picture, (uInt) (plug.width * plug.height * sizeof(uint32_t)));
 		sound = crc32(sound, (const Bytef*) plug.sound, (uInt) (plug.soundFrames * 2 * sizeof(int16_t)));

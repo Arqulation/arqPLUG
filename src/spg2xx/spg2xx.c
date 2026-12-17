@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "spg2xx.h"
 
+#include "../plug.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -718,11 +720,21 @@ void spgReset(struct Spg2xx* m) {
 	spgCpuReset(m, &s->cpu);
 }
 
-void spgButtons(struct Spg2xx* m, uint16_t buttons) {
+void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	for (unsigned i = 0; i < 12; i++) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
+		}
+	}
+	// The D-pad, held, pushes the stick all the way over
+	int const x = (buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0];
+	int const y = (buttons & PLUG_UP) ? -32768 : (buttons & PLUG_DOWN) ? 32767 : stick[1];
+	const struct PlugBoard* const b = m->board;
+	for (unsigned i = 0; i < 4; i++) {
+		if ((b->stickX | b->stickY) >> i & 1) {
+			unsigned const v = (unsigned) (0x800 + ((b->stickX >> i & 1) ? x : y) / 16);
+			m->adc[i] = (uint16_t) ((b->stickTurned >> i & 1) ? 0xFFF - v : v);
 		}
 	}
 }

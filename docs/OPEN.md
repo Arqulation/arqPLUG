@@ -32,7 +32,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
    - One picks its scrolling background's direction from the random-number registers. They step on
      each read here, but no document says how the chip steps them, so the pick isn't checked.
    - One is within 2%: rain particles at a different point in their cycle.
-5. **ADC inputs other than sticks** (dials, touch panels, spare pins) rest mid-scale, as a stick does.
+5. **ADC inputs other than a stick's axes** (pedals, wheels, touch panels, spare pins) rest mid-scale.
    MAME's input ports may rest some of them elsewhere.
 
 ## Decided

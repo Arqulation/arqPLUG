@@ -48,8 +48,10 @@ struct Plug {
 	double fps; // the family's, or 50 on a PAL board
 	// The family's machine, NULL until the family is written
 	struct Spg2xx* spg;
-	// The buttons held, for the next frame (the bits above)
+	// The buttons held, for the next frame (the bits above), and the left stick: -32768 to 32767,
+	// right and down positive
 	uint16_t buttons;
+	int16_t stick[2];
 	// The last frame: width by height, 0RGB8888, a row each width pixels
 	uint32_t picture[PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT];
 	unsigned width, height;

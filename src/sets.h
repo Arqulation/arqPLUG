@@ -84,13 +84,14 @@ enum {
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
 // ROM repeats through the whole map, RAM over the map's top, its I2C EEPROM's size (bytes, 0 for
-// none) and the ADC channels something is wired to (a bit each)
+// none), the ADC channels something is wired to, and those reading a stick's X, its Y, or either turned
+// around (a bit each)
 struct PlugBoard {
 	uint32_t rom;
 	bool mirrored;
 	uint32_t ram, ramWords;
 	uint16_t eeprom;
-	uint8_t adc;
+	uint8_t adc, stickX, stickY, stickTurned;
 	uint16_t flags;
 };
 

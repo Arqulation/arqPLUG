@@ -334,10 +334,11 @@ def config_bodies(text):
 
 
 def board_of(name, configs, maps, base_configs, base_maps, seen=()):
-	"""A machine configuration's board: a dict of map, eeprom, pal, nvram and adc."""
+	"""A machine configuration's board: a dict of map, eeprom, pal, nvram, adc and what each ADC channel
+	reads (an input port's name, or the function that reads it)."""
 	if name in seen:
 		sys.exit("mksets: machine %08x calls itself" % crc(name))
-	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0}
+	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0, "adc_from": {}}
 	body = configs.get(name, base_configs.get(name))
 	if body is None:
 		return board
@@ -347,12 +348,15 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 			for k, v in board_of(m.group(1), configs, maps, base_configs, base_maps, seen + (name,)).items():
 				if k == "adc":
 					board[k] |= v
+				elif k == "adc_from":
+					board[k].update(v)
 				elif v:
 					board[k] = v
 			continue
-		m = re.search(r"adc_in\s*<\s*(\d)\s*>\s*\(\s*\)\s*\.\s*set(_ioport)?\s*\(", line)
+		m = re.search(r"adc_in\s*<\s*(\d)\s*>\s*\(\s*\)\s*\.\s*set(_ioport)?\s*\(\s*(?:\"(\w+)\"|FUNC\s*\(\s*\w+::(\w+))?", line)
 		if m:
 			board["adc"] |= 1 << int(m.group(1))
+			board["adc_from"][int(m.group(1))] = m.group(3) or m.group(4)
 		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*\w+::(\w+)\s*\)", line)
 		if m:
 			board["map"] = m.group(1)
@@ -366,9 +370,36 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 	return board
 
 
-def board_entry(board, maps, base_maps):
+def adc_axes(board, text):
+	"""The ADC channels reading a stick's X and its Y, and those of them turned around: from the type of
+	the input port each reads, directly or through a function (its ioport() or a finder's port)."""
+	finders = dict(re.findall(r"\b(m_\w+)\s*\(\s*\*\s*this\s*,\s*\"(\w+)\"\s*\)", text))
+	x = y = turned = 0
+	for channel, source in board["adc_from"].items():
+		port = source
+		m = re.search(r"\b%s\s*\(\s*\)\s*\{([^{}]*)\}" % source, text) if source else None
+		if m:
+			r = re.search(r"ioport\s*\(\s*\"(\w+)\"\s*\)|\b(m_\w+)\s*->\s*read\s*\(", m.group(1))
+			port = (r.group(1) or finders.get(r.group(2))) if r else None
+		m = re.search(r"PORT_START\s*\(\s*\"%s\"\s*\)\s*PORT_BIT\s*\(([^\n]*)" % port, text) if port else None
+		if not m:
+			continue
+		kind = re.search(r"IPT_(\w+)", m.group(1))
+		kind = kind.group(1) if kind else ""
+		if kind.endswith("_X") or kind in ("PADDLE", "DIAL"):
+			x |= 1 << channel
+		elif kind.endswith("_Y") or kind in ("PADDLE_V", "DIAL_V"):
+			y |= 1 << channel
+		else:
+			continue
+		if re.search(r"PORT_(INVERT|REVERSE)\b", m.group(1)):
+			turned |= 1 << channel
+	return x, y, turned
+
+
+def board_entry(board, maps, base_maps, axes):
 	"""A board as its table entry: ROM window words, ROM mirrored, RAM start and words, EEPROM bytes,
-	ADC channels something is wired to, flags."""
+	ADC channels something is wired to, those reading a stick's X and Y and those turned around, flags."""
 	flags = []
 	if board["pal"]:
 		flags.append("PLUG_BOARD_PAL")
@@ -396,7 +427,7 @@ def board_entry(board, maps, base_maps):
 				flags.append("PLUG_BOARD_CUSTOM")
 		if rom == 0:
 			flags.append("PLUG_BOARD_CUSTOM")
-	return (rom, mirrored, ram, ram_words, board["eeprom"], board["adc"], tuple(sorted(set(flags))))
+	return (rom, mirrored, ram, ram_words, board["eeprom"], board["adc"]) + axes + (tuple(sorted(set(flags))),)
 
 
 def family_of(path):
@@ -413,8 +444,8 @@ def main():
 	root = os.path.join(sys.argv[1], "src/mame")
 	files = sorted(glob.glob(os.path.join(root, "tvgames/*.cpp"))) + [os.path.join(root, "nintendo/vt1682.cpp")]
 	all_steps, sets, port_table, board_table = [], [], [], []
-	base_configs, base_maps = config_bodies(strip_comments(open(os.path.join(root, "tvgames/spg2xx.cpp"),
-		encoding="utf-8", errors="replace").read()))
+	base_text = strip_comments(open(os.path.join(root, "tvgames/spg2xx.cpp"), encoding="utf-8", errors="replace").read())
+	base_configs, base_maps = config_bodies(base_text)
 	for path in files:
 		text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
 		roms = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
@@ -426,9 +457,10 @@ def main():
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:
-				board = board_entry(board_of(machine, configs, maps, base_configs, base_maps), maps, base_maps)
+				board = board_of(machine, configs, maps, base_configs, base_maps)
+				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text))
 			else:
-				board = (0x400000, True, 0, 0, 0, 0, ("PLUG_BOARD_CUSTOM",))
+				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, ("PLUG_BOARD_CUSTOM",))
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -473,9 +505,9 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
-	for rom, mirrored, ram, ram_words, eeprom, adc, flags in board_table:
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, 0x%x, %s}," % (rom, "true" if mirrored else "false", ram, ram_words,
-			eeprom, adc, "|".join(flags) or "0"))
+	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, flags in board_table:
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, 0x%x, 0x%x, 0x%x, 0x%x, %s}," % (rom, "true" if mirrored else "false",
+			ram, ram_words, eeprom, adc, x, y, turned, "|".join(flags) or "0"))
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
