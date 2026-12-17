@@ -91,7 +91,7 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	const struct PlugFamilyInfo* const f = plugFamilyInfo(loaded ? plug.family : PLUG_FAMILY_SPG2XX);
 	info->geometry = (struct retro_game_geometry) { f->width, f->height, PLUG_MAX_WIDTH, PLUG_MAX_HEIGHT,
 		4.0f / 3.0f };
-	info->timing.fps = f->fps;
+	info->timing.fps = loaded ? plug.fps : f->fps;
 	info->timing.sample_rate = f->soundRate;
 }
 

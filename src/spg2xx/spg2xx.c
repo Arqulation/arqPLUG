@@ -8,7 +8,6 @@
 
 enum {
 	CLOCK = 27000000,
-	FRAME_CYCLES = CLOCK / 60,
 	// I/O registers (0x3d00 on)
 	IO_TIMEBASE = 0x10, IO_TIMER_A = 0x12, IO_TIMER_A_CTRL = 0x13, IO_TIMER_A_CLEAR = 0x15, IO_TIMER_B = 0x16,
 	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_LINE = 0x1C, IO_INT_ENABLE = 0x21,
@@ -19,8 +18,16 @@ enum {
 	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
 };
 
-static uint32_t lineStart(unsigned line) {
-	return (uint32_t) ((uint64_t) line * FRAME_CYCLES / SPG_LINES);
+static bool pal(const struct Spg2xx* m) {
+	return m->board->flags & PLUG_BOARD_PAL;
+}
+
+static unsigned lines(const struct Spg2xx* m) {
+	return pal(m) ? SPG_LINES_PAL : SPG_LINES;
+}
+
+static uint32_t lineStart(const struct Spg2xx* m, unsigned line) {
+	return (uint32_t) ((uint64_t) line * (CLOCK / (pal(m) ? 50 : 60)) / lines(m));
 }
 
 static void tickSet(struct SpgState* s, unsigned which, uint32_t hz) {
@@ -84,7 +91,7 @@ static uint16_t ioRead(struct Spg2xx* m, unsigned r) {
 	case IO_LINE:
 		return s->line;
 	case IO_NTSC_PAL:
-		return 0;
+		return pal(m);
 	case IO_RANDOM: case IO_RANDOM + 1: {
 		uint16_t const v = s->io[r];
 		s->io[r] = (uint16_t) (((v << 1) | (((v >> 14) ^ (v >> 13)) & 1)) & 0x7FFF);
@@ -727,14 +734,14 @@ size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t s
 	m->soundMax = soundMax;
 	m->soundFrames = 0;
 	uint64_t const start = s->clock;
-	for (unsigned line = 0; line < SPG_LINES; line++) {
+	for (unsigned line = 0; line < lines(m); line++) {
 		s->line = (uint16_t) line;
 		if (line == 0) {
 			s->video[V_INT_STATUS] &= (uint16_t) ~1;
 		} else if (line == SPG_HEIGHT && (s->video[V_INT_ENABLE] & 1)) {
 			s->video[V_INT_STATUS] |= 1;
 		}
-		uint64_t const begin = start + lineStart(line), end = start + lineStart(line + 1);
+		uint64_t const begin = start + lineStart(m, line), end = start + lineStart(m, line + 1);
 		if (line == s->video[0x36] && s->video[0x36] < 240 && s->video[0x37] < 160) {
 			// The screen position interrupt, at its dot (counted in pairs across the line)
 			runTo(m, begin + (end - begin) * s->video[0x37] * 2 / SPG_WIDTH);
@@ -755,7 +762,7 @@ void spgLoaded(struct Spg2xx* m) {
 	spgCpuLoaded(&s->cpu);
 	i2cMemLoaded(&s->eeprom);
 	spgSoundLoaded(&s->sound);
-	if (s->line >= SPG_LINES) {
+	if (s->line >= lines(m)) {
 		s->line = 0;
 	}
 	for (unsigned i = 0; i < SPG_TICKS; i++) {

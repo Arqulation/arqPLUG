@@ -34,6 +34,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		return false;
 	}
 	p->family = (enum PlugFamily) p->game.set->family;
+	p->fps = plugBoards[p->game.set->board].flags & PLUG_BOARD_PAL ? 50.0 : families[p->family].fps;
 	if (p->family == PLUG_FAMILY_SPG2XX) {
 		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINCPU];
 		if (rom->size < 2) {
@@ -97,7 +98,7 @@ void plugRunFrame(struct Plug* p) {
 	}
 	// A family not written yet: silence, as long as a frame lasts
 	const struct PlugFamilyInfo* const f = &families[p->family];
-	double const samples = f->soundRate / f->fps + p->soundCarry;
+	double const samples = f->soundRate / p->fps + p->soundCarry;
 	size_t const whole = (size_t) samples;
 	p->soundCarry = samples - (double) whole;
 	p->soundFrames = whole < PLUG_SOUND_FRAMES ? whole : PLUG_SOUND_FRAMES;

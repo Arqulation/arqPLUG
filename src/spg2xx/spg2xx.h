@@ -14,7 +14,8 @@
 // Sunplus's SPG2xx: the µ'nSP with its video, timers, ports and DMA, and the board around it (the ROM
 // and an EEPROM on port C). docs/notes/spg2xx.md has the registers.
 
-enum { SPG_WIDTH = 320, SPG_HEIGHT = 240, SPG_LINES = 262 };
+// A frame's lines: an NTSC television's 262 at 60 Hz, or a PAL one's 312 at 50 Hz
+enum { SPG_WIDTH = 320, SPG_HEIGHT = 240, SPG_LINES = 262, SPG_LINES_PAL = 312 };
 
 // Fixed-point times of the periodic sources, in CPU cycles times 65536
 struct SpgTick {
