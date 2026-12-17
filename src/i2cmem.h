@@ -7,8 +7,9 @@
 #include <stdint.h>
 
 // A 24C01-24C16 serial EEPROM on two lines a chip drives by hand (I2C): a start, the device byte
-// (1010, then the top address bits, then read or write), for a write the address and the bytes, each
-// byte answered with an acknowledge. Writes stay in a 16-byte page; reads run on through the memory.
+// (1010, the top address bits or address pins tied low, read or write), for a write the address and
+// the bytes, each byte answered with an acknowledge. Writes stay in a 16-byte page; reads run on
+// through the memory.
 // Many boards keep their scores in one.
 
 enum { I2CMEM_MAX = 2048 };

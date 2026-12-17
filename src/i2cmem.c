@@ -17,16 +17,18 @@ void i2cMemReset(struct I2cMem* e, unsigned size) {
 
 static void received(struct I2cMem* e) {
 	switch (e->phase) {
-	case DEVICE:
-		if ((e->shift & 0xF0) != 0xA0) {
+	case DEVICE: {
+		// The device byte's three middle bits are the address's top bits as far as the chip's size needs
+		// them (none to three), and the chip's address pins, tied low, beyond that
+		unsigned const pages = e->size > 256 ? e->size / 256u - 1 : 0, select = e->shift >> 1 & 7u;
+		if ((e->shift & 0xF0) != 0xA0 || (select & ~pages)) {
 			e->phase = IDLE;
 			return;
 		}
-		// The device byte's three middle bits are the address's top bits on the bigger chips
-		e->address = (uint16_t) ((e->address & 0xFF) | ((e->shift >> 1 & 7) << 8));
-		e->address &= (uint16_t) (e->size - 1);
+		e->address = (uint16_t) (((select << 8) | (e->address & 0xFF)) & (e->size - 1));
 		e->phase = (e->shift & 1) ? READY : ADDRESS;
 		break;
+	}
 	case ADDRESS:
 		e->address = (uint16_t) (((e->address & 0x700) | e->shift) & (e->size - 1));
 		e->phase = WRITE;

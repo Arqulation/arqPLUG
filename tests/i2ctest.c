@@ -4,7 +4,8 @@
 
 // Drives the I2C EEPROM's two lines the way a game's port code does (data set while the clock is low,
 // a start's clock brought low before the first bit) and checks the acknowledges, a page write, a random
-// read, a sequential read and a 24C04's upper half. Prints each failure and exits 1 if there was one.
+// read, a sequential read, a 24C04's upper half and its address pins, and a 24C16's top page. Prints
+// each failure and exits 1 if there was one.
 
 #include <stdio.h>
 
@@ -112,6 +113,17 @@ int main(void) {
 	put(0xA3);
 	check("upper half read", get(false), 0x44);
 	stop();
+
+	start();
+	check("pins not matched", put(0xA4), 0);
+	stop();
+	i2cMemReset(&e, 2048);
+	start();
+	check("24C16's top page", put(0xAE), 1);
+	put(0x07);
+	put(0x55);
+	stop();
+	check("24C16 written", e.data[0x707], 0x55);
 
 	if (failures == 0) {
 		printf("i2ctest: OK\n");

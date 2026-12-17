@@ -26,9 +26,12 @@ evidence (Arqulators' docs/STRUCTURE.md).
    (UNSP_TIMING). A timing test on the hardware settles it.
 3. **PAL boards run at NTSC timing.** The board table marks the 50 Hz boards, but the machine still
    runs 262 lines at 60 Hz for every board.
-4. **Six Jakks games still differ from MAME at the 30-second mark.** Two read a stick through the ADC
-   (by about a third and a twentieth of the screen); one picks its scrolling background's direction
-   differently; one is about a third off; two are within 2%. Not yet looked into.
+4. **Five Jakks games still differ from the reference shots at the 30-second mark.**
+   - Two read a stick through the ADC. Run with the stick centred, MAME's own picture matches ours
+     to within a frame; the reference shots were taken with the stick elsewhere.
+   - One picks its scrolling background's direction from the random-number registers. They step on
+     each read here, but no document says how the chip steps them, so the pick isn't checked.
+   - Two are within 2%: animation and rain particles at a different point in their cycle.
 5. **ADC inputs other than sticks** (dials, touch panels, spare pins) rest mid-scale, as a stick does.
    MAME's input ports may rest some of them elsewhere.
 
