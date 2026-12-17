@@ -81,6 +81,9 @@ struct SpgState {
 	bool keyClock, keyAsked;
 	uint8_t keyEdges, keyQuery;
 	uint64_t keyBusy;
+	bool sequenceStrobe;
+	uint8_t sequenceStep;
+	uint64_t sequenceRose;
 	// A square-wave device's starting pin as last seen, whether it runs, its level and its next change
 	bool pulseStart, pulseRunning, pulseLevel[2];
 	uint64_t pulseNext[2];
@@ -98,7 +101,7 @@ struct Spg2xx {
 	uint32_t romMask;   // the ROM's words (to a power of two) less one
 	bool bankUpper;     // some bank lines move only the window's upper half
 	uint8_t serialPort; // the port a serial ID chip is on plus one, 0 for none
-	bool keyChip;       // a key chip on port A
+	uint8_t portChip;   // enum PlugPortChip
 	uint16_t keyPressed; // the buttons it reports, as its two bytes
 	const struct PlugPulse* pulse; // a square-wave device, NULL for none
 	uint16_t* ram;      // the board's RAM (board->ramWords), NULL for none
@@ -114,7 +117,7 @@ struct Spg2xx {
 
 // The machine on a set's board with its ROM; false when the board's RAM can't be had
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, bool keyChip);
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip);
 void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);
 // The buttons (Plug's bits) onto the board's ports, and the stick (Plug's) onto its ADC channels

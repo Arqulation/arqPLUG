@@ -70,7 +70,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		if (!spgInit(p->spg, (uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
 		             &plugPorts[p->game.set->input],
 		             p->game.set->serialPort,
-		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL, p->game.set->keyChip)) {
+		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL, p->game.set->portChip)) {
 			snprintf(p->game.problem, sizeof p->game.problem, "out of memory");
 			free(p->spg);
 			p->spg = NULL;

@@ -60,7 +60,10 @@ static unsigned irqLines(const struct SpgState* s, bool* fiq) {
 // clear), the board's lines read in elsewhere, special function pins left out
 // A key chip's answer to each query, and how long it stays busy after one (docs/notes/key-chip.md)
 static uint8_t const keyAnswers[16] = { 4, 13, 10, 8, 7, 6, 11, 15, 2, 12, 5, 14, 3, 0, 1, 9 };
-enum { KEY_BUSY = CLOCK / 50000 };
+// A sequence chip's value before its first request and after each, and how long pin 0 must be high
+// before a fall counts as a request (docs/notes/sequence-chip.md)
+static uint8_t const sequenceValues[7] = { 0x20, 0x15, 0x20, 0x2A, 0x09, 0x20, 0x20 };
+enum { KEY_BUSY = CLOCK / 50000, SEQUENCE_HELD = CLOCK / 500000 };
 
 static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
@@ -77,7 +80,11 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	if (m->serialPort && port == m->serialPort - 1u) {
 		in = (uint16_t) ((in & ~1u) | m->s.serialOut);
 	}
-	if (m->keyChip && port == 0) {
+	if (m->portChip == PLUG_CHIP_SEQUENCE && port == 0) {
+		unsigned const v = sequenceValues[m->s.sequenceStep];
+		in = (uint16_t) ((in & ~0xF007u) | (v & 3) << 1 | (v << 10 & 0xF000));
+	}
+	if (m->portChip == PLUG_CHIP_KEY && port == 0) {
 		struct SpgState* const s = &m->s;
 		if (s->keyBusy && s->clock >= s->keyBusy) {
 			s->keyBusy = 0;
@@ -223,8 +230,19 @@ static void portWritten(struct Spg2xx* m, unsigned port) {
 	if (m->serialPort && port == m->serialPort - 1u) {
 		serialWritten(m);
 	}
-	if (m->keyChip && port == 0) {
+	if (m->portChip == PLUG_CHIP_KEY && port == 0) {
 		keyWritten(m);
+	}
+	if (m->portChip == PLUG_CHIP_SEQUENCE && port == 0) {
+		uint16_t const* const r = &m->s.io[1];
+		bool const strobe = r[2] & (r[1] ^ ~r[3]) & 1;
+		if (strobe && !m->s.sequenceStrobe) {
+			m->s.sequenceRose = m->s.clock;
+		} else if (!strobe && m->s.sequenceStrobe && m->s.clock - m->s.sequenceRose >= SEQUENCE_HELD &&
+		           (r[2] & 0xF006) == 0xF006) {
+			m->s.sequenceStep = (uint8_t) (m->s.sequenceStep % 6 + 1);
+		}
+		m->s.sequenceStrobe = strobe;
 	}
 	if (m->pulse && port == m->pulse->port) {
 		uint16_t const* const r = &m->s.io[1 + 5 * port];
@@ -915,13 +933,13 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 }
 
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, bool keyChip) {
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip) {
 	memset(m, 0, sizeof *m);
 	m->board = board;
 	m->ports = ports;
 	m->rom = rom;
 	m->serialPort = serialPort;
-	m->keyChip = keyChip;
+	m->portChip = portChip;
 	m->pulse = pulse;
 	m->flash = (board->flags & PLUG_BOARD_FLASH) ? rom : NULL;
 	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it; a

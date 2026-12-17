@@ -77,7 +77,7 @@ struct PlugSet {
 	uint8_t scramble;      // enum PlugScramble: how its board crosses the ROM's lines
 	uint8_t serialPort;    // the port its serial ID chip is on plus one, 0 for none
 	uint8_t pulse;         // its square-wave device in plugPulses, 0 for none
-	bool keyChip;          // it has a key chip on port A
+	uint8_t portChip;      // enum PlugPortChip: a chip on port A that the game checks
 };
 
 enum {
@@ -153,6 +153,13 @@ uint32_t plugNameCrc(const char* name, size_t n);
 extern const char* const plugRegionNames[PLUG_REGIONS];
 extern const struct PlugPorts plugPorts[];
 extern const struct PlugBoard plugBoards[];
+
+// Chips on port A that a game talks to at start-up (docs/notes/key-chip.md, docs/notes/sequence-chip.md)
+enum PlugPortChip {
+	PLUG_CHIP_NONE,
+	PLUG_CHIP_KEY,
+	PLUG_CHIP_SEQUENCE,
+};
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,
 // whether it starts on a falling edge (else a rising one), and each wave's pin and half period in

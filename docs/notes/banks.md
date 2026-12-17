@@ -25,7 +25,8 @@ RAM, since the ROM under the CPU changes.
 | Later My Sports boards | A10: 2M, A11: 4M, A9 turned around: 8M | Latched while port A's low byte is zero |
 | 18-in-1 sports boards | B0, B1 turned around: 4M, 8M | Latched while running from RAM; rest high |
 | Arcade collections | B0 B1 B12 turned around, or B0 B1 B12 B11 B2, from 4M up | Latched while running from RAM; rest high |
-| Two boards with an upper-half page | Port C: one with C0 (rests high) and C1, one with C11, 2M each | Upper half only |
+| 85-in-1, 100-in-1 and 200-in-1 boards | A10: 8M, A11: 16M, A9: 32M; C12: 2M, C11: 4M | Port C lines page the upper half |
+| Three boards with an upper-half page | Port C: one with C0 (rests high) and C1, one with C0 (rests high), C1 and C2, one with C11, 2M each | Upper half only |
 
 The fourth line on the first touch-pad boards isn't named in MAME's notes: those games only ever pick
 banks 0-7 after starting in bank 15. Pin 8 is the one their sister board uses. Which lines rest high
@@ -42,4 +43,3 @@ What the latch really keys on isn't known; both rules are guesses that fit every
 Not in the table yet:
 
 - One 32-in-1 board that seems to flip a line when a set value is written.
-- The 100-in-1 and 200-in-1 boards, which stop at a handshake first (docs/OPEN.md).

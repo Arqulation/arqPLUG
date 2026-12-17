@@ -39,9 +39,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
    and what the latched bank boards key on (docs/notes/banks.md) aren't from a datasheet or the
    hardware.
 7. **The key chip's second byte and its first byte's bit 5** (docs/notes/key-chip.md) aren't known.
-8. **The 100-in-1 and 200-in-1 boards hang on a handshake over port A.** The game drives pin 0, then
-   waits for something to pull it low and to put set patterns on pins 1, 2 and 12-15. MAME patches
-   these checks out; nothing here answers them yet.
+8. **The 100-in-1 and 200-in-1 boards' sequence chip** (docs/notes/sequence-chip.md): its answers,
+   its value at power-up and how it keeps in step are guesses that pass every check found.
 
 ## Decided
 

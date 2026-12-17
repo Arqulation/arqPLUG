@@ -491,9 +491,13 @@ BANKS = {
 	"zone40_state": lines("A", (0, 17, ""), (1, 18, ""), (2, 19, ""), (3, 20, ""), (4, 21, ""), (5, 22, "H"),
 		(6, 23, "H"), (7, 24, "H"), (13, 25, "FH")),
 	"spg2xx_game_gssytts_state": lines("C", (0, 21, "UH"), (1, 22, "U")),
+	"spg2xx_game_senwfit_state": lines("C", (0, 21, "UH"), (1, 22, "U"), (2, 23, "U")),
 	"spg2xx_game_pdcj_state": lines("C", (16, 21, "U"), (11, 21, "U")),
 	"spg2xx_game_mysprt_plus_state": lines("A", (10, 21, "L"), (11, 22, "LH"), (9, 23, "LTH")),
 	"spg2xx_game_wiwi18_state": lines("B", (0, 22, "RTH"), (1, 23, "RTH")),
+	"mywicodx_state": lines("A", (10, 23, "H"), (11, 24, "H")) + lines("C", (12, 21, "U"), (11, 22, "U")),
+	"oplayer_100in1_state": lines("A", (10, 23, "H"), (11, 24, "H"), (9, 25, "H")) + lines("C", (12, 21, "U"), (11, 22, "U")),
+	"denver_200in1_state": lines("A", (10, 23, ""), (11, 24, "H"), (9, 25, "H")) + lines("C", (12, 21, "U"), (11, 22, "U")),
 	"spg2xx_game_marc101_state": lines("B", (0, 22, "RTH"), (1, 23, "RTH"), (12, 24, "RTH")),
 	"spg2xx_game_marc250_state": lines("B", (0, 22, "RH"), (1, 23, "RH"), (12, 24, "RH"), (11, 25, "RH"), (2, 26, "RH")),
 }
@@ -504,6 +508,9 @@ SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2}
 
 # The boards with a key chip on port A (docs/notes/key-chip.md)
 KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
+
+# The MAME state classes whose boards have a sequence chip on port A (docs/notes/sequence-chip.md)
+SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
 
 # Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
 # state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and
@@ -520,7 +527,8 @@ PULSE_ORDER = sorted(set(PULSES.values()))
 # The inits that undo a board's crossed ROM lines, and the scramble in src/scramble.c each one is
 SCRAMBLES = {
 	"init_zeus": 1, "init_cybrtvfe": 1, "init_ablkickb": 2, "init_vsplus": 2, "init_mysprtcp": 2, "init_pdc150t": 3,
-	"init_pdc40t": 4, "init_taikeegr": 5, "init_reactmd": 6, "init_zone40": 7, "init_mgt20in1": 8,
+	"init_pdc40t": 4, "init_taikeegr": 5, "init_reactmd": 6, "init_zone40": 7, "init_mgt20in1": 8, "init_m505neo": 3, "init_cdlyoko": 9,
+	"init_senwfit": 10,
 }
 
 
@@ -567,7 +575,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				int(name in KEY_CHIPS),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
