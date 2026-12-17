@@ -12,6 +12,8 @@
 //   UNSP_FIQ(m)          the FIQ line: true asks for a fast interrupt
 //   UNSP_IRQ(m)          the IRQ lines, IRQ0 in bit 0 to IRQ7 in bit 7 (IRQ7 is the UART's on ISA 1.0 and 1.1)
 //   UNSP_ISA             10, 11 or 12
+//   UNSP_TIMING          optional: the ISA whose cycle counts to charge (10, or 11 for 1.1 and 1.2), if not
+//                        UNSP_ISA's own
 // and gets UNSP_NAME(Step)(m, c), which runs one instruction, or the call an interrupt makes, and gives its
 // CPU cycles, UNSP_NAME(Reset)(m, c), and UNSP_NAME(Loaded)(c) to call after a save state is put back into
 // c (a crafted one checked, a saved one unchanged).
@@ -28,7 +30,10 @@
 
 // The cycles each addressing mode takes as an ALU operation's source or a store's target, and what
 // writing PC adds (pages 70-79 for ISA 1.1 and 1.2, 98-105 for 1.0)
-#if UNSP_ISA == 10
+#ifndef UNSP_TIMING
+#define UNSP_TIMING UNSP_ISA
+#endif
+#if UNSP_TIMING == 10
 enum {
 	UNSP_T_IM6 = 3, UNSP_T_IM16 = 6, UNSP_T_BP = 8, UNSP_T_A6 = 6, UNSP_T_A16 = 9, UNSP_T_R = 3, UNSP_T_AT = 7,
 	UNSP_T_PC = 2, UNSP_T_PC_R = 5, UNSP_T_SKIP = 3, UNSP_T_JUMP = 5, UNSP_T_STACK = 3, UNSP_T_BREAK = 13,

@@ -19,15 +19,16 @@ evidence (Arqulators' docs/STRUCTURE.md).
    - The `[A16] = Rd - Rs` form shares its layout with `Rd = Rs - [A16]`, and the guide's names
      don't say which field is the first operand. Settled by a game: it only reaches its title
      screen if the Rs field comes first in both forms, so `[A16] = Rs # Rd` and a store writes Rs.
-2. **SPG2xx boots 10 frames ahead of MAME.** The first Jakks set's title screen matches MAME's
-   pixel for pixel, but each picture appears 10 frames earlier, and the lead stays the same through
-   the attract loop. It comes from somewhere in the boot: CPU cycle counts, the power-on state, or
-   when MAME counts its first frame.
+2. **SPG2xx cycle counts.** The guide gives ISA 1.0 its own, higher counts (pages 98-105), but with
+   them the Jakks games run slow against MAME: one boots 10 frames off, and boots that write the
+   EEPROM fall behind by tens of frames. With the 1.1 counts, eight more Jakks sets match MAME at
+   30 seconds and the 10-frame offset is gone. The SPG2xx charges the 1.1 counts for now
+   (UNSP_TIMING). A timing test on the hardware settles it.
 3. **PAL boards run at NTSC timing.** The board table marks the 50 Hz boards, but the machine still
    runs 262 lines at 60 Hz for every board.
-4. **Two Jakks sets still differ from MAME at the 30-second mark**, one by about half the screen and
-   one by a tenth. Not yet looked into.
-
+4. **Six Jakks games still differ from MAME at the 30-second mark.** Two read a stick through the ADC
+   (by about a third and a twentieth of the screen); one picks its scrolling background's direction
+   differently; one is about a third off; two are within 2%. Not yet looked into.
 5. **ADC inputs other than sticks** (dials, touch panels, spare pins) rest mid-scale, as a stick does.
    MAME's input ports may rest some of them elsewhere.
 
