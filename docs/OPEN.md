@@ -19,11 +19,11 @@ evidence (Arqulators' docs/STRUCTURE.md).
    - The `[A16] = Rd - Rs` form shares its layout with `Rd = Rs - [A16]`, and the guide's names
      don't say which field is the first operand. Settled by a game: it only reaches its title
      screen if the Rs field comes first in both forms, so `[A16] = Rs # Rd` and a store writes Rs.
-2. **SPG2xx cycle counts.** The guide gives ISA 1.0 its own, higher counts (pages 98-105), but with
-   them the Jakks games run slow against MAME: one boots 10 frames off, and boots that write the
-   EEPROM fall behind by tens of frames. With the 1.1 counts, eight more Jakks sets match MAME at
-   30 seconds and the 10-frame offset is gone. The SPG2xx charges the 1.1 counts for now
-   (UNSP_TIMING). A timing test on the hardware settles it.
+2. **The SPG2xx's instruction set is taken as 1.1.** MAME calls it 1.0, but games depend on 1.1's
+   behaviour: one jumps between pages with the 22-bit GOTO (the guide has 1.0's stay in its page),
+   and with 1.0's cycle counts (pages 98-105) the Jakks games run slow against MAME, one booting 10
+   frames off. Nothing yet depends on 1.1's other differences (PC and D:[Rs++] carrying into CS and
+   DS). A timing test on the hardware settles the counts.
 3. **PAL boards.** They run 312 lines at 50 Hz, a PAL television's frame, and 0x3d2b reads 1 on them
    (0 on NTSC). No document gives the chip's own line count or that register's value.
 4. **Four Jakks games still differ from the reference shots at the 30-second mark.**

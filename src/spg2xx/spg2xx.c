@@ -381,9 +381,8 @@ static bool spgFiq(struct Spg2xx* m) {
 #define UNSP_WRITE(m, a, v) spgWrite(m, a, v)
 #define UNSP_FIQ(m) spgFiq(m)
 #define UNSP_IRQ(m) spgIrq(m)
-#define UNSP_ISA 10
-// The games keep the time the later cores' cycle counts give, not the guide's 1.0 counts (docs/OPEN.md)
-#define UNSP_TIMING 11
+// ISA 1.1: games jump across pages with the 22-bit GOTO and keep 1.1's cycle counts (docs/OPEN.md)
+#define UNSP_ISA 11
 #include "../unsp/unsp.inc"
 
 // A periodic source fires
