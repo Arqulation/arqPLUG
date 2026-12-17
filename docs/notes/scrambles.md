@@ -16,6 +16,7 @@ Bits are listed from the CPU's bit 15 down to bit 0, each as the dump's bit it c
 | 5 | Taikee guitar and drum games | Bits 15 down to 4 as dumped, then 0 1 2 3. Word address lines 9 and 11 crossed |
 | 6 | Some Zone boards | Bits 15 13 14 12 7 6 5 4 11 10 9 8 3 1 2 0, then XOR 0xA5A5 |
 | 7 | Other Zone boards | Bits 11 10 3 2 4 12 5 13 9 1 8 0 6 7 14 15, then XOR 0xA5A5 |
+| 8 | One later My Sports board | XOR 0x4EC4, then bit 1 flips with bit 13, bit 6 with 15, bit 14 with 3 and bit 5 with 8, then bits 15 5 11 3 7 8 14 4 9 0 2 6 13 12 1 10 |
 
 Each is checked by the games booting and matching MAME's pictures, nothing more. The XORs could be
 the chip's own decryption rather than gates on the board; it makes no difference to what the CPU reads.

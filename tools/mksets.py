@@ -361,7 +361,7 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 		if m:
 			board["adc"] |= 1 << int(m.group(1))
 			board["adc_from"][int(m.group(1))] = m.group(3) or m.group(4)
-		m = re.search(r"port([abc])_out\s*\(\s*\)\s*\.\s*set\s*\(\s*FUNC\s*\(\s*\w+::(\w+)", line)
+		m = re.search(r"port([abc])_out\s*\(\s*\)\s*\.\s*set\s*\(\s*FUNC\s*\(\s*(\w+::\w+)", line)
 		if m:
 			board["port_out"]["abc".index(m.group(1))] = m.group(2)
 		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*\w+::(\w+)\s*\)", line)
@@ -411,7 +411,7 @@ def eeprom_wiring(board, text):
 	"""The port an I2C EEPROM hangs on and its SDA and SCL bits, from the function that writes the port's
 	pins to it: port C's bits 0 and 1 where none does."""
 	for port, fn in sorted(board["port_out"].items()):
-		m = re.search(r"::%s\s*\([^)]*\)\s*\{(.*?)\n\}" % fn, text, re.S)
+		m = re.search(r"\b%s\s*\([^)]*\)\s*\{(.*?)\n\}" % re.escape(fn), text, re.S)
 		if not m:
 			continue
 		scl = re.search(r"write_scl\s*\(\s*BIT\s*\([^,]*,\s*(\d+)\s*\)", m.group(1))
@@ -492,6 +492,10 @@ BANKS = {
 		(6, 23, "H"), (7, 24, "H"), (13, 25, "FH")),
 	"spg2xx_game_gssytts_state": lines("C", (0, 21, "UH"), (1, 22, "U")),
 	"spg2xx_game_pdcj_state": lines("C", (16, 21, "U"), (11, 21, "U")),
+	"spg2xx_game_mysprt_plus_state": lines("A", (10, 21, "L"), (11, 22, "LH"), (9, 23, "LTH")),
+	"spg2xx_game_wiwi18_state": lines("B", (0, 22, "RTH"), (1, 23, "RTH")),
+	"spg2xx_game_marc101_state": lines("B", (0, 22, "RTH"), (1, 23, "RTH"), (12, 24, "RTH")),
+	"spg2xx_game_marc250_state": lines("B", (0, 22, "RH"), (1, 23, "RH"), (12, 24, "RH"), (11, 25, "RH"), (2, 26, "RH")),
 }
 NO_BANK = ()
 
@@ -501,17 +505,22 @@ SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2}
 # The boards with a key chip on port A (docs/notes/key-chip.md)
 KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
 
-# Boards where a rising edge on one pin starts a square wave on another (docs/notes/pulse.md): the port
-# (0-2), the starting pin, the wave's pin, and the wave's half period in milliseconds
+# Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
+# state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and
+# half period in milliseconds (a second wave's 0 for none)
 PULSES = {
-	"ddr33v": (0, 14, 13, 26),
+	"ddr33v": (0, 14, 0, 13, 26, 0, 0),
+	"spg2xx_game_marc101_state": (0, 10, 1, 13, 26, 0, 0),
+	"spg2xx_game_guitrbus_state": (1, 1, 1, 3, 26, 0, 0),
+	"spg2xx_game_ddmsup_state": (0, 14, 0, 13, 214, 0, 0),
+	"spg2xx_game_marc250_state": (0, 12, 1, 14, 68, 13, 127),
 }
 PULSE_ORDER = sorted(set(PULSES.values()))
 
 # The inits that undo a board's crossed ROM lines, and the scramble in src/scramble.c each one is
 SCRAMBLES = {
 	"init_zeus": 1, "init_cybrtvfe": 1, "init_ablkickb": 2, "init_vsplus": 2, "init_mysprtcp": 2, "init_pdc150t": 3,
-	"init_pdc40t": 4, "init_taikeegr": 5, "init_reactmd": 6, "init_zone40": 7,
+	"init_pdc40t": 4, "init_taikeegr": 5, "init_reactmd": 6, "init_zone40": 7, "init_mgt20in1": 8,
 }
 
 
@@ -557,7 +566,8 @@ def main():
 			all_steps += steps
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
-				PULSE_ORDER.index(PULSES[name]) + 1 if name in PULSES else 0, int(name in KEY_CHIPS),
+				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
+				int(name in KEY_CHIPS),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
@@ -594,7 +604,8 @@ def main():
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
 	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl, bank in board_table:
-		how = {"U": "PLUG_LINE_UPPER", "T": "PLUG_LINE_TURNED", "H": "PLUG_LINE_HIGH", "F": "PLUG_LINE_FLIP"}
+		how = {"U": "PLUG_LINE_UPPER", "T": "PLUG_LINE_TURNED", "H": "PLUG_LINE_HIGH", "F": "PLUG_LINE_FLIP",
+		       "L": "PLUG_LINE_LATCHED", "R": "PLUG_LINE_RAM"}
 		bank_lines = ", ".join("{%d, %d, %d, %s}" % (p, pin, shift, "|".join(how[c] for c in h) or "0")
 			for p, pin, shift, h in bank)
 		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %d, {%s}, %s}," % (rom,
@@ -612,7 +623,7 @@ def main():
 	out("const struct PlugPulse plugPulses[] = {")
 	out("\t{0},")
 	for p in PULSE_ORDER:
-		out("\t{%d, %d, %d, %d}," % p)
+		out("\t{%d, %d, %d, {%d, %d}, {%d, %d}}," % (p[0], p[1], p[2], p[3], p[5], p[4], p[6]))
 	out("};")
 	out()
 

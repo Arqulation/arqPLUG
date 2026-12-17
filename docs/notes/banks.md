@@ -22,6 +22,9 @@ RAM, since the ROM under the CPU changes.
 | Wireless sports boards | B0 B1 B2 B3, from 4M up | |
 | My Sports boards | A10: 2M, A11: 4M, A9 turned around: 8M | All rest high |
 | Zone 40-in-1 boards | A0 to A7: 128K up to 16M, A13 flipping: 32M | A5 to A7 and the flip-flop start high |
+| Later My Sports boards | A10: 2M, A11: 4M, A9 turned around: 8M | Latched while port A's low byte is zero |
+| 18-in-1 sports boards | B0, B1 turned around: 4M, 8M | Latched while running from RAM; rest high |
+| Arcade collections | B0 B1 B12 turned around, or B0 B1 B12 B11 B2, from 4M up | Latched while running from RAM; rest high |
 | Two boards with an upper-half page | Port C: one with C0 (rests high) and C1, one with C11, 2M each | Upper half only |
 
 The fourth line on the first touch-pad boards isn't named in MAME's notes: those games only ever pick
@@ -29,13 +32,14 @@ banks 0-7 after starting in bank 15. Pin 8 is the one their sister board uses. W
 comes from the bank each game starts in. The wirings are checked by the games booting and matching
 MAME's pictures, nothing more.
 
+Two kinds of board hold their bank in a latch. On the later My Sports boards it follows the pins only
+while port A's low byte is driven to zero. On the 18-in-1 sports boards and the arcade collections the
+boot code sets the bank pins as outputs before writing their levels, which would switch the bank under
+the running code if the pins drove the lines directly, and the other banks hold different code at that
+address. Their bank follows the pins only while the CPU runs from its own RAM, as MAME also notes.
+What the latch really keys on isn't known; both rules are guesses that fit every game we have.
+
 Not in the table yet:
 
-- The 18-in-1 sports boards (B0 B1 turned around) and the arcade collections (B0 B1 B12 turned
-  around, or B0 B1 B12 B11 B2). Their boot code sets the bank pins as outputs before writing their
-  levels, which would switch the bank under the running code if the pins drove the lines directly.
-  MAME only lets writes from the chip's RAM switch banks there. Something on those boards, perhaps a
-  latch, isn't understood yet.
-- The later My Sports boards, whose bank seems latched only while port A's low byte is zero.
 - One 32-in-1 board that seems to flip a line when a set value is written.
 - The 100-in-1 and 200-in-1 boards, which stop at a handshake first (docs/OPEN.md).

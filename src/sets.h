@@ -97,6 +97,8 @@ enum {
 	PLUG_LINE_TURNED = 1 << 1, // it reads the pin turned around
 	PLUG_LINE_HIGH = 1 << 2,   // it rests high where the port doesn't drive it
 	PLUG_LINE_FLIP = 1 << 3,   // it flips at each rising edge of its pin (starting high with PLUG_LINE_HIGH)
+	PLUG_LINE_LATCHED = 1 << 4, // it follows its pin only while the port's pins 0-7 are driven low
+	PLUG_LINE_RAM = 1 << 5,     // it follows its pin only while the CPU runs from internal RAM
 };
 
 // A bank line: its port (0-2), pin (16 for one held high), the words it moves the ROM by as a power
@@ -152,11 +154,12 @@ extern const char* const plugRegionNames[PLUG_REGIONS];
 extern const struct PlugPorts plugPorts[];
 extern const struct PlugBoard plugBoards[];
 
-// A device that puts a square wave on one pin once another pin rises: the port (0-2), the starting
-// pin, the wave's pin, and the wave's half period in milliseconds
+// A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,
+// whether it starts on a falling edge (else a rising one), and each wave's pin and half period in
+// milliseconds (0 for no second wave)
 struct PlugPulse {
-	uint8_t port, start, out;
-	uint16_t halfMs;
+	uint8_t port, start, falling, out[2];
+	uint16_t halfMs[2];
 };
 extern const struct PlugPulse plugPulses[];
 extern const size_t plugSetCount;

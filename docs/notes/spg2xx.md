@@ -126,6 +126,10 @@ Sprites are four words each in sprite RAM: tile, X, Y, attributes (as a page's, 
 - `0x2c`/`0x2d`: two 15-bit random generators, stepped on each read.
 - `0x2e` FIQ select. `0x2f`: the CPU's DS, read and written.
 - `0x30`-`0x37` UART, `0x40`-`0x45` SPI, `0x50`-`0x55` serial flash, `0x58`-`0x5f` I2C.
+- I2C: `0x58` command (1 writes a byte, 0x41 reads one), `0x59` status (bit 0 set when done, a 1
+  written clears it), `0x5b` device address (bits 1-2 give address bits 8-9), `0x5c` address, `0x5d`
+  data out, `0x5e` data in. Some boards wire their save EEPROM here instead of to port pins. We finish
+  each byte at once; the real block's timing isn't known.
 
 ### System DMA (`0x3e00`)
 

@@ -40,6 +40,9 @@ static const struct Scramble scrambles[PLUG_SCRAMBLES] = {
 	                      .address = { 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 9, 10, 11, 8, 7, 6, 5, 4, 3, 2, 1, 0 } },
 	[PLUG_SCRAMBLE_6] = { .bits = { 15, 13, 14, 12, 7, 6, 5, 4, 11, 10, 9, 8, 3, 1, 2, 0 }, .xorLast = 0xA5A5 },
 	[PLUG_SCRAMBLE_7] = { .bits = { 11, 10, 3, 2, 4, 12, 5, 13, 9, 1, 8, 0, 6, 7, 14, 15 }, .xorLast = 0xA5A5 },
+	[PLUG_SCRAMBLE_8] = { .xorFirst = 0x4EC4,
+	                      .flips = { { 0x2000, 0x0002 }, { 0x8000, 0x0040 }, { 0x0008, 0x4000 }, { 0x0100, 0x0020 } },
+	                      .bits = { 15, 5, 11, 3, 7, 8, 14, 4, 9, 0, 2, 6, 13, 12, 1, 10 } },
 };
 
 static uint16_t unscrambleWord(const struct Scramble* s, uint16_t w) {

@@ -93,12 +93,14 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	}
 	if (m->pulse && port == m->pulse->port && m->s.pulseRunning) {
 		struct SpgState* const s = &m->s;
-		uint64_t const half = (uint64_t) CLOCK * m->pulse->halfMs / 1000;
-		while (s->clock >= s->pulseNext) {
-			s->pulseLevel = !s->pulseLevel;
-			s->pulseNext += half;
+		for (unsigned i = 0; i < 2 && m->pulse->halfMs[i]; i++) {
+			uint64_t const half = (uint64_t) CLOCK * m->pulse->halfMs[i] / 1000;
+			while (s->clock >= s->pulseNext[i]) {
+				s->pulseLevel[i] = !s->pulseLevel[i];
+				s->pulseNext[i] += half;
+			}
+			in = (uint16_t) ((in & ~(1u << m->pulse->out[i])) | (unsigned) s->pulseLevel[i] << m->pulse->out[i]);
 		}
-		in = (uint16_t) ((in & ~(1u << m->pulse->out)) | (unsigned) s->pulseLevel << m->pulse->out);
 	}
 	return (uint16_t) ((out & dir) | (in & ~dir));
 }
@@ -122,8 +124,20 @@ static void bankUpdate(struct Spg2xx* m, bool reset) {
 				level = (l->flags & PLUG_LINE_HIGH) || (buffer & ~attr & bit);
 			}
 		}
-		level ^= (l->flags & PLUG_LINE_TURNED) != 0;
 		uint16_t const mask = (uint16_t) (1u << i);
+		if (l->flags & (PLUG_LINE_LATCHED | PLUG_LINE_RAM)) {
+			uint16_t const* const r = &s->io[1 + 5 * l->port];
+			bool const open = (l->flags & PLUG_LINE_RAM)
+			                      ? (s->cpu.r[UNSP_SR] & 0x3F) == 0 && s->cpu.r[UNSP_PC] < 0x2800
+			                      : (r[2] & ~r[4] & 0xFF) == 0xFF && ((r[1] ^ (r[2] & ~r[3])) & 0xFF) == 0;
+			if (reset) {
+				level = (l->flags & PLUG_LINE_HIGH) != 0;
+			} else if (!open) {
+				level = (s->bankLevels & mask) != 0;
+			}
+			s->bankLevels = (uint16_t) ((s->bankLevels & ~mask) | (level ? mask : 0));
+		}
+		level ^= (l->flags & PLUG_LINE_TURNED) != 0;
 		if (l->flags & PLUG_LINE_FLIP) {
 			if (reset) {
 				s->bankFlips = (uint16_t) ((s->bankFlips & ~mask) | ((l->flags & PLUG_LINE_HIGH) ? mask : 0));
@@ -131,7 +145,9 @@ static void bankUpdate(struct Spg2xx* m, bool reset) {
 				s->bankFlips ^= mask;
 			}
 		}
-		s->bankLevels = (uint16_t) ((s->bankLevels & ~mask) | (level ? mask : 0));
+		if (!(l->flags & (PLUG_LINE_LATCHED | PLUG_LINE_RAM))) {
+			s->bankLevels = (uint16_t) ((s->bankLevels & ~mask) | (level ? mask : 0));
+		}
 		bool const on = (l->flags & PLUG_LINE_FLIP) ? (s->bankFlips & mask) != 0 : level;
 		if (on) {
 			*((l->flags & PLUG_LINE_UPPER) ? &s->bankUpper : &s->bankWhole) += (uint32_t) 1 << l->shift;
@@ -213,10 +229,12 @@ static void portWritten(struct Spg2xx* m, unsigned port) {
 	if (m->pulse && port == m->pulse->port) {
 		uint16_t const* const r = &m->s.io[1 + 5 * port];
 		bool const start = (r[1] ^ (r[2] & ~r[3])) >> m->pulse->start & 1;
-		if (start && !m->s.pulseStart) {
+		if (start != m->s.pulseStart && start != m->pulse->falling) {
 			m->s.pulseRunning = true;
-			m->s.pulseLevel = false;
-			m->s.pulseNext = m->s.clock + (uint64_t) CLOCK * m->pulse->halfMs / 1000;
+			for (unsigned i = 0; i < 2; i++) {
+				m->s.pulseLevel[i] = false;
+				m->s.pulseNext[i] = m->s.clock + (uint64_t) CLOCK * m->pulse->halfMs[i] / 1000;
+			}
 		}
 		m->s.pulseStart = start;
 	}
@@ -360,6 +378,22 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0400;
 		return;
 	case IO_INT_STATUS:
+		s->io[r] &= (uint16_t) ~v;
+		return;
+	case 0x58: {
+		// The I2C block's command: a byte to or from a serial EEPROM, done at once
+		unsigned const size = m->board->eeprom;
+		unsigned const at = ((s->io[0x5B] & 6u) << 7 | (s->io[0x5C] & 0xFFu)) & (size ? size - 1 : 0);
+		if (v & 0x40) {
+			s->io[0x5E] = size ? s->eeprom.data[at] : 0xFF;
+		} else if (size) {
+			s->eeprom.data[at] = (uint8_t) s->io[0x5D];
+		}
+		s->io[r] = v;
+		s->io[0x59] |= 1;
+		return;
+	}
+	case 0x59:
 		s->io[r] &= (uint16_t) ~v;
 		return;
 	case IO_ADC_CTRL:

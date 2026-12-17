@@ -82,8 +82,8 @@ struct SpgState {
 	uint8_t keyEdges, keyQuery;
 	uint64_t keyBusy;
 	// A square-wave device's starting pin as last seen, whether it runs, its level and its next change
-	bool pulseStart, pulseRunning, pulseLevel;
-	uint64_t pulseNext;
+	bool pulseStart, pulseRunning, pulseLevel[2];
+	uint64_t pulseNext[2];
 	// A flash board's command: unlock cycles seen, and the mode (enum in spg2xx.c)
 	uint8_t flashCycle, flashMode;
 };
