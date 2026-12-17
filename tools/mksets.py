@@ -421,7 +421,7 @@ def eeprom_wiring(board, text):
 	return (2, 0, 1)
 
 
-def board_entry(board, maps, base_maps, axes):
+def board_entry(board, maps, base_maps, axes, banked):
 	"""A board as its table entry: ROM window words, ROM mirrored, RAM start and words, EEPROM bytes,
 	ADC channels something is wired to, those reading a stick's X and Y and those turned around, the chip's
 	sprites, flags."""
@@ -440,7 +440,19 @@ def board_entry(board, maps, base_maps, axes):
 			if not m:
 				continue
 			start, end, rest = number(m.group(1)), number(m.group(2)), m.group(3)
-			if 'bankr("cartbank")' in rest and start == 0 and rom == 0:
+			if re.search(r'\.rw\s*\(\s*"flash"', rest) and start == 0 and rom == 0:
+				# a flash chip in place of the ROM: read as one, written with its commands
+				rom, mirrored = end + 1, True
+				flags.append("PLUG_BOARD_FLASH")
+			elif re.search(r'\.rw\s*\(\s*FUNC\s*\(\s*\w+::read_bypass\b', rest) and start == 0 and rom == 0:
+				# the flash read as a plain ROM, its writes dropped
+				rom, mirrored = end + 1, True
+			elif banked and re.search(r'\.r\s*\(\s*FUNC\s*\(\s*\w+::\w*rom_r\b', rest) and start == 0 and rom == 0:
+				# the ROM through the board's bank lines
+				rom, mirrored = end + 1, True
+			elif banked and 'bankr("upperbank")' in rest:
+				rom = max(rom, end + 1)
+			elif 'bankr("cartbank")' in rest and start == 0 and rom == 0:
 				rom = end + 1
 				mm = re.search(r"\.mirror\s*\(\s*(0x[0-9a-fA-F]+)\s*\)", rest)
 				mirrored = bool(mm) or rom == 0x400000
@@ -456,22 +468,42 @@ def board_entry(board, maps, base_maps, axes):
 		(board["sprites"] or 256, tuple(sorted(set(flags)))))
 
 
-# The boards whose port pins drive the ROM's address lines above its 4M-word window (docs/notes/banks.md):
-# the port (0-2), the pin for each line from the lowest, the lines turned around, and whether the lines
-# are pulled up on the board
+# The boards whose port pins drive the ROM's address lines past its window (docs/notes/banks.md). Each line:
+# its port, its pin (16 for one held high), the words it moves the ROM by (as a power of two), and how it
+# behaves: U banks only the window's upper half, T turned around, H rests high where nothing drives it, F
+# flips at each rising edge of its pin (starting high with H)
+def lines(port, *spec):
+	return tuple(("ABC".index(port), pin, shift, how) for pin, shift, how in spec)
+
+
 BANKS = {
-	"spg2xx_pdc_game_state": (0, (0, 1, 2, 8), 0, True),
-	"spg2xx_pdc150t_game_state": (0, (0, 1, 2, 8), 0, True),
-	"spg2xx_pdc200_game_state": (0, (0, 1, 2, 15), 0, True),
-	"spg2xx_game_pballpup_state": (0, (12,), 0, False),
-	"spg2xx_game_dreamlss_state": (0, (12,), 0, False),
-	"spg2xx_game_prail_state": (1, (1, 0, 2, 3), 0, False),
-	"spg2xx_cybrtvfe_game_state": (1, (0, 1, 2), 0, False),
-	"spg2xx_vsplus_game_state": (1, (7,), 0, False),
-	"spg2xx_lexiseal_game_state": (1, (7, 5), 0, False),
-	"wireless60_state": (1, (0, 1, 2, 3), 0, False),
+	"spg2xx_pdc_game_state": lines("A", (0, 22, "H"), (1, 23, "H"), (2, 24, "H"), (8, 25, "H")),
+	"spg2xx_pdc150t_game_state": lines("A", (0, 22, "H"), (1, 23, "H"), (2, 24, "H"), (8, 25, "H")),
+	"spg2xx_pdc200_game_state": lines("A", (0, 22, "H"), (1, 23, "H"), (2, 24, "H"), (15, 25, "H")),
+	"spg2xx_game_pballpup_state": lines("A", (12, 22, "")),
+	"spg2xx_game_dreamlss_state": lines("A", (12, 22, "")),
+	"spg2xx_game_prail_state": lines("B", (1, 22, ""), (0, 23, ""), (2, 24, ""), (3, 25, "")),
+	"spg2xx_cybrtvfe_game_state": lines("B", (0, 22, ""), (1, 23, ""), (2, 24, "")),
+	"spg2xx_vsplus_game_state": lines("B", (7, 22, "")),
+	"spg2xx_lexiseal_game_state": lines("B", (7, 22, ""), (5, 23, "")),
+	"wireless60_state": lines("B", (0, 22, ""), (1, 23, ""), (2, 24, ""), (3, 25, "")),
+	"spg2xx_game_mysprt_orig_state": lines("A", (10, 21, "H"), (11, 22, "H"), (9, 23, "TH")),
+	"zone40_state": lines("A", (0, 17, ""), (1, 18, ""), (2, 19, ""), (3, 20, ""), (4, 21, ""), (5, 22, "H"),
+		(6, 23, "H"), (7, 24, "H"), (13, 25, "FH")),
+	"spg2xx_game_gssytts_state": lines("C", (0, 21, "UH"), (1, 22, "U")),
+	"spg2xx_game_pdcj_state": lines("C", (16, 21, "U"), (11, 21, "U")),
 }
-NO_BANK = (0xFF, (), 0, False)
+NO_BANK = ()
+
+# The V-Tac sets' serial ID chips (docs/notes/serial-id.md): the port each one's on (0-2)
+SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2}
+
+# Boards where a rising edge on one pin starts a square wave on another (docs/notes/pulse.md): the port
+# (0-2), the starting pin, the wave's pin, and the wave's half period in milliseconds
+PULSES = {
+	"ddr33v": (0, 14, 13, 26),
+}
+PULSE_ORDER = sorted(set(PULSES.values()))
 
 # The inits that undo a board's crossed ROM lines, and the scramble in src/scramble.c each one is
 SCRAMBLES = {
@@ -509,7 +541,7 @@ def main():
 			if own:
 				board = board_of(machine, configs, maps, base_configs, base_maps)
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] else (2, 0, 1)
-				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text)) + wiring + (BANKS.get(cls, NO_BANK),)
+				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
 			else:
 				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1, NO_BANK)
 			if board not in board_table:
@@ -521,7 +553,8 @@ def main():
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
-				SCRAMBLES.get(init, 0),
+				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
+				PULSE_ORDER.index(PULSES[name]) + 1 if name in PULSES else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
@@ -558,19 +591,28 @@ def main():
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
 	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl, bank in board_table:
-		bank_port, lines, invert, up = bank
-		if up:
-			flags = flags + ("PLUG_BOARD_BANK_PULLED_UP",)
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, 0x%x, %d, {%s}, 0x%x, %s}," % (rom,
+		how = {"U": "PLUG_LINE_UPPER", "T": "PLUG_LINE_TURNED", "H": "PLUG_LINE_HIGH", "F": "PLUG_LINE_FLIP"}
+		bank_lines = ", ".join("{%d, %d, %d, %s}" % (p, pin, shift, "|".join(how[c] for c in h) or "0")
+			for p, pin, shift, h in bank)
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %d, {%s}, %s}," % (rom,
 			"true" if mirrored else "false", ram, ram_words, eeprom, port, sda, scl, adc, x, y, turned, sprites,
-			bank_port, len(lines), ", ".join(str(l) for l in lines) or "0", invert, "|".join(flags) or "0"))
+			len(bank), bank_lines or "{0}", "|".join(flags) or "0"))
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, ports, init, scramble, flags, first, count, index, board in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d}," % (
-			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board, scramble))
+	for name, parent, family, machine, ports, init, scramble, serial, pulse, flags, first, count, index, board in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d}," % (
+			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board, scramble,
+			serial, pulse))
 	out("};")
+	out()
+	out("const struct PlugPulse plugPulses[] = {")
+	out("\t{0},")
+	for p in PULSE_ORDER:
+		out("\t{%d, %d, %d, %d}," % p)
+	out("};")
+	out()
+
 	inc.close()
 
 

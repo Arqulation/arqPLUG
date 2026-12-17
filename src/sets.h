@@ -75,21 +75,35 @@ struct PlugSet {
 	uint16_t input;        // its input ports in plugPorts
 	uint16_t board;        // its board in plugBoards
 	uint8_t scramble;      // enum PlugScramble: how its board crosses the ROM's lines
+	uint8_t serialPort;    // the port its serial ID chip is on plus one, 0 for none
+	uint8_t pulse;         // its square-wave device in plugPulses, 0 for none
 };
 
 enum {
 	PLUG_BOARD_PAL = 1 << 0,       // a 50 Hz board
 	PLUG_BOARD_RAM_SAVED = 1 << 1, // its RAM is kept by a battery
 	PLUG_BOARD_CUSTOM = 1 << 2,    // its map does more than a ROM window and RAM
-	PLUG_BOARD_BANK_PULLED_UP = 1 << 3, // its bank lines read high where the port doesn't drive them
+	PLUG_BOARD_FLASH = 1 << 3,     // its program is in AMD-style flash, which the game writes
 };
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
 // ROM repeats through the whole map, RAM over the map's top, its I2C EEPROM's size (bytes, 0 for
 // none) and the port and bits its SDA and SCL are on, the ADC channels something is wired to, those
 // reading a stick's X, its Y, or either turned around (a bit each), the sprites the chip draws, and the
-// port (0xFF for none) and pins driving the ROM's lines above its 4M-word window, lowest first, with
-// those turned around
+// port pins moving the ROM through its window
+enum {
+	PLUG_LINE_UPPER = 1 << 0,  // it banks only the window's upper half
+	PLUG_LINE_TURNED = 1 << 1, // it reads the pin turned around
+	PLUG_LINE_HIGH = 1 << 2,   // it rests high where the port doesn't drive it
+	PLUG_LINE_FLIP = 1 << 3,   // it flips at each rising edge of its pin (starting high with PLUG_LINE_HIGH)
+};
+
+// A bank line: its port (0-2), pin (16 for one held high), the words it moves the ROM by as a power
+// of two, and PLUG_LINE_ flags
+struct PlugBankLine {
+	uint8_t port, pin, shift, flags;
+};
+
 struct PlugBoard {
 	uint32_t rom;
 	bool mirrored;
@@ -98,7 +112,8 @@ struct PlugBoard {
 	uint8_t eepromPort, eepromSda, eepromScl;
 	uint8_t adc, stickX, stickY, stickTurned;
 	uint16_t sprites;
-	uint8_t bankPort, bankLines, bankPins[5], bankInvert;
+	uint8_t bankLines;
+	struct PlugBankLine bank[12];
 	uint16_t flags;
 };
 
@@ -135,4 +150,12 @@ uint32_t plugNameCrc(const char* name, size_t n);
 extern const char* const plugRegionNames[PLUG_REGIONS];
 extern const struct PlugPorts plugPorts[];
 extern const struct PlugBoard plugBoards[];
+
+// A device that puts a square wave on one pin once another pin rises: the port (0-2), the starting
+// pin, the wave's pin, and the wave's half period in milliseconds
+struct PlugPulse {
+	uint8_t port, start, out;
+	uint16_t halfMs;
+};
+extern const struct PlugPulse plugPulses[];
 extern const size_t plugSetCount;

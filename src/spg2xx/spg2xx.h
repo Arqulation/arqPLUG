@@ -67,7 +67,20 @@ struct SpgState {
 	uint16_t line;
 	uint64_t clock; // CPU cycles since power on
 	struct I2cMem eeprom;
-	uint8_t bank;   // the ROM's 4M-word bank the board's port pins pick
+	// Where the bank lines move the ROM (words; the upper half's own move), each line's last level, and
+	// the flipping lines' states
+	uint32_t bankWhole, bankUpper;
+	uint16_t bankLevels, bankFlips;
+	// A serial ID chip's contents, its select and clock as last seen, the clock edges since it was
+	// selected, and the bit it puts out
+	uint8_t serial[32];
+	bool serialSelect, serialClock, serialOut;
+	uint16_t serialEdges;
+	// A square-wave device's starting pin as last seen, whether it runs, its level and its next change
+	bool pulseStart, pulseRunning, pulseLevel;
+	uint64_t pulseNext;
+	// A flash board's command: unlock cycles seen, and the mode (enum in spg2xx.c)
+	uint8_t flashCycle, flashMode;
 };
 
 struct Spg2xx {
@@ -75,8 +88,12 @@ struct Spg2xx {
 	const struct PlugBoard* board;
 	const struct PlugPorts* ports;
 	const uint16_t* rom;
+	uint16_t* flash;    // the same words on a flash board, which the game writes; NULL otherwise
 	uint32_t romWords;
 	uint32_t romMask;   // the ROM's words (to a power of two) less one
+	bool bankUpper;     // some bank lines move only the window's upper half
+	uint8_t serialPort; // the port a serial ID chip is on plus one, 0 for none
+	const struct PlugPulse* pulse; // a square-wave device, NULL for none
 	uint16_t* ram;      // the board's RAM (board->ramWords), NULL for none
 	uint16_t pins[3];   // what the board puts on ports A, B and C
 	uint16_t adc[4];    // what each ADC channel reads, 12 bits
@@ -89,8 +106,8 @@ struct Spg2xx {
 };
 
 // The machine on a set's board with its ROM; false when the board's RAM can't be had
-bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports);
+bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse);
 void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);
 // The buttons (Plug's bits) onto the board's ports, and the stick (Plug's) onto its ADC channels

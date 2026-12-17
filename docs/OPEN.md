@@ -34,6 +34,12 @@ evidence (Arqulators' docs/STRUCTURE.md).
    - One is within 2%: rain particles at a different point in their cycle.
 5. **ADC inputs other than a stick's axes** (pedals, wheels, touch panels, spare pins) rest mid-scale.
    MAME's input ports may rest some of them elsewhere.
+6. **Guessed device details.** The flash chip's ID words, the serial chip and flash keeping their
+   contents only for one run (not in save states either), and the dance mat's pulse rate
+   (docs/notes/pulse.md) aren't from a datasheet or the hardware.
+7. **The 100-in-1 and 200-in-1 boards hang on a handshake over port A.** The game drives pin 0, then
+   waits for something to pull it low and to put set patterns on pins 1, 2 and 12-15. MAME patches
+   these checks out; nothing here answers them yet.
 
 ## Decided
 

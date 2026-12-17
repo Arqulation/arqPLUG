@@ -37,7 +37,13 @@ bool plugLoad(struct Plug* p, const char* path) {
 	p->family = (enum PlugFamily) p->game.set->family;
 	p->fps = plugBoards[p->game.set->board].flags & PLUG_BOARD_PAL ? 50.0 : families[p->family].fps;
 	if (p->family == PLUG_FAMILY_SPG2XX) {
-		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINCPU];
+		struct PlugRegionData const* rom = &p->game.region[PLUG_R_MAINCPU];
+		bool swap = true;
+		if (rom->size < 2) {
+			// a flash chip's region, which MAME has big-endian: already in host words once loaded
+			rom = &p->game.region[PLUG_R_FLASH];
+			swap = false;
+		}
 		if (rom->size < 2) {
 			snprintf(p->game.problem, sizeof p->game.problem, "the set has no program ROM");
 			plugGameFree(&p->game);
@@ -45,7 +51,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		// MAME's µ'nSP map is big-endian, so its regions hold each word high byte first: turned around once
 		// here for the CPU to read them as host words
-		for (uint32_t i = 0; i + 1 < rom->size; i += 2) {
+		for (uint32_t i = 0; swap && i + 1 < rom->size; i += 2) {
 			uint8_t const t = rom->data[i];
 			rom->data[i] = rom->data[i + 1];
 			rom->data[i + 1] = t;
@@ -61,8 +67,10 @@ bool plugLoad(struct Plug* p, const char* path) {
 			plugGameFree(&p->game);
 			return false;
 		}
-		if (!spgInit(p->spg, (const uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
-		             &plugPorts[p->game.set->input])) {
+		if (!spgInit(p->spg, (uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
+		             &plugPorts[p->game.set->input],
+		             p->game.set->serialPort,
+		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL)) {
 			snprintf(p->game.problem, sizeof p->game.problem, "out of memory");
 			free(p->spg);
 			p->spg = NULL;

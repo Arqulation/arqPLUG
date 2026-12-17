@@ -70,30 +70,100 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	if (port == b->eepromPort && b->eeprom) {
 		in = (uint16_t) ((in & ~(1u << b->eepromSda)) | (m->s.eeprom.out ? 1u << b->eepromSda : 0));
 	}
+	if (m->serialPort && port == m->serialPort - 1u) {
+		in = (uint16_t) ((in & ~1u) | m->s.serialOut);
+	}
+	if (m->pulse && port == m->pulse->port && m->s.pulseRunning) {
+		struct SpgState* const s = &m->s;
+		uint64_t const half = (uint64_t) CLOCK * m->pulse->halfMs / 1000;
+		while (s->clock >= s->pulseNext) {
+			s->pulseLevel = !s->pulseLevel;
+			s->pulseNext += half;
+		}
+		in = (uint16_t) ((in & ~(1u << m->pulse->out)) | (unsigned) s->pulseLevel << m->pulse->out);
+	}
 	return (uint16_t) ((out & dir) | (in & ~dir));
 }
 
-// The bank the board's bank lines pick: a line on an output follows it, one on an input follows the
-// chip's pull (or the board's pull-up), one left floating reads low
-static uint8_t bankOf(const struct Spg2xx* m) {
+// Where the board's bank lines move the ROM: a line on an output follows it, one on an input follows the
+// chip's pull (or rests high), one left floating reads low. Flipping lines change at a rising edge.
+static void bankUpdate(struct Spg2xx* m, bool reset) {
 	const struct PlugBoard* const b = m->board;
-	uint16_t const* const r = &m->s.io[1 + 5 * b->bankPort];
-	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
-	uint16_t const driven = (uint16_t) (dir & ~special);
-	uint16_t const out = (uint16_t) (buffer ^ (dir & ~attr));
-	uint16_t const level = (b->flags & PLUG_BOARD_BANK_PULLED_UP) ? (uint16_t) ((out & driven) | ~driven) :
-		(uint16_t) ((out & driven) | (buffer & ~driven & ~attr));
-	unsigned bank = 0;
+	struct SpgState* const s = &m->s;
+	s->bankWhole = s->bankUpper = 0;
 	for (unsigned i = 0; i < b->bankLines; i++) {
-		bank |= (unsigned) (level >> b->bankPins[i] & 1) << i;
+		const struct PlugBankLine* const l = &b->bank[i];
+		bool level = true;
+		if (l->pin < 16) {
+			uint16_t const* const r = &s->io[1 + 5 * l->port];
+			uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
+			uint16_t const bit = (uint16_t) (1u << l->pin);
+			if (dir & ~special & bit) {
+				level = (buffer ^ (dir & ~attr)) & bit;
+			} else {
+				level = (l->flags & PLUG_LINE_HIGH) || (buffer & ~attr & bit);
+			}
+		}
+		level ^= (l->flags & PLUG_LINE_TURNED) != 0;
+		uint16_t const mask = (uint16_t) (1u << i);
+		if (l->flags & PLUG_LINE_FLIP) {
+			if (reset) {
+				s->bankFlips = (uint16_t) ((s->bankFlips & ~mask) | ((l->flags & PLUG_LINE_HIGH) ? mask : 0));
+			} else if (level && !(s->bankLevels & mask)) {
+				s->bankFlips ^= mask;
+			}
+		}
+		s->bankLevels = (uint16_t) ((s->bankLevels & ~mask) | (level ? mask : 0));
+		bool const on = (l->flags & PLUG_LINE_FLIP) ? (s->bankFlips & mask) != 0 : level;
+		if (on) {
+			*((l->flags & PLUG_LINE_UPPER) ? &s->bankUpper : &s->bankWhole) += (uint32_t) 1 << l->shift;
+		}
 	}
-	return (uint8_t) (bank ^ b->bankInvert);
+}
+
+// A serial ID chip (docs/notes/serial-id.md): pin 2 selects it. Reading, each rising edge of pin 1 puts
+// its next bit on pin 0, high bit of each byte first; writing (pin 3 high), the first edge starts it and
+// each one after takes pin 0's bit.
+static void serialWritten(struct Spg2xx* m) {
+	struct SpgState* const s = &m->s;
+	uint16_t const* const r = &s->io[5 * (m->serialPort - 1) + 1];
+	uint16_t const level = (uint16_t) (r[1] ^ (r[2] & ~r[3]));
+	bool const select = level & 4, clock = level & 2;
+	if (select && !s->serialSelect) {
+		s->serialEdges = 0;
+	} else if (select && clock && !s->serialClock) {
+		if (level & 8) {
+			unsigned const bit = s->serialEdges - 1u;
+			if (s->serialEdges && bit < 256) {
+				uint8_t const mask = (uint8_t) (0x80 >> (bit & 7));
+				s->serial[bit >> 3] = (uint8_t) ((level & 1) ? s->serial[bit >> 3] | mask : s->serial[bit >> 3] & ~mask);
+			}
+		} else {
+			s->serialOut = s->serial[s->serialEdges >> 3 & 31] >> (7 - (s->serialEdges & 7)) & 1;
+		}
+		s->serialEdges++;
+	}
+	s->serialSelect = select;
+	s->serialClock = clock;
 }
 
 static void portWritten(struct Spg2xx* m, unsigned port) {
 	const struct PlugBoard* const b = m->board;
-	if (port == b->bankPort) {
-		m->s.bank = bankOf(m);
+	if (m->serialPort && port == m->serialPort - 1u) {
+		serialWritten(m);
+	}
+	if (m->pulse && port == m->pulse->port) {
+		uint16_t const* const r = &m->s.io[1 + 5 * port];
+		bool const start = (r[1] ^ (r[2] & ~r[3])) >> m->pulse->start & 1;
+		if (start && !m->s.pulseStart) {
+			m->s.pulseRunning = true;
+			m->s.pulseLevel = false;
+			m->s.pulseNext = m->s.clock + (uint64_t) CLOCK * m->pulse->halfMs / 1000;
+		}
+		m->s.pulseStart = start;
+	}
+	if (b->bankLines) {
+		bankUpdate(m, false);
 	}
 	if (port != b->eepromPort || !b->eeprom) {
 		return;
@@ -295,6 +365,63 @@ static void videoWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 	s->video[r] = v;
 }
 
+// A flash board's chip: AMD's command set (Spansion S29GL064S data sheet), word mode. Programs and
+// erases finish at once, so a status read already gives the data.
+enum { FLASH_READ, FLASH_ID, FLASH_PROGRAM, FLASH_ERASE };
+
+static uint16_t flashId(uint32_t a) {
+	switch (a & 0xFF) {
+	case 0x00: return 0x0001;
+	case 0x01: return 0x227E;
+	case 0x0E: return 0x220C;
+	case 0x0F: return 0x2201;
+	default: return 0;
+	}
+}
+
+static void flashWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
+	struct SpgState* const s = &m->s;
+	a &= m->romMask;
+	uint16_t const command = v & 0xFF, at = a & 0x7FF;
+	if (s->flashMode == FLASH_PROGRAM) {
+		m->flash[a] &= v;
+		s->flashMode = FLASH_READ;
+		return;
+	}
+	if (command == 0xF0) {
+		s->flashMode = FLASH_READ;
+		s->flashCycle = 0;
+		return;
+	}
+	switch (s->flashCycle) {
+	case 0:
+		s->flashCycle = at == 0x555 && command == 0xAA;
+		return;
+	case 1:
+		s->flashCycle = at == 0x2AA && command == 0x55 ? 2 : 0;
+		return;
+	}
+	s->flashCycle = 0;
+	if (s->flashMode == FLASH_ERASE) {
+		s->flashMode = FLASH_READ;
+		if (command == 0x10 && at == 0x555) {
+			for (uint32_t i = 0; i <= m->romMask; i++) {
+				m->flash[i] = 0xFFFF;
+			}
+		} else if (command == 0x30) {
+			uint32_t const first = a & ~0x7FFFu; // 32K-word sectors
+			for (uint32_t i = 0; i < 0x8000; i++) {
+				m->flash[first + i] = 0xFFFF;
+			}
+		}
+		return;
+	}
+	if (at != 0x555) {
+		return;
+	}
+	s->flashMode = command == 0x90 ? FLASH_ID : command == 0xA0 ? FLASH_PROGRAM : command == 0x80 ? FLASH_ERASE : FLASH_READ;
+}
+
 static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 	struct SpgState* const s = &m->s;
 	a &= 0x3FFFFF;
@@ -302,8 +429,16 @@ static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 		if (a - m->board->ram < m->board->ramWords) {
 			return m->ram[a - m->board->ram];
 		}
+		if (m->s.flashMode == FLASH_ID && a < m->board->rom) {
+			return flashId(a);
+		}
 		if (m->board->bankLines) {
-			return m->rom[((uint32_t) m->s.bank << 22 | (a & (m->board->rom - 1))) & m->romMask];
+			uint32_t off = a & (m->board->rom - 1);
+			uint32_t const half = m->board->rom >> 1;
+			if (m->bankUpper && off >= half) {
+				off = (off & (half - 1)) + m->s.bankUpper;
+			}
+			return m->rom[(off + m->s.bankWhole) & m->romMask];
 		}
 		if (m->board->mirrored) {
 			return m->rom[a & m->romMask];
@@ -342,6 +477,8 @@ static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
 	if (a >= 0x4000) {
 		if (a - m->board->ram < m->board->ramWords) {
 			m->ram[a - m->board->ram] = v;
+		} else if (m->flash && a < m->board->rom) {
+			flashWrite(m, a, v);
 		}
 		return;
 	}
@@ -685,15 +822,18 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 	}
 }
 
-bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports) {
+bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse) {
 	memset(m, 0, sizeof *m);
 	m->board = board;
 	m->ports = ports;
 	m->rom = rom;
+	m->serialPort = serialPort;
+	m->pulse = pulse;
+	m->flash = (board->flags & PLUG_BOARD_FLASH) ? rom : NULL;
 	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it; a
 	// banked board's ROM goes on through its banks
-	uint32_t const most = board->bankLines ? (uint32_t) 0x400000 << board->bankLines : 0x400000;
+	uint32_t const most = board->bankLines ? 0x8000000 : 0x400000;
 	uint32_t size = 1;
 	while (size * 2 <= words && size * 2 <= most) {
 		size <<= 1;
@@ -704,6 +844,9 @@ bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct
 	m->romMask = size - 1;
 	m->romWords = words;
 	m->sprites = board->sprites;
+	for (unsigned i = 0; i < board->bankLines; i++) {
+		m->bankUpper |= (board->bank[i].flags & PLUG_LINE_UPPER) != 0;
+	}
 	memcpy(m->pins, ports->idle, sizeof m->pins);
 	// A wired channel rests at its middle, as a stick does; one with nothing on it reads full scale
 	for (unsigned i = 0; i < 4; i++) {
@@ -711,6 +854,7 @@ bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct
 	}
 	// A new EEPROM comes erased
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
+	memset(m->s.serial, 0xFF, sizeof m->s.serial);
 	if (board->ramWords) {
 		m->ram = calloc(board->ramWords, sizeof *m->ram);
 		if (!m->ram) {
@@ -729,10 +873,13 @@ void spgReset(struct Spg2xx* m) {
 	struct SpgState* const s = &m->s;
 	uint8_t eeprom[I2CMEM_MAX];
 	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
+	uint8_t serial[sizeof s->serial];
+	memcpy(serial, s->serial, sizeof serial);
 	uint64_t const clock = s->clock;
 	memset(s, 0, sizeof *s);
 	s->clock = clock;
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
+	memcpy(s->serial, serial, sizeof serial);
 	i2cMemReset(&s->eeprom, m->board->eeprom ? m->board->eeprom : 512);
 	s->video[0x36] = s->video[0x37] = 0x1FF;
 	s->video[0x3C] = 0x20;
@@ -742,7 +889,7 @@ void spgReset(struct Spg2xx* m) {
 	s->io[IO_RANDOM + 1] = 0x1658;
 	s->fiqSelect = 0xFF;
 	if (m->board->bankLines) {
-		s->bank = bankOf(m);
+		bankUpdate(m, true);
 	}
 	tickSet(s, SPG_TICK_4096, 4096);
 	spgSoundReset(&s->sound);
