@@ -80,3 +80,7 @@ foreach(isa 10 11 12)
 	target_include_directories(unsptest${isa} PRIVATE src)
 	target_compile_definitions(unsptest${isa} PRIVATE UNSP_ISA=${isa})
 endforeach()
+
+# The I2C EEPROM driven like a game drives it
+add_executable(i2ctest tests/i2ctest.c src/i2cmem.c)
+target_include_directories(i2ctest PRIVATE src)

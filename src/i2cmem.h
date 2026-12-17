@@ -21,6 +21,7 @@ struct I2cMem {
 	bool scl, sda;   // the lines as the chip drives them
 	bool out;        // what the EEPROM puts on SDA: false pulls it low
 	bool acked;      // a read's last byte was acknowledged
+	bool started;    // a start's own falling clock is still to come, and isn't a bit
 };
 
 void i2cMemReset(struct I2cMem* e, unsigned size);

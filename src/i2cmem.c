@@ -12,7 +12,7 @@ void i2cMemReset(struct I2cMem* e, unsigned size) {
 	e->phase = IDLE;
 	e->bit = e->shift = 0;
 	e->scl = e->sda = e->out = true;
-	e->acked = false;
+	e->acked = e->started = false;
 }
 
 static void received(struct I2cMem* e) {
@@ -46,6 +46,9 @@ void i2cMemLines(struct I2cMem* e, bool scl, bool sda) {
 		e->phase = sda ? IDLE : DEVICE;
 		e->bit = e->shift = 0;
 		e->out = true;
+		e->started = !sda;
+	} else if (fall && e->started) {
+		e->started = false;
 	} else if (rise && e->phase != IDLE) {
 		if (e->phase == READ) {
 			if (e->bit == 8) {
@@ -101,4 +104,5 @@ void i2cMemLoaded(struct I2cMem* e) {
 	e->sda = e->sda != 0;
 	e->out = e->out != 0;
 	e->acked = e->acked != 0;
+	e->started = e->started != 0;
 }

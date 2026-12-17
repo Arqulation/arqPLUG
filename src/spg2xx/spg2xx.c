@@ -618,6 +618,8 @@ bool spgInit(struct Spg2xx* m, const uint16_t* rom, uint32_t words, const struct
 	m->romWords = words;
 	m->sprites = 256;
 	memcpy(m->pins, ports->idle, sizeof m->pins);
+	// A new EEPROM comes erased
+	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
 	if (board->ramWords) {
 		m->ram = calloc(board->ramWords, sizeof *m->ram);
 		if (!m->ram) {
