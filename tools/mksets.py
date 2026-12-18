@@ -471,7 +471,8 @@ def board_entry(board, maps, base_maps, axes, banked):
 # The boards whose port pins drive the ROM's address lines past its window (docs/notes/banks.md). Each line:
 # its port, its pin (16 for one held high), the words it moves the ROM by (as a power of two), and how it
 # behaves: U banks only the window's upper half, T turned around, H rests high where nothing drives it, F
-# flips at each rising edge of its pin (starting high with H)
+# flips at each rising edge of its pin (starting high with H), K keeps its last driven level once the port
+# stops driving it
 def lines(port, *spec):
 	return tuple(("ABC".index(port), pin, shift, how) for pin, shift, how in spec)
 
@@ -495,7 +496,7 @@ BANKS = {
 	"spg2xx_game_pdcj_state": lines("C", (16, 21, "U"), (11, 21, "U")),
 	"spg2xx_game_mysprt_plus_state": lines("A", (10, 21, "L"), (11, 22, "LH"), (9, 23, "LTH")),
 	"spg2xx_game_wiwi18_state": lines("B", (0, 22, "RTH"), (1, 23, "RTH")),
-	"mywicodx_state": lines("A", (10, 23, "H"), (11, 24, "H")) + lines("C", (12, 21, "U"), (11, 22, "U")),
+	"mywicodx_state": lines("A", (10, 23, "HK"), (11, 24, "HK")) + lines("C", (12, 21, "UK"), (11, 22, "UK")),
 	"oplayer_100in1_state": lines("A", (10, 23, "H"), (11, 24, "H"), (9, 25, "H")) + lines("C", (12, 21, "U"), (11, 22, "U")),
 	"denver_200in1_state": lines("A", (10, 23, ""), (11, 24, "H"), (9, 25, "H")) + lines("C", (12, 21, "U"), (11, 22, "U")),
 	"spg2xx_game_marc101_state": lines("B", (0, 22, "RTH"), (1, 23, "RTH"), (12, 24, "RTH")),
@@ -510,7 +511,7 @@ SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2}
 KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
 
 # The MAME state classes whose boards have a sequence chip on port A (docs/notes/sequence-chip.md)
-SEQUENCE_CHIPS = {"mywicodx_state", "oplayer_100in1_state", "denver_200in1_state"}
+SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
 
 # Pins a set's board holds low where MAME's ports rest them high: the port (0-2) and pins. A wireless
 # receiver's data-ready line reads low with nothing to pass on.
@@ -629,7 +630,7 @@ def main():
 	out("const struct PlugBoard plugBoards[] = {")
 	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl, bank in board_table:
 		how = {"U": "PLUG_LINE_UPPER", "T": "PLUG_LINE_TURNED", "H": "PLUG_LINE_HIGH", "F": "PLUG_LINE_FLIP",
-		       "L": "PLUG_LINE_LATCHED", "R": "PLUG_LINE_RAM"}
+		       "L": "PLUG_LINE_LATCHED", "R": "PLUG_LINE_RAM", "K": "PLUG_LINE_KEPT"}
 		bank_lines = ", ".join("{%d, %d, %d, %s}" % (p, pin, shift, "|".join(how[c] for c in h) or "0")
 			for p, pin, shift, h in bank)
 		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %d, {%s}, %s}," % (rom,

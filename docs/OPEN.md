@@ -54,3 +54,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
   most organized"). No other emulator uses it. It's written in the shared-core style, so it can move
   to Arqulators unchanged if one ever does.
 - **MAME 0.289 is the picture reference**, run as a libretro core, not built here (Jake, 2026-12-16).
+11. **Two games reach a screen later than the reference.** Each draws every frame the same, but one
+    starts fading its first logo 12 frames after MAME and the other's demo runs 31 frames behind. The
+    first does one step of game logic per frame and waits on nothing but the frame interrupt, and
+    charging its instructions fewer cycles moves nothing, so the cause isn't CPU speed.

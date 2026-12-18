@@ -19,3 +19,7 @@ until it's sent.
 
 Ours has one controller plugged in. Its reply is ready 100 µs after the byte that asked for it; how long
 the real MCU takes isn't known.
+
+The game waits for the first controller's flag in RAM before it has written it, and its start-up code
+never clears RAM, so the real board relies on RAM powering up non-zero. MAME clears RAM and writes the
+flag by hand; ours fills these boards' RAM with 0xFFFF at power-on.

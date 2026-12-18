@@ -99,6 +99,7 @@ enum {
 	PLUG_LINE_FLIP = 1 << 3,   // it flips at each rising edge of its pin (starting high with PLUG_LINE_HIGH)
 	PLUG_LINE_LATCHED = 1 << 4, // it follows its pin only while the port's pins 0-7 are driven low
 	PLUG_LINE_RAM = 1 << 5,     // it follows its pin only while the CPU runs from internal RAM
+	PLUG_LINE_KEPT = 1 << 6,    // it keeps its last driven level once the port stops driving it
 };
 
 // A bank line: its port (0-2), pin (16 for one held high), the words it moves the ROM by as a power

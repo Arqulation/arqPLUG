@@ -142,6 +142,7 @@ static void bankUpdate(struct Spg2xx* m, bool reset) {
 	s->bankWhole = s->bankUpper = 0;
 	for (unsigned i = 0; i < b->bankLines; i++) {
 		const struct PlugBankLine* const l = &b->bank[i];
+		uint16_t const mask = (uint16_t) (1u << i);
 		bool level = true;
 		if (l->pin < 16) {
 			uint16_t const* const r = &s->io[1 + 5 * l->port];
@@ -149,11 +150,12 @@ static void bankUpdate(struct Spg2xx* m, bool reset) {
 			uint16_t const bit = (uint16_t) (1u << l->pin);
 			if (dir & ~special & bit) {
 				level = (buffer ^ (dir & ~attr)) & bit;
+			} else if ((l->flags & PLUG_LINE_KEPT) && !reset) {
+				level = (s->bankLevels & mask) != 0;
 			} else {
 				level = (l->flags & PLUG_LINE_HIGH) || (buffer & ~attr & bit);
 			}
 		}
-		uint16_t const mask = (uint16_t) (1u << i);
 		if (l->flags & (PLUG_LINE_LATCHED | PLUG_LINE_RAM)) {
 			uint16_t const* const r = &s->io[1 + 5 * l->port];
 			bool const open = (l->flags & PLUG_LINE_RAM)

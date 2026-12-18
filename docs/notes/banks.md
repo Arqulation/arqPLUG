@@ -40,6 +40,11 @@ the running code if the pins drove the lines directly, and the other banks hold 
 address. Their bank follows the pins only while the CPU runs from its own RAM, as MAME also notes.
 What the latch really keys on isn't known; both rules are guesses that fit every game we have.
 
+On the 85-in-1 board the lines keep their last driven level once the game sets their pins as inputs.
+It does that with port A while running from the bank it chose, and it rewrites port C every frame to
+read the buttons with the upper-half pins as inputs; following the pulls instead would move the ROM
+under the running code. MAME also changes these banks only on driven pins.
+
 Not in the table yet:
 
 - One 32-in-1 board that seems to flip a line when a set value is written.
