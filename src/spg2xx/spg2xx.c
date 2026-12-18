@@ -12,10 +12,10 @@ enum {
 	CLOCK = 27000000,
 	// I/O registers (0x3d00 on)
 	IO_TIMEBASE = 0x10, IO_TIMER_A = 0x12, IO_TIMER_A_CTRL = 0x13, IO_TIMER_A_CLEAR = 0x15, IO_TIMER_B = 0x16,
-	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_LINE = 0x1C, IO_INT_ENABLE = 0x21,
-	IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_ADC_CTRL = 0x25, IO_ADC_PAD = 0x26, IO_ADC_DATA = 0x27,
-	IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
-	IO_DS = 0x2F,
+	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_TIMER_B_COUNT = 0x1B, IO_LINE = 0x1C,
+	IO_INT_ENABLE = 0x21, IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_ADC_CTRL = 0x25, IO_ADC_PAD = 0x26,
+	IO_ADC_DATA = 0x27, IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
+	IO_DS = 0x2F, IO_SIO_SETUP = 0x50, IO_SIO_STATUS = 0x51,
 	// Video registers (0x2800 on)
 	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
 };
@@ -36,6 +36,7 @@ static void tickSet(struct SpgState* s, unsigned which, uint32_t hz) {
 	struct SpgTick* const t = &s->tick[which];
 	t->period = hz ? ((uint64_t) CLOCK << 16) / hz : 0;
 	t->next = (s->clock << 16) + t->period;
+	s->tickArmed = true;
 }
 
 // The CPU's interrupt lines from the I/O and video blocks' status and enables
@@ -80,11 +81,17 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	if (m->serialPort && port == m->serialPort - 1u) {
 		in = (uint16_t) ((in & ~1u) | m->s.serialOut);
 	}
-	if (m->portChip == PLUG_CHIP_SEQUENCE && port == 0) {
+	if ((m->portChip & PLUG_CHIP_KEYBOARD) && port == 2) {
+		in = (uint16_t) ((in & ~3u) | m->s.keyboardClock | m->s.keyboardData << 1);
+	}
+	if ((m->portChip & PLUG_CHIP_REPLY) && port == 2) {
+		in = (uint16_t) ((in & ~0x200u) | (m->s.replyOut >> m->s.replyBits & 1) << 9);
+	}
+	if ((m->portChip & PLUG_CHIP_SEQUENCE) && port == 0) {
 		unsigned const v = sequenceValues[m->s.sequenceStep];
 		in = (uint16_t) ((in & ~0xF007u) | (v & 3) << 1 | (v << 10 & 0xF000));
 	}
-	if (m->portChip == PLUG_CHIP_KEY && port == 0) {
+	if ((m->portChip & PLUG_CHIP_KEY) && port == 0) {
 		struct SpgState* const s = &m->s;
 		if (s->keyBusy && s->clock >= s->keyBusy) {
 			s->keyBusy = 0;
@@ -225,15 +232,138 @@ static void keyWritten(struct Spg2xx* m) {
 	}
 }
 
+// A reply chip on port C (docs/notes/reply-chip.md): a change on C10 starts a word, each rising edge of
+// C7 takes C8's bit, low bit first, and after 16 the reply to the word goes out on C9 the same way
+static void replyWritten(struct SpgState* s) {
+	uint16_t const* const r = &s->io[11];
+	uint16_t const level = (uint16_t) (r[1] ^ (r[2] & ~r[3]));
+	bool const clock = level >> 7 & 1, select = level >> 10 & 1;
+	if (select != s->replySelect) {
+		s->replyBits = 0;
+		s->replyIn = 0;
+	} else if (clock && !s->replyClock) {
+		s->replyIn |= (uint16_t) ((level >> 8 & 1) << s->replyBits);
+		if (++s->replyBits == 16) {
+			s->replyOut = (uint16_t) ((((s->replyIn & 0xFF) + 0x49) ^ (s->replyIn >> 8)) << 8);
+			s->replyBits = 0;
+			s->replyIn = 0;
+		}
+	}
+	s->replyClock = clock;
+	s->replySelect = select;
+}
+
+// A PS/2 keyboard on port C (docs/notes/keyboard.md): C0 its clock and C1 its data, each pulled low by
+// whichever side drives it. Its clock runs at 10 kHz, a tick each half.
+enum { KEYBOARD_IDLE, KEYBOARD_TAKING, KEYBOARD_GAP, KEYBOARD_SENDING };
+
+static bool keyboardHeld(const struct SpgState* s, unsigned pin) {
+	uint16_t const* const r = &s->io[11];
+	return (r[2] >> pin & 1) && !((r[1] ^ (r[2] & ~r[3])) >> pin & 1);
+}
+
+static void keyboardStart(struct SpgState* s, uint8_t mode) {
+	s->keyboardMode = mode;
+	s->keyboardHalf = 0;
+	tickSet(s, SPG_TICK_KEYBOARD, 20000);
+}
+
+static void keyboardWritten(struct SpgState* s) {
+	if (keyboardHeld(s, 0)) {
+		// The game holding the clock stops a byte going out; it goes again later
+		if (s->keyboardMode != KEYBOARD_IDLE) {
+			s->tick[SPG_TICK_KEYBOARD].period = 0;
+			s->keyboardMode = KEYBOARD_IDLE;
+		}
+		s->keyboardClock = s->keyboardData = true;
+	} else if (s->keyboardMode == KEYBOARD_IDLE && keyboardHeld(s, 1)) {
+		s->keyboardByte = 0;
+		keyboardStart(s, KEYBOARD_TAKING);
+	} else if (s->keyboardMode == KEYBOARD_IDLE && s->keyboardWaiting) {
+		keyboardStart(s, KEYBOARD_GAP);
+	}
+}
+
+static void keyboardReply(struct SpgState* s, uint8_t command) {
+	static uint8_t const reset[] = { 0xFA, 0xAA }, id[] = { 0xFA, 0xAB, 0x83 }, echo[] = { 0xEE }, ack[] = { 0xFA };
+	const uint8_t* bytes = ack;
+	uint8_t n = 1;
+	if (command == 0xFF) {
+		bytes = reset, n = 2;
+	} else if (command == 0xF2) {
+		bytes = id, n = 3;
+	} else if (command == 0xEE) {
+		bytes = echo;
+	}
+	memcpy(s->keyboardQueue, bytes, n);
+	s->keyboardWaiting = n;
+}
+
+static void keyboardTicked(struct SpgState* s) {
+	unsigned const half = s->keyboardHalf++, bit = half / 2;
+	bool const falling = !(half & 1);
+	switch (s->keyboardMode) {
+	case KEYBOARD_TAKING:
+		// Twelve clocks: the start bit, 8 data bits, parity and stop read as each falls, then an
+		// acknowledgement held low over the last
+		s->keyboardClock = !falling;
+		if (falling && bit < 11) {
+			s->keyboardByte |= (uint16_t) (!keyboardHeld(s, 1) << bit);
+		}
+		if (falling && bit >= 10) {
+			s->keyboardData = bit == 11;
+		}
+		if (half == 23) {
+			keyboardReply(s, (uint8_t) (s->keyboardByte >> 1));
+			keyboardStart(s, KEYBOARD_GAP);
+		}
+		break;
+	case KEYBOARD_GAP:
+		if (!s->keyboardWaiting) {
+			s->tick[SPG_TICK_KEYBOARD].period = 0;
+			s->keyboardMode = KEYBOARD_IDLE;
+		} else if (half == 3) {
+			// The start bit, then each bit as the clock falls, low first, odd parity and stop
+			uint8_t const b = s->keyboardQueue[0];
+			unsigned ones = 0;
+			for (unsigned i = 0; i < 8; i++) {
+				ones += b >> i & 1;
+			}
+			s->keyboardByte = (uint16_t) (b | !(ones & 1) << 8 | 1 << 9);
+			s->keyboardData = false;
+			keyboardStart(s, KEYBOARD_SENDING);
+		}
+		break;
+	case KEYBOARD_SENDING:
+		s->keyboardClock = !falling;
+		if (falling) {
+			s->keyboardData = s->keyboardByte >> bit & 1;
+		}
+		if (half == 19) {
+			s->keyboardData = true;
+			memmove(s->keyboardQueue, s->keyboardQueue + 1, sizeof s->keyboardQueue - 1);
+			s->keyboardWaiting--;
+			keyboardStart(s, KEYBOARD_GAP);
+		}
+		break;
+	}
+}
+
 static void portWritten(struct Spg2xx* m, unsigned port) {
 	const struct PlugBoard* const b = m->board;
 	if (m->serialPort && port == m->serialPort - 1u) {
 		serialWritten(m);
 	}
-	if (m->portChip == PLUG_CHIP_KEY && port == 0) {
+	if ((m->portChip & PLUG_CHIP_KEY) && port == 0) {
 		keyWritten(m);
 	}
-	if (m->portChip == PLUG_CHIP_SEQUENCE && port == 0) {
+	if ((m->portChip & PLUG_CHIP_REPLY) && port == 2) {
+		replyWritten(&m->s);
+	}
+	if ((m->portChip & PLUG_CHIP_KEYBOARD) && port == 2) {
+		keyboardWritten(&m->s);
+	}
+	if ((m->portChip & PLUG_CHIP_SEQUENCE) && port == 0) {
 		uint16_t const* const r = &m->s.io[1];
 		bool const strobe = r[2] & (r[1] ^ ~r[3]) & 1;
 		if (strobe && !m->s.sequenceStrobe) {
@@ -278,6 +408,8 @@ static uint16_t ioRead(struct Spg2xx* m, unsigned r) {
 	case 0x01: case 0x06: case 0x0B:
 		s->io[r] = portPins(m, (r - 1) / 5);
 		return s->io[r];
+	case IO_TIMER_B_COUNT:
+		return s->io[IO_TIMER_B];
 	case IO_LINE:
 		return s->line;
 	case IO_NTSC_PAL:
@@ -394,6 +526,11 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		return;
 	case IO_TIMER_B_CLEAR:
 		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0400;
+		return;
+	case IO_SIO_SETUP:
+		// The serial interface: bit 10 starts it, and it's ready (status bit 15) at once
+		s->io[r] = v;
+		s->io[IO_SIO_STATUS] = (v & 0x0400) ? 0x8000 : 0;
 		return;
 	case IO_INT_STATUS:
 		s->io[r] &= (uint16_t) ~v;
@@ -662,6 +799,9 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 	case SPG_TICK_SOUND:
 		spgSoundSample(m);
 		break;
+	case SPG_TICK_KEYBOARD:
+		keyboardTicked(s);
+		break;
 	case SPG_TICK_ADC:
 		// A conversion done; only the 8000-a-second kind comes round again
 		if (!(s->io[IO_ADC_CTRL] & 0x0400)) {
@@ -725,7 +865,8 @@ static void runTo(struct Spg2xx* m, uint64_t until) {
 				}
 			}
 		}
-		while (s->clock < next) {
+		s->tickArmed = false;
+		while (s->clock < next && !s->tickArmed) {
 			s->clock += (uint64_t) spgCpuStep(m, &s->cpu);
 		}
 		for (unsigned i = 0; i < SPG_TICKS; i++) {
@@ -999,6 +1140,7 @@ void spgReset(struct Spg2xx* m) {
 	s->io[IO_RANDOM] = 0x1418;
 	s->io[IO_RANDOM + 1] = 0x1658;
 	s->fiqSelect = 0xFF;
+	s->keyboardClock = s->keyboardData = true;
 	if (m->board->bankLines) {
 		bankUpdate(m, true);
 	}
@@ -1048,7 +1190,7 @@ size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t s
 			s->video[V_INT_STATUS] |= 1;
 		}
 		uint64_t const begin = start + lineStart(m, line), end = start + lineStart(m, line + 1);
-		if (line == s->video[0x36] && s->video[0x36] < 240 && s->video[0x37] < 160) {
+		if (line == s->video[0x36] && s->video[0x37] < 160) {
 			// The screen position interrupt, at its dot (counted in pairs across the line)
 			runTo(m, begin + (end - begin) * s->video[0x37] * 2 / SPG_WIDTH);
 			if (s->video[V_INT_ENABLE] & 2) {

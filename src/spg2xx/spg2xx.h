@@ -24,7 +24,7 @@ struct SpgTick {
 
 enum {
 	SPG_TICK_4096, SPG_TICK_TMB1, SPG_TICK_TMB2, SPG_TICK_TIMER_A, SPG_TICK_TIMER_B, SPG_TICK_SOUND, SPG_TICK_ADC,
-	SPG_TICKS
+	SPG_TICK_KEYBOARD, SPG_TICKS
 };
 
 // The sound block: 16 channels playing 8-bit, 16-bit or ADPCM samples from memory, each through an
@@ -84,6 +84,18 @@ struct SpgState {
 	bool sequenceStrobe;
 	uint8_t sequenceStep;
 	uint64_t sequenceRose;
+	// A reply chip's clock and select as last seen, bits taken, the word coming in and the reply
+	bool replyClock, replySelect;
+	uint8_t replyBits;
+	uint16_t replyIn, replyOut;
+	// A keyboard (docs/notes/keyboard.md): what it's doing, its clock and data lines, half clocks into
+	// a byte, the byte coming in or going out, and the bytes waiting to go out
+	uint8_t keyboardMode, keyboardHalf, keyboardWaiting;
+	bool keyboardClock, keyboardData;
+	uint16_t keyboardByte;
+	uint8_t keyboardQueue[4];
+	// A periodic source armed while the CPU runs, so the run stops to fit it in
+	bool tickArmed;
 	// A square-wave device's starting pin as last seen, whether it runs, its level and its next change
 	bool pulseStart, pulseRunning, pulseLevel[2];
 	uint64_t pulseNext[2];
@@ -101,7 +113,7 @@ struct Spg2xx {
 	uint32_t romMask;   // the ROM's words (to a power of two) less one
 	bool bankUpper;     // some bank lines move only the window's upper half
 	uint8_t serialPort; // the port a serial ID chip is on plus one, 0 for none
-	uint8_t portChip;   // enum PlugPortChip
+	uint8_t portChip;   // enum PlugPortChip flags
 	uint16_t keyPressed; // the buttons it reports, as its two bytes
 	const struct PlugPulse* pulse; // a square-wave device, NULL for none
 	uint16_t* ram;      // the board's RAM (board->ramWords), NULL for none

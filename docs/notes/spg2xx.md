@@ -88,7 +88,8 @@ Word addresses. Unlisted registers read back what was written.
 - `0x1c`-`0x1e`: vertical compression amount, start line and step.
 - `0x2a`: blend level (0-3 for 8, 16, 24 or 32 of 32). `0x30`: fade, subtracted from each 8-bit
   channel. `0x3c`: saturation (0x20 normal).
-- `0x36`/`0x37`: the line and dot (in pairs) of the position interrupt. `0x38`: the current line.
+- `0x36`/`0x37`: the line and dot (in pairs) of the position interrupt. Any line of the frame works,
+  the blanking lines too: one game times its frames by line 240. `0x38`: the current line.
 - `0x3e`/`0x3f`: light gun Y and X.
 - `0x42` sprite control: bit 0 enable, bit 1 sprite coordinates from the top left (else from the
   centre, Y up).
@@ -111,7 +112,8 @@ Sprites are four words each in sprite RAM: tile, X, Y, attributes (as a page's, 
   function mask. A data write goes to the buffer. Outputs are the buffer, inverted where a pin is an
   output with its attribute clear; inputs read through.
 - `0x10` timebase setup, `0x11` clear. `0x12`-`0x15` timer A (data, control, on, interrupt clear),
-  `0x16`-`0x19` timer B. A timer counts up from its preload and interrupts when it wraps.
+  `0x16`-`0x19` timer B. A timer counts up from its preload and interrupts when it wraps. `0x1b`
+  reads timer B's count; one game times its logo and a start-up check with it.
 - `0x1c`: the current line.
 - `0x20` system control (bit 15 watchdog); `0x21` interrupt enable; `0x22` interrupt status (a
   write of 1s clears): bits 0-1 timebases 1 and 2, 3 the 4 Hz tick, 4-6 1024, 2048 and 4096 Hz,
@@ -126,6 +128,8 @@ Sprites are four words each in sprite RAM: tile, X, Y, attributes (as a page's, 
 - `0x2c`/`0x2d`: two 15-bit random generators, stepped on each read.
 - `0x2e` FIQ select. `0x2f`: the CPU's DS, read and written.
 - `0x30`-`0x37` UART, `0x40`-`0x45` SPI, `0x50`-`0x55` serial flash, `0x58`-`0x5f` I2C.
+- Serial flash: `0x50` setup, `0x51` status. Setup bit 10 starts it, and ours reads ready (status bit
+  15) at once. No board found yet needs the data itself.
 - I2C: `0x58` command (1 writes a byte, 0x41 reads one), `0x59` status (bit 0 set when done, a 1
   written clears it), `0x5b` device address (bits 1-2 give address bits 8-9), `0x5c` address, `0x5d`
   data out, `0x5e` data in. Some boards wire their save EEPROM here instead of to port pins. We finish

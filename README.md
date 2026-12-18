@@ -4,7 +4,8 @@ A libretro core, with its own standalone app, for plug-and-play TV games on ARM 
 starts with Jakks Pacific's games on Sunplus's SPG2xx chips and goes on to the other plug-and-play chip
 families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
 
-**Early days.** Sets load but nothing runs yet. The plan is in docs/PLAN.md.
+**Early days.** SPG2xx games run, with picture, sound and saves; the other chip families don't run
+yet. The plan is in docs/PLAN.md, and what isn't known yet is in docs/OPEN.md.
 
 ## Games
 

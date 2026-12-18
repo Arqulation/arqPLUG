@@ -510,7 +510,15 @@ SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2}
 KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
 
 # The MAME state classes whose boards have a sequence chip on port A (docs/notes/sequence-chip.md)
-SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
+SEQUENCE_CHIPS = {"mywicodx_state", "oplayer_100in1_state", "denver_200in1_state"}
+
+# Pins that rest low on a set's board though MAME's ports rest them high: the port (0-2) and pins. A
+# wireless receiver's data-ready line reads low with nothing to pass on.
+RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020)}
+
+# The MAME state classes whose boards have a reply chip and a keyboard on port C (docs/notes/reply-chip.md,
+# docs/notes/keyboard.md)
+REPLY_CHIPS = {"spg2xx_game_ordentv_state"}
 
 # Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
 # state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and
@@ -556,6 +564,9 @@ def main():
 		own = os.path.basename(path).startswith("spg2xx")
 		for name, parent, machine, ports, cls, init, flags in entries(text, os.path.basename(path)):
 			entry = ports_entry(resolve_ports(blocks, ports)) if ports in blocks else ((0, 0, 0), (0, 0, 0), ((0xFF, 0),) * 12)
+			if name in RESTING_LOW:
+				port, pins = RESTING_LOW[name]
+				entry = (tuple(v & ~pins if i == port else v for i, v in enumerate(entry[0])),) + entry[1:]
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:
@@ -575,7 +586,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 0,
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"

@@ -41,6 +41,9 @@ evidence (Arqulators' docs/STRUCTURE.md).
 7. **The key chip's second byte and its first byte's bit 5** (docs/notes/key-chip.md) aren't known.
 8. **The 100-in-1 and 200-in-1 boards' sequence chip** (docs/notes/sequence-chip.md): its answers,
    its value at power-up and how it keeps in step are guesses that pass every check found.
+9. **The reply chip's other bits** (docs/notes/reply-chip.md): only the six the games check are known.
+10. **Registers known only from the games' use**: `0x3d1b` reading timer B's count, the serial flash
+    setup's start bit and ready flag, and a wireless receiver's data-ready pin resting low.
 
 ## Decided
 
