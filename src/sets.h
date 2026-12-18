@@ -155,12 +155,13 @@ extern const struct PlugPorts plugPorts[];
 extern const struct PlugBoard plugBoards[];
 
 // Chips on the ports (docs/notes/key-chip.md, docs/notes/sequence-chip.md, docs/notes/reply-chip.md,
-// docs/notes/keyboard.md), as flags
+// docs/notes/keyboard.md, docs/notes/poker-controllers.md), as flags
 enum PlugPortChip {
 	PLUG_CHIP_KEY = 1 << 0,
 	PLUG_CHIP_SEQUENCE = 1 << 1,
 	PLUG_CHIP_REPLY = 1 << 2,
 	PLUG_CHIP_KEYBOARD = 1 << 3,
+	PLUG_CHIP_CONTROLLERS = 1 << 4,
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

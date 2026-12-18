@@ -15,7 +15,8 @@ enum {
 	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_TIMER_B_COUNT = 0x1B, IO_LINE = 0x1C,
 	IO_INT_ENABLE = 0x21, IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_ADC_CTRL = 0x25, IO_ADC_PAD = 0x26,
 	IO_ADC_DATA = 0x27, IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
-	IO_DS = 0x2F, IO_SIO_SETUP = 0x50, IO_SIO_STATUS = 0x51,
+	IO_DS = 0x2F, IO_UART_STATUS = 0x31, IO_UART_TX = 0x35, IO_UART_RX = 0x36, IO_SIO_SETUP = 0x50,
+	IO_SIO_STATUS = 0x51,
 	// Video registers (0x2800 on)
 	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
 };
@@ -64,7 +65,8 @@ static uint8_t const keyAnswers[16] = { 4, 13, 10, 8, 7, 6, 11, 15, 2, 12, 5, 14
 // A sequence chip's value before its first request and after each, and how long pin 0 must be high
 // before a fall counts as a request (docs/notes/sequence-chip.md)
 static uint8_t const sequenceValues[7] = { 0x20, 0x15, 0x20, 0x2A, 0x09, 0x20, 0x20 };
-enum { KEY_BUSY = CLOCK / 50000, SEQUENCE_HELD = CLOCK / 500000 };
+enum { KEY_BUSY = CLOCK / 50000, SEQUENCE_HELD = CLOCK / 500000, CONTROLLER_TURN = CLOCK / 10000 };
+enum { CONTROLLER_IDLE, CONTROLLER_REPLYING, CONTROLLER_SENT };
 
 static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
@@ -86,6 +88,19 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	}
 	if ((m->portChip & PLUG_CHIP_REPLY) && port == 2) {
 		in = (uint16_t) ((in & ~0x200u) | (m->s.replyOut >> m->s.replyBits & 1) << 9);
+	}
+	if ((m->portChip & PLUG_CHIP_CONTROLLERS) && port == 0) {
+		struct SpgState* const s = &m->s;
+		bool line = s->controllerSelected;
+		if (s->controllerMode == CONTROLLER_REPLYING && s->clock >= s->controllerReady) {
+			line = !s->controllerSelected;
+		} else if (s->controllerMode == CONTROLLER_SENT) {
+			line = false;
+		}
+		in = (uint16_t) ((in & ~1u) | line);
+	}
+	if ((m->portChip & PLUG_CHIP_CONTROLLERS) && port == 1) {
+		in = (uint16_t) ((in & ~0x3Fu) | 1);
 	}
 	if ((m->portChip & PLUG_CHIP_SEQUENCE) && port == 0) {
 		unsigned const v = sequenceValues[m->s.sequenceStep];
@@ -349,6 +364,40 @@ static void keyboardTicked(struct SpgState* s) {
 	}
 }
 
+// The first of up to six controllers, each with an MCU behind a select pin (port A 8-13) and a line
+// back (port A 0-5) that share the UART: selected with nothing to send it raises its line and takes a
+// byte; holding a reply it raises its line unselected, and drops it and sends the reply once selected
+// (docs/notes/poker-controllers.md)
+static void controllerReply(struct SpgState* s, uint8_t v) {
+	s->controllerMode = CONTROLLER_REPLYING;
+	s->controllerReply = v;
+	s->controllerReady = s->clock + CONTROLLER_TURN;
+}
+
+static void controllerWritten(struct SpgState* s) {
+	uint16_t const* const r = &s->io[1];
+	bool const selected = (r[1] ^ (r[2] & ~r[3])) & r[2] & 0x100;
+	if (selected && !s->controllerSelected && s->controllerMode == CONTROLLER_REPLYING &&
+	    s->clock >= s->controllerReady) {
+		s->controllerMode = CONTROLLER_SENT;
+		s->uartIn = s->controllerReply;
+		s->io[IO_UART_STATUS] |= 0x80;
+	} else if (!selected && s->controllerSelected && s->controllerMode == CONTROLLER_SENT) {
+		s->controllerMode = CONTROLLER_IDLE;
+		if (s->controllerLatch) {
+			controllerReply(s, (uint8_t) (0x78 | s->controllerLatch));
+			s->controllerLatch = 0;
+		}
+	}
+	s->controllerSelected = selected;
+}
+
+static void controllerTook(struct SpgState* s, uint8_t v) {
+	if (s->controllerSelected && s->controllerMode == CONTROLLER_IDLE && v == 0x3A) {
+		controllerReply(s, v);
+	}
+}
+
 static void portWritten(struct Spg2xx* m, unsigned port) {
 	const struct PlugBoard* const b = m->board;
 	if (m->serialPort && port == m->serialPort - 1u) {
@@ -356,6 +405,9 @@ static void portWritten(struct Spg2xx* m, unsigned port) {
 	}
 	if ((m->portChip & PLUG_CHIP_KEY) && port == 0) {
 		keyWritten(m);
+	}
+	if ((m->portChip & PLUG_CHIP_CONTROLLERS) && port == 0) {
+		controllerWritten(&m->s);
 	}
 	if ((m->portChip & PLUG_CHIP_REPLY) && port == 2) {
 		replyWritten(&m->s);
@@ -410,6 +462,14 @@ static uint16_t ioRead(struct Spg2xx* m, unsigned r) {
 		return s->io[r];
 	case IO_TIMER_B_COUNT:
 		return s->io[IO_TIMER_B];
+	case IO_UART_STATUS:
+		return (m->portChip & PLUG_CHIP_CONTROLLERS) ? (uint16_t) (s->io[r] | 0x40) : s->io[r];
+	case IO_UART_RX:
+		if (!(m->portChip & PLUG_CHIP_CONTROLLERS)) {
+			return s->io[r];
+		}
+		s->io[IO_UART_STATUS] &= (uint16_t) ~0x80;
+		return s->uartIn;
 	case IO_LINE:
 		return s->line;
 	case IO_NTSC_PAL:
@@ -527,6 +587,13 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 	case IO_TIMER_B_CLEAR:
 		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0400;
 		return;
+	case IO_UART_TX:
+		// The UART sends at once; only the controllers listen
+		if (m->portChip & PLUG_CHIP_CONTROLLERS) {
+			controllerTook(s, (uint8_t) v);
+			return;
+		}
+		break;
 	case IO_SIO_SETUP:
 		// The serial interface: bit 10 starts it, and it's ready (status bit 15) at once
 		s->io[r] = v;
@@ -1129,6 +1196,11 @@ void spgReset(struct Spg2xx* m) {
 	memcpy(serial, s->serial, sizeof serial);
 	uint64_t const clock = s->clock;
 	memset(s, 0, sizeof *s);
+	// The poker boards read a controller's flag before they write it, which only works with RAM that
+	// powers up other than zero; elsewhere RAM starts at zero, as MAME has it
+	if (m->portChip & PLUG_CHIP_CONTROLLERS) {
+		memset(s->ram, 0xFF, sizeof s->ram);
+	}
 	s->clock = clock;
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
 	memcpy(s->serial, serial, sizeof serial);
@@ -1154,6 +1226,15 @@ void spgReset(struct Spg2xx* m) {
 void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	static uint16_t const keyButtons[8] = { PLUG_RIGHT, PLUG_LEFT, PLUG_DOWN, PLUG_UP, PLUG_A, PLUG_X, PLUG_B, PLUG_START };
+	if (m->portChip & PLUG_CHIP_CONTROLLERS) {
+		uint16_t const pressed = (uint16_t) (buttons & ~m->held);
+		m->s.controllerLatch |= (uint8_t) (((pressed & PLUG_A) ? 1 : 0) | ((pressed & (PLUG_B | PLUG_START)) ? 2 : 0));
+		if (m->s.controllerLatch && m->s.controllerMode == CONTROLLER_IDLE) {
+			controllerReply(&m->s, (uint8_t) (0x78 | m->s.controllerLatch));
+			m->s.controllerLatch = 0;
+		}
+	}
+	m->held = buttons;
 	m->keyPressed = 0;
 	for (unsigned i = 0; i < 8; i++) {
 		m->keyPressed |= (uint16_t) ((buttons & keyButtons[i]) ? 1u << i : 0);

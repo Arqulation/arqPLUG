@@ -96,6 +96,10 @@ struct SpgState {
 	uint8_t keyboardQueue[4];
 	// A periodic source armed while the CPU runs, so the run stops to fit it in
 	bool tickArmed;
+	uint8_t uartIn;
+	uint8_t controllerMode, controllerReply, controllerLatch;
+	bool controllerSelected;
+	uint64_t controllerReady;
 	// A square-wave device's starting pin as last seen, whether it runs, its level and its next change
 	bool pulseStart, pulseRunning, pulseLevel[2];
 	uint64_t pulseNext[2];
@@ -115,6 +119,7 @@ struct Spg2xx {
 	uint8_t serialPort; // the port a serial ID chip is on plus one, 0 for none
 	uint8_t portChip;   // enum PlugPortChip flags
 	uint16_t keyPressed; // the buttons it reports, as its two bytes
+	uint16_t held;       // the buttons held last frame
 	const struct PlugPulse* pulse; // a square-wave device, NULL for none
 	uint16_t* ram;      // the board's RAM (board->ramWords), NULL for none
 	uint16_t pins[3];   // what the board puts on ports A, B and C
