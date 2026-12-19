@@ -58,10 +58,10 @@ The map is in words.
   in and data out. Its writes and erases are self-timed and the game polls data out until one is done.
   The datasheet gives 5 ms as the most a write takes and no typical time; we take 2 ms.
 - **Controllers**: pads with analogue sticks on some, and one wheel read through the ADC.
-- **GameKeys**: Jakks's "GameKey Ready" units take a key in a slot. With a key in, MAME maps the key's
-  ROM over the whole program window, so the base unit's own program isn't visible, and the key's
-  24LC04 takes the place of the base unit's I2C EEPROM. A key dump is a list of little-endian words,
-  already in the CPU's order.
+- **Cartridges**: Jakks's "GameKey Ready" units take a key in a slot, and several other units take
+  cartridges. With one in, MAME maps the cartridge's ROM over the whole program window, so the base
+  unit's own program isn't visible; a GameKey's 24LC04 takes the place of the base unit's I2C EEPROM.
+  A cartridge dump is a list of little-endian words, already in the CPU's order.
 
 ## Registers, as MAME has them
 

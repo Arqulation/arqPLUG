@@ -51,10 +51,17 @@ evidence (Arqulators' docs/STRUCTURE.md).
     the 93C66's write time decides how long the format takes. The other game's demo runs 31 frames
     behind; forcing the register brings it closer (26% of the picture different, down to 18%) but
     doesn't make it match.
-12. **GameKeys.** Three keys are listed with no EEPROM. We let them save to the base unit's where it has one, since a
-    game expects one, but no document says where they save. MAME reports a failed EEPROM read on one key
-    that does have a 24LC04; ours reads it without trouble. Another shows a different screen from
-    MAME's for its first 15 seconds, then matches.
+12. **Cartridges.**
+    - Three GameKeys are listed with no EEPROM. They save to the base unit's where it has one, since
+      a game expects one, but no document says where they save. MAME reports a failed EEPROM read on
+      one key that does have a 24LC04; ours reads it without trouble.
+    - The storybook unit's cartridges wait on a device on port C that MAME doesn't know either: the
+      game sends it a value through the serial interface and times a square wave it puts on pin 10,
+      stepping the value until the period is right. Most of them stay on a black screen here.
+    - The video unit has a device on the I2C block that reads back what was written to it (MAME
+      thinks it may be the camera). It's taken as 256 bytes of memory.
+    - The exercise bike's inputs are random in MAME; ours rest at their idle values, and one of its
+      cartridges waits on them with a black screen.
 
 ## Decided
 

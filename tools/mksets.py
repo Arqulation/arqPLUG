@@ -507,6 +507,7 @@ BANKS = {
 	"spg2xx_vsplus_game_state": lines("B", (7, 22, "")),
 	"spg2xx_lexiseal_game_state": lines("B", (7, 22, ""), (5, 23, "")),
 	"wireless60_state": lines("B", (0, 22, ""), (1, 23, ""), (2, 24, ""), (3, 25, "")),
+	"vii_state": lines("B", (7, 22, ""), (5, 23, "")),
 	"spg2xx_game_mysprt_orig_state": lines("A", (10, 21, "H"), (11, 22, "H"), (9, 23, "TH")),
 	"zone40_state": lines("A", (0, 17, ""), (1, 18, ""), (2, 19, ""), (3, 20, ""), (4, 21, ""), (5, 22, "H"),
 		(6, 23, "H"), (7, 24, "H"), (13, 25, "FH")),
@@ -535,6 +536,10 @@ SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
 # Pins a set's board holds low where MAME's ports rest them high: the port (0-2) and pins. A wireless
 # receiver's data-ready line reads low with nothing to pass on.
 RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020)}
+
+# The MAME state classes whose boards have a device on the I2C block that reads back what was written (its
+# kind isn't known), taken as memory of this many bytes
+I2C_REGISTERS = {"tvgogo_state": 256}
 
 # The MAME state classes whose boards have a reply chip and a keyboard on port C (docs/notes/reply-chip.md,
 # docs/notes/keyboard.md)
@@ -566,7 +571,8 @@ SCRAMBLES = {
 
 # The software lists whose cartridges take over the program ROM, and the I2C EEPROM a slot type carries
 # (bytes). A cartridge listed with no EEPROM saves to the host's, as its games expect one.
-CART_LISTS = ("jakks_gamekey_",)
+CART_LISTS = ("jakks_gamekey_", "vii", "smarttv_cart", "telestory_cart", "icanguit", "icanpian", "tvgogo",
+	"smartcycle_cart")
 CART_EEPROMS = {"rom_24lc04": 512}
 
 
@@ -576,7 +582,7 @@ def cart_steps(entry):
 	steps = [["PLUG_STEP_REGION", tag_index("cart"), 0, 0, 0, int(area.get("size"), 0), 1, 0, []]]
 	first = None
 	for rom in area.findall("rom"):
-		offset, size = int(rom.get("offset"), 0), int(rom.get("size"), 0)
+		offset, size = int(rom.get("offset", "0"), 0), int(rom.get("size"), 0)
 		if rom.get("loadflag") == "reload":
 			steps.append(["PLUG_STEP_RELOAD", steps[first][1], steps[first][2], steps[first][3], offset, size, 1, 0, []])
 		else:
@@ -619,6 +625,7 @@ def main():
 				port_table.append(entry)
 			if own:
 				board = board_of(machine, configs, maps, base_configs, base_maps)
+				board["eeprom"] = board["eeprom"] or I2C_REGISTERS.get(cls, 0)
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] or board["microwire"] else (2, 0, 1, 0, 0)
 				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
 			else:
@@ -636,7 +643,7 @@ def main():
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
 				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
-			for listed in re.findall(r"SOFTWARE_LIST\s*\(\s*config\s*,\s*\"(\w+)\"", configs.get(machine, "")):
+			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:
 					hosts[listed] = (name, sets[-1], board)
 
@@ -645,8 +652,11 @@ def main():
 	names = {s[0] for s in sets}
 	for listed, (host, host_set, host_board) in sorted(hosts.items()):
 		for entry in ET.parse(os.path.join(sys.argv[1], "hash", listed + ".xml")).getroot().findall("software"):
-			if crc(entry.get("name")) in names:
-				sys.exit("mksets: cartridge %08x has a set's name" % crc(entry.get("name")))
+			# A cartridge sharing a set's name goes by its list's name and its own, and loads by its files
+			name = entry.get("name") if crc(entry.get("name")) not in names else listed + ":" + entry.get("name")
+			if crc(name) in names:
+				sys.exit("mksets: cartridge %08x has a set's name" % crc(name))
+			names.add(crc(name))
 			slot = entry.find("part/feature[@name='slot']")
 			board = host_board[:4] + (CART_EEPROMS.get(slot.get("value") if slot is not None else "rom", host_board[4]),) + host_board[5:]
 			if board not in board_table:
@@ -654,7 +664,7 @@ def main():
 			steps = cart_steps(entry)
 			first = len(all_steps)
 			all_steps += steps
-			sets.append((crc(entry.get("name")), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
+			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
 				len(steps), host_set[13], board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"

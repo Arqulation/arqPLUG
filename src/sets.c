@@ -257,8 +257,12 @@ bool plugGameLoad(struct PlugGame* g, const char* path) {
 		return fail(g, archives, "the set's archive couldn't be read (a .zip or .7z)");
 	}
 	g->set = plugSetByName(path);
-	if (!g->set) {
-		g->set = setByContents(&archives[0]);
+	// An archive named for a set but holding none of its files: another set of the same name, such as a
+	// cartridge
+	unsigned total;
+	if (!g->set || (!held(g->set, &archives[0], &total) && total)) {
+		const struct PlugSet* const byContents = setByContents(&archives[0]);
+		g->set = byContents ? byContents : g->set;
 	}
 	if (!g->set) {
 		return fail(g, archives, "this archive isn't one of the sets arqPLUG knows (by MAME 0.289's names and files)");
