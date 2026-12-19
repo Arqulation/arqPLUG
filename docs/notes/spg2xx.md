@@ -54,7 +54,9 @@ The map is in words.
   hold 16 keys.
   - Later boards dropped the port, but games still read it in their test modes.
 - **Saves**: many boards keep high scores in a small I2C EEPROM, driven by bit-banging two lines of
-  port C.
+  port C. A few use a 93C66 (Microwire) on four lines of port A or B instead: chip select, clock, data
+  in and data out. Its writes and erases are self-timed and the game polls data out until one is done.
+  The datasheet gives 5 ms as the most a write takes and no typical time; we take 2 ms.
 - **Controllers**: pads with analogue sticks on some, and one wheel read through the ADC.
 
 ## Registers, as MAME has them

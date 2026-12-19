@@ -15,6 +15,7 @@ set(CORE_SOURCES
 	src/sets.c
 	src/scramble.c
 	src/i2cmem.c
+	src/mwmem.c
 	src/spg2xx/spg2xx.c
 	src/spg2xx/sound.c
 )
@@ -85,3 +86,7 @@ endforeach()
 # The I2C EEPROM driven like a game drives it
 add_executable(i2ctest tests/i2ctest.c src/i2cmem.c)
 target_include_directories(i2ctest PRIVATE src)
+
+# The 93C66 EEPROM driven like a game drives it
+add_executable(mwtest tests/mwtest.c src/mwmem.c)
+target_include_directories(mwtest PRIVATE src)

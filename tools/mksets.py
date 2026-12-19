@@ -342,7 +342,7 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 	reads (an input port's name, or the function that reads it) and the chip's sprites."""
 	if name in seen:
 		sys.exit("mksets: machine %08x calls itself" % crc(name))
-	board = {"map": None, "eeprom": 0, "pal": False, "nvram": False, "adc": 0, "adc_from": {}, "sprites": 0, "port_out": {}}
+	board = {"map": None, "eeprom": 0, "microwire": False, "pal": False, "nvram": False, "adc": 0, "adc_from": {}, "sprites": 0, "port_out": {}}
 	body = configs.get(name, base_configs.get(name))
 	if body is None:
 		return board
@@ -373,6 +373,8 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 		m = re.search(r"\bI2C_24C(\d\d)\s*\(", line)
 		if m:
 			board["eeprom"] = EEPROMS[m.group(1)]
+		if re.search(r"\bEEPROM_93C66_16BIT\s*\(", line):
+			board["microwire"] = True
 		if re.search(r"set_pal\s*\(\s*true\s*\)", line):
 			board["pal"] = True
 		if re.search(r"\bNVRAM\s*\(", line):
@@ -409,16 +411,30 @@ def adc_axes(board, text):
 
 def eeprom_wiring(board, text):
 	"""The port an I2C EEPROM hangs on and its SDA and SCL bits, from the function that writes the port's
-	pins to it: port C's bits 0 and 1 where none does."""
+	pins to it: port C's bits 0 and 1 where none does. A 93C66's port and its DI, CLK, CS and DO bits,
+	DO from the function reading it."""
+	bit = r"\s*\(\s*BIT\s*\([^,]*,\s*(\d+)\s*\)"
 	for port, fn in sorted(board["port_out"].items()):
 		m = re.search(r"\b%s\s*\([^)]*\)\s*\{(.*?)\n\}" % re.escape(fn), text, re.S)
 		if not m:
 			continue
-		scl = re.search(r"write_scl\s*\(\s*BIT\s*\([^,]*,\s*(\d+)\s*\)", m.group(1))
-		sda = re.search(r"write_sda\s*\(\s*BIT\s*\([^,]*,\s*(\d+)\s*\)", m.group(1))
+		if board["microwire"]:
+			# The pins may be passed on to another function of the class
+			body = m.group(1)
+			for called in re.findall(r"\b(\w+)\s*\(\s*offset\s*,\s*data", body):
+				c = re.search(r"::%s\s*\([^)]*\)\s*\{(.*?)\n\}" % called, text, re.S)
+				body += c.group(1) if c else ""
+			di, clk, cs = (re.search(r"%s_write%s" % (line, bit), body) for line in ("di", "clk", "cs"))
+			out = re.search(r"do_read\s*\(\s*\)\s*(?:<<\s*(\d+)|\?\s*(0x[0-9a-fA-F]+))", text)
+			if di and clk and cs and out:
+				return (port, int(di.group(1)), int(clk.group(1)), int(cs.group(1)),
+				        int(out.group(1)) if out.group(1) else int(out.group(2), 16).bit_length() - 1)
+			continue
+		scl = re.search(r"write_scl" + bit, m.group(1))
+		sda = re.search(r"write_sda" + bit, m.group(1))
 		if scl and sda:
-			return (port, int(sda.group(1)), int(scl.group(1)))
-	return (2, 0, 1)
+			return (port, int(sda.group(1)), int(scl.group(1)), 0, 0)
+	return (2, 0, 1, 0, 0)
 
 
 def board_entry(board, maps, base_maps, axes, banked):
@@ -428,6 +444,8 @@ def board_entry(board, maps, base_maps, axes, banked):
 	flags = []
 	if board["pal"]:
 		flags.append("PLUG_BOARD_PAL")
+	if board["microwire"]:
+		flags.append("PLUG_BOARD_MICROWIRE")
 	rom, mirrored, ram, ram_words = 0x400000, True, 0, 0
 	body = maps.get(board["map"], base_maps.get(board["map"])) if board["map"] else None
 	if body is None:
@@ -577,10 +595,10 @@ def main():
 				port_table.append(entry)
 			if own:
 				board = board_of(machine, configs, maps, base_configs, base_maps)
-				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] else (2, 0, 1)
+				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] or board["microwire"] else (2, 0, 1, 0, 0)
 				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
 			else:
-				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1, NO_BANK)
+				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1, 0, 0, NO_BANK)
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -628,13 +646,13 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
-	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl, bank in board_table:
+	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl, cs, do, bank in board_table:
 		how = {"U": "PLUG_LINE_UPPER", "T": "PLUG_LINE_TURNED", "H": "PLUG_LINE_HIGH", "F": "PLUG_LINE_FLIP",
 		       "L": "PLUG_LINE_LATCHED", "R": "PLUG_LINE_RAM", "K": "PLUG_LINE_KEPT"}
 		bank_lines = ", ".join("{%d, %d, %d, %s}" % (p, pin, shift, "|".join(how[c] for c in h) or "0")
 			for p, pin, shift, h in bank)
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %d, {%s}, %s}," % (rom,
-			"true" if mirrored else "false", ram, ram_words, eeprom, port, sda, scl, adc, x, y, turned, sprites,
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %d, {%s}, %s}," % (rom,
+			"true" if mirrored else "false", ram, ram_words, eeprom, port, sda, scl, cs, do, adc, x, y, turned, sprites,
 			len(bank), bank_lines or "{0}", "|".join(flags) or "0"))
 	out("};")
 	out()

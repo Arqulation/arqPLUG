@@ -44,6 +44,13 @@ evidence (Arqulators' docs/STRUCTURE.md).
 9. **The reply chip's other bits** (docs/notes/reply-chip.md): only the six the games check are known.
 10. **Registers known only from the games' use**: `0x3d1b` reading timer B's count, the serial flash
     setup's start bit and ready flag, and a wireless receiver's data-ready pin resting low.
+11. **Two games reach a screen later than the reference.** MAME reads `0x3d2b` as non-zero on NTSC
+    boards: it sets its PAL flag only for PAL boards and otherwise never initialises it. One game times
+    its screens by that register (17 ms a frame on NTSC, 20 and 21 on PAL), so its logo runs longer
+    here. With the register forced to 1 it follows MAME until it formats its EEPROM, and from there
+    the 93C66's write time decides how long the format takes. The other game's demo runs 31 frames
+    behind; forcing the register brings it closer (26% of the picture different, down to 18%) but
+    doesn't make it match.
 
 ## Decided
 
@@ -54,7 +61,3 @@ evidence (Arqulators' docs/STRUCTURE.md).
   most organized"). No other emulator uses it. It's written in the shared-core style, so it can move
   to Arqulators unchanged if one ever does.
 - **MAME 0.289 is the picture reference**, run as a libretro core, not built here (Jake, 2026-12-16).
-11. **Two games reach a screen later than the reference.** Each draws every frame the same, but one
-    starts fading its first logo 12 frames after MAME and the other's demo runs 31 frames behind. The
-    first does one step of game logic per frame and waits on nothing but the frame interrupt, and
-    charging its instructions fewer cycles moves nothing, so the cause isn't CPU speed.

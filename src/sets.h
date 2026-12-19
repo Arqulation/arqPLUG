@@ -85,11 +85,12 @@ enum {
 	PLUG_BOARD_RAM_SAVED = 1 << 1, // its RAM is kept by a battery
 	PLUG_BOARD_CUSTOM = 1 << 2,    // its map does more than a ROM window and RAM
 	PLUG_BOARD_FLASH = 1 << 3,     // its program is in AMD-style flash, which the game writes
+	PLUG_BOARD_MICROWIRE = 1 << 4, // its EEPROM is a 93C66 on four lines, not I2C
 };
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
 // ROM repeats through the whole map, RAM over the map's top, its I2C EEPROM's size (bytes, 0 for
-// none) and the port and bits its SDA and SCL are on, the ADC channels something is wired to, those
+// none) and the port and bits its SDA and SCL are on (for a 93C66, DI and CLK, then CS and DO), the ADC channels something is wired to, those
 // reading a stick's X, its Y, or either turned around (a bit each), the sprites the chip draws, and the
 // port pins moving the ROM through its window
 enum {
@@ -113,7 +114,7 @@ struct PlugBoard {
 	bool mirrored;
 	uint32_t ram, ramWords;
 	uint16_t eeprom;
-	uint8_t eepromPort, eepromSda, eepromScl;
+	uint8_t eepromPort, eepromSda, eepromScl, eepromCs, eepromDo;
 	uint8_t adc, stickX, stickY, stickTurned;
 	uint16_t sprites;
 	uint8_t bankLines;

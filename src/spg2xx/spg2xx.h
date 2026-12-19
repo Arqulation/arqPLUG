@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../i2cmem.h"
+#include "../mwmem.h"
 #include "../sets.h"
 #include "../unsp/unsp.h"
 
@@ -67,6 +68,7 @@ struct SpgState {
 	uint16_t line;
 	uint64_t clock; // CPU cycles since power on
 	struct I2cMem eeprom;
+	struct MwMem microwire;
 	// Where the bank lines move the ROM (words; the upper half's own move), each line's last level, and
 	// the flipping lines' states
 	uint32_t bankWhole, bankUpper;

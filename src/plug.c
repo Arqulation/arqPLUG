@@ -124,6 +124,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 	if (p->spg) {
 		if (which == PLUG_MEMORY_SAVE) {
 			// What the board keeps: its EEPROM, or its RAM if a battery keeps that
+			if (p->spg->board->flags & PLUG_BOARD_MICROWIRE) {
+				*size = sizeof p->spg->s.microwire.data;
+				return p->spg->s.microwire.data;
+			}
 			if (p->spg->board->eeprom) {
 				*size = p->spg->s.eeprom.size;
 				return p->spg->s.eeprom.data;

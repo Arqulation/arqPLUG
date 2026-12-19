@@ -65,6 +65,8 @@ static uint8_t const keyAnswers[16] = { 4, 13, 10, 8, 7, 6, 11, 15, 2, 12, 5, 14
 // A sequence chip's value before its first request and after each, and how long pin 0 must be high
 // before a fall counts as a request (docs/notes/sequence-chip.md)
 static uint8_t const sequenceValues[7] = { 0x20, 0x15, 0x20, 0x2A, 0x09, 0x20, 0x20 };
+// A 93C66's write or erase: 2 ms (its datasheet gives only a 5 ms maximum)
+enum { MICROWIRE_BUSY = CLOCK / 500 };
 enum { KEY_BUSY = CLOCK / 50000, SEQUENCE_HELD = CLOCK / 500000, CONTROLLER_TURN = CLOCK / 10000 };
 enum { CONTROLLER_IDLE, CONTROLLER_REPLYING, CONTROLLER_SENT };
 
@@ -77,7 +79,9 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const driven = m->ports->driven[port];
 	uint16_t in = (uint16_t) ((m->pins[port] & driven) | (~driven & ((buffer & ~attr) | (m->pins[port] & attr))));
 	const struct PlugBoard* const b = m->board;
-	if (port == b->eepromPort && b->eeprom) {
+	if (port == b->eepromPort && (b->flags & PLUG_BOARD_MICROWIRE)) {
+		in = (uint16_t) ((in & ~(1u << b->eepromDo)) | (mwMemOut(&m->s.microwire, m->s.clock) ? 1u << b->eepromDo : 0));
+	} else if (port == b->eepromPort && b->eeprom) {
 		in = (uint16_t) ((in & ~(1u << b->eepromSda)) | (m->s.eeprom.out ? 1u << b->eepromSda : 0));
 	}
 	if (m->serialPort && port == m->serialPort - 1u) {
@@ -443,13 +447,20 @@ static void portWritten(struct Spg2xx* m, unsigned port) {
 	if (b->bankLines) {
 		bankUpdate(m, false);
 	}
-	if (port != b->eepromPort || !b->eeprom) {
+	if (port != b->eepromPort || !(b->eeprom || (b->flags & PLUG_BOARD_MICROWIRE))) {
 		return;
 	}
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
 	uint16_t const out = (uint16_t) ((buffer ^ (dir & ~attr)) & ~special);
 	uint16_t const driven = (uint16_t) (dir & ~special);
+	if (b->flags & PLUG_BOARD_MICROWIRE) {
+		struct MwMem* const e = &m->s.microwire;
+		bool const cs = (driven >> b->eepromCs & 1) ? (out >> b->eepromCs & 1) : e->cs;
+		bool const clk = (driven >> b->eepromScl & 1) ? (out >> b->eepromScl & 1) : e->clk;
+		mwMemLines(e, cs, clk, out >> b->eepromSda & 1, m->s.clock, MICROWIRE_BUSY);
+		return;
+	}
 	// A line the port doesn't drive keeps the level it was last driven to, as MAME has it
 	bool const sda = (driven >> b->eepromSda & 1) ? (out >> b->eepromSda & 1) : m->s.eeprom.sda;
 	bool const scl = (driven >> b->eepromScl & 1) ? (out >> b->eepromScl & 1) : m->s.eeprom.scl;
@@ -1175,6 +1186,7 @@ bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugB
 	}
 	// A new EEPROM comes erased
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
+	memset(m->s.microwire.data, 0xFF, sizeof m->s.microwire.data);
 	memset(m->s.serial, 0xFF, sizeof m->s.serial);
 	if (board->ramWords) {
 		m->ram = calloc(board->ramWords, sizeof *m->ram);
@@ -1194,6 +1206,8 @@ void spgReset(struct Spg2xx* m) {
 	struct SpgState* const s = &m->s;
 	uint8_t eeprom[I2CMEM_MAX];
 	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
+	uint8_t microwire[sizeof s->microwire.data];
+	memcpy(microwire, s->microwire.data, sizeof microwire);
 	uint8_t serial[sizeof s->serial];
 	memcpy(serial, s->serial, sizeof serial);
 	uint64_t const clock = s->clock;
@@ -1205,6 +1219,8 @@ void spgReset(struct Spg2xx* m) {
 	}
 	s->clock = clock;
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
+	memcpy(s->microwire.data, microwire, sizeof microwire);
+	mwMemReset(&s->microwire);
 	memcpy(s->serial, serial, sizeof serial);
 	i2cMemReset(&s->eeprom, m->board->eeprom ? m->board->eeprom : 512);
 	s->video[0x36] = s->video[0x37] = 0x1FF;
@@ -1292,6 +1308,7 @@ void spgLoaded(struct Spg2xx* m) {
 	struct SpgState* const s = &m->s;
 	spgCpuLoaded(&s->cpu);
 	i2cMemLoaded(&s->eeprom);
+	mwMemLoaded(&s->microwire);
 	spgSoundLoaded(&s->sound);
 	if (s->line >= lines(m)) {
 		s->line = 0;
