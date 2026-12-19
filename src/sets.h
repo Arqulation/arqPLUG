@@ -62,6 +62,7 @@ struct PlugStep {
 enum {
 	PLUG_SET_NOT_WORKING = 1 << 0, // MAME 0.289 marks it not working
 	PLUG_SET_DISK = 1 << 1,        // it has a CD or DVD as well, which isn't read
+	PLUG_SET_CART = 1 << 2,        // a cartridge from a software list, its parent the set it plugs into
 };
 
 struct PlugSet {

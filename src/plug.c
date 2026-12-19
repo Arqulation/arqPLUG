@@ -37,8 +37,11 @@ bool plugLoad(struct Plug* p, const char* path) {
 	p->family = (enum PlugFamily) p->game.set->family;
 	p->fps = plugBoards[p->game.set->board].flags & PLUG_BOARD_PAL ? 50.0 : families[p->family].fps;
 	if (p->family == PLUG_FAMILY_SPG2XX) {
-		struct PlugRegionData const* rom = &p->game.region[PLUG_R_MAINCPU];
-		bool swap = true;
+		// A cartridge's ROM takes the program ROM's place. A software list's dump is loaded as it is, which
+		// leaves its words already in host order
+		bool const cart = p->game.region[PLUG_R_CART].size != 0;
+		struct PlugRegionData const* rom = &p->game.region[cart ? PLUG_R_CART : PLUG_R_MAINCPU];
+		bool swap = !cart;
 		if (rom->size < 2) {
 			// a flash chip's region, which MAME has big-endian: already in host words once loaded
 			rom = &p->game.region[PLUG_R_FLASH];

@@ -38,6 +38,7 @@ import glob
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 import zlib
 
 # The families, by driver file (src/plug.h): the first prefix that matches.
@@ -563,6 +564,28 @@ SCRAMBLES = {
 }
 
 
+# The software lists whose cartridges take over the program ROM, and the I2C EEPROM a slot type carries
+# (bytes). A cartridge listed with no EEPROM saves to the host's, as its games expect one.
+CART_LISTS = ("jakks_gamekey_",)
+CART_EEPROMS = {"rom_24lc04": 512}
+
+
+def cart_steps(entry):
+	"""A software list entry's cartridge as steps into the cart region."""
+	area = entry.find("part/dataarea[@name='rom']")
+	steps = [["PLUG_STEP_REGION", tag_index("cart"), 0, 0, 0, int(area.get("size"), 0), 1, 0, []]]
+	first = None
+	for rom in area.findall("rom"):
+		offset, size = int(rom.get("offset"), 0), int(rom.get("size"), 0)
+		if rom.get("loadflag") == "reload":
+			steps.append(["PLUG_STEP_RELOAD", steps[first][1], steps[first][2], steps[first][3], offset, size, 1, 0, []])
+		else:
+			first = len(steps)
+			steps.append(["PLUG_STEP_LOAD", steps[0][1], crc(rom.get("name")), int(rom.get("crc"), 16), offset, size, 1, 0,
+				[], size])
+	return steps
+
+
 def family_of(path):
 	base = os.path.basename(path)
 	for prefix, family in FAMILIES:
@@ -577,6 +600,7 @@ def main():
 	root = os.path.join(sys.argv[1], "src/mame")
 	files = sorted(glob.glob(os.path.join(root, "tvgames/*.cpp"))) + [os.path.join(root, "nintendo/vt1682.cpp")]
 	all_steps, sets, port_table, board_table = [], [], [], []
+	hosts = {}  # a cartridge list: the first set taking it, and its board
 	base_text = strip_comments(open(os.path.join(root, "tvgames/spg2xx.cpp"), encoding="utf-8", errors="replace").read())
 	base_configs, base_maps = config_bodies(base_text)
 	for path in files:
@@ -612,6 +636,26 @@ def main():
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
 				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
+			for listed in re.findall(r"SOFTWARE_LIST\s*\(\s*config\s*,\s*\"(\w+)\"", configs.get(machine, "")):
+				if listed.startswith(CART_LISTS) and listed not in hosts:
+					hosts[listed] = (name, sets[-1], board)
+
+	# Each cartridge: a set whose parent is its host, on the host's board with the cartridge's EEPROM. The
+	# cartridge's ROM takes the program ROM's place, so the host's own files aren't needed
+	names = {s[0] for s in sets}
+	for listed, (host, host_set, host_board) in sorted(hosts.items()):
+		for entry in ET.parse(os.path.join(sys.argv[1], "hash", listed + ".xml")).getroot().findall("software"):
+			if crc(entry.get("name")) in names:
+				sys.exit("mksets: cartridge %08x has a set's name" % crc(entry.get("name")))
+			slot = entry.find("part/feature[@name='slot']")
+			board = host_board[:4] + (CART_EEPROMS.get(slot.get("value") if slot is not None else "rom", host_board[4]),) + host_board[5:]
+			if board not in board_table:
+				board_table.append(board)
+			steps = cart_steps(entry)
+			first = len(all_steps)
+			all_steps += steps
+			sets.append((crc(entry.get("name")), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
+				len(steps), host_set[13], board_table.index(board)))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
 	with open(os.path.join(sys.argv[2], "regions.h"), "w") as f:

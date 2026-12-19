@@ -51,6 +51,10 @@ evidence (Arqulators' docs/STRUCTURE.md).
     the 93C66's write time decides how long the format takes. The other game's demo runs 31 frames
     behind; forcing the register brings it closer (26% of the picture different, down to 18%) but
     doesn't make it match.
+12. **GameKeys.** Three keys are listed with no EEPROM. We let them save to the base unit's where it has one, since a
+    game expects one, but no document says where they save. MAME reports a failed EEPROM read on one key
+    that does have a 24LC04; ours reads it without trouble. Another shows a different screen from
+    MAME's for its first 15 seconds, then matches.
 
 ## Decided
 

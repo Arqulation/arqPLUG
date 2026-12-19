@@ -12,6 +12,9 @@ yet. The plan is in docs/PLAN.md, and what isn't known yet is in docs/OPEN.md.
 arqPLUG plays MAME 0.289's sets: a set's .zip or .7z, split, merged or non-merged. A clone's archive
 finds its parent's in the same folder. Files are matched by their CRC, so a renamed archive still loads.
 
+Jakks GameKeys load the same way: open the key's archive from MAME's software list on its own. The
+key's ROM replaces the base unit's, so the base unit's archive isn't needed.
+
 ## Building
 
     git submodule update --init
