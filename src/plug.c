@@ -158,7 +158,7 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 
 // A state: "PLUG", its version, the set's name CRC, the frame count and the sound's carry, then the
 // machine's
-enum { STATE_VERSION = 1, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
+enum { STATE_VERSION = 2, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 
 size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0);

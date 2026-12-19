@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // Checks the µ'nSP against the worked examples in Sunplus's Programmer's Guide and the rules its
-// instruction pages state. Built once per ISA (UNSP_ISA 10, 11 or 12); prints each failure and exits 1
+// instruction pages state. Built once per ISA (UNSP_ISA 10, 11, 12 or 20); prints each failure and exits 1
 // if there was one.
 
 #include <stdio.h>
@@ -270,6 +270,11 @@ static void interrupts(void) {
 	bus.mem[0xFFF8] = 0x9000;
 	bus.mem[0xFFF6] = 0xA000;
 	bus.mem[0xA000] = RETI;
+#if UNSP_ISA >= 20
+	// 2.0 runs an instruction after RETI before the next interrupt
+	cpuStep(&bus, &cpu);
+	CHECK("PC (ran after RETI)", cpu.r[PC], 0x8004);
+#endif
 	cpuStep(&bus, &cpu);
 	bus.fiq = true;
 	cpuStep(&bus, &cpu);
@@ -323,6 +328,48 @@ static void isa12(void) {
 }
 #endif
 
+#if UNSP_ISA >= 20
+#define EXT 0xFF80
+#define XREG(op, ra, rb) ((uint16_t) ((op) << 12 | ((ra) & 7) << 9 | ((ra) & 8) << 5 | (rb)))
+#define XIM16(op, ra, rb) ((uint16_t) (XREG(op, ra, rb) | 1 << 6))
+#define XA16(op, ra, rb, w) ((uint16_t) (XREG(op, ra, rb) | 1 << 6 | 1 << 5 | (w) << 4))
+#define XSTACK(push, rx, n, rb) ((uint16_t) ((push) << 15 | ((n) & 7) << 12 | ((rx) & 7) << 9 | 0x20 | (rb)))
+#define XRX(op, rx, mode, low) ((uint16_t) ((op) << 12 | ((rx) & 7) << 9 | (mode) << 6 | (low)))
+#define XAT(op, rx, d, at, ry) XRX(op, rx, 2, (d) << 5 | (at) << 3 | ((ry) & 7))
+
+static void isa20(void) {
+	// The LOAD page's examples, R10 = 0x28 and R12 = 0x2400, in 2 and 3 cycles
+	RUN("ext load", EXT, XRX(LOAD, 10, 6, 0x28), EXT, XIM16(LOAD, 12, 0), 0x2400);
+	CHECK("R10", cpu.r[10], 0x28);
+	CHECK("R12", cpu.r[12], 0x2400);
+	CHECK("cycles", cycles, 5);
+	// PUSH R8, R12 to [SP] then POP R12, R15 from [SP], the PUSH and POP pages' pictures
+	RUN("ext push pop", IM16(LOAD, SP, SP), 0x0800, EXT, XRX(LOAD, 8, 6, 1), EXT, XRX(LOAD, 9, 6, 2), EXT,
+	    XRX(LOAD, 10, 6, 3), EXT, XRX(LOAD, 11, 6, 4), EXT, XRX(LOAD, 12, 6, 5), EXT, XSTACK(1, 12, 5, SP), EXT,
+	    XSTACK(0, 11, 4, SP));
+	CHECK("[0x800]", bus.mem[0x800], 5);
+	CHECK("[0x7FC]", bus.mem[0x7FC], 1);
+	CHECK("R12..R15", cpu.r[12] << 12 | cpu.r[13] << 8 | cpu.r[14] << 4 | cpu.r[15], 0x1234);
+	CHECK("SP", cpu.r[SP], 0x7FF);
+	// Indirect, register, [A16], [BP+IM6] and [A6] forms
+	RUN("ext forms", EXT, XIM16(LOAD, 8, 0), 0x1234, EXT, XIM16(LOAD, 9, 0), 0x1000, EXT, XAT(STORE, 8, 0, 2, 9),
+	    EXT, XIM16(LOAD, 11, 0), 0x1000, EXT, XAT(LOAD, 10, 0, 2, 11), IM6(LOAD, R1, 3), EXT, XREG(ADD, R1, 13),
+	    EXT, XREG(ADD, 13, R1), EXT, XA16(LOAD, 15, 0, 0), 0x1000, IM6(LOAD, BP, 0x20), EXT, XRX(STORE, 10, 3, 3),
+	    EXT, XRX(LOAD, 14, 7, 0x23));
+	CHECK("[0x1000]", bus.mem[0x1000], 0x1234);
+	CHECK("R9", cpu.r[9], 0x1001);
+	CHECK("R10", cpu.r[10], 0x1234);
+	CHECK("R11", cpu.r[11], 0x1001);
+	CHECK("R13", cpu.r[13], 3);
+	CHECK("R15", cpu.r[15], 0x1234);
+	CHECK("R14", cpu.r[14], 0x1234);
+	// SETB [A16], 7
+	RUN("bit a16", 0xF257, 0x1005);
+	CHECK("[0x1005]", bus.mem[0x1005], 0x80);
+	CHECK("Z (bit 7 was 0)", cpu.r[SR] & UNSP_Z, UNSP_Z);
+}
+#endif
+
 int main(void) {
 	arithmetic();
 	branches();
@@ -333,6 +380,9 @@ int main(void) {
 	interrupts();
 #if UNSP_ISA >= 12
 	isa12();
+#endif
+#if UNSP_ISA >= 20
+	isa20();
 #endif
 	if (failures) {
 		printf("ISA %d: %d failed\n", UNSP_ISA, failures);

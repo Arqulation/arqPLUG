@@ -11,16 +11,18 @@
 //   UNSP_WRITE(m, a, v)  a word written
 //   UNSP_FIQ(m)          the FIQ line: true asks for a fast interrupt
 //   UNSP_IRQ(m)          the IRQ lines, IRQ0 in bit 0 to IRQ7 in bit 7 (IRQ7 is the UART's on ISA 1.0 and 1.1)
-//   UNSP_ISA             10, 11 or 12
-//   UNSP_TIMING          optional: the ISA whose cycle counts to charge (10, or 11 for 1.1 and 1.2), if not
-//                        UNSP_ISA's own
+//   UNSP_ISA             10, 11, 12 or 20
+//   UNSP_TIMING          optional: the ISA whose cycle counts to charge (10, 11 for 1.1 and 1.2, or 20),
+//                        if not UNSP_ISA's own
 // and gets UNSP_NAME(Step)(m, c), which runs one instruction, or the call an interrupt makes, and gives its
 // CPU cycles, UNSP_NAME(Reset)(m, c), and UNSP_NAME(Loaded)(c) to call after a save state is put back into
 // c (a crafted one checked, a saved one unchanged).
 //
 // ISA 1.0 keeps CS and DS as they are when the code or a D: pointer crosses a 64K-word page; 1.1 carries
-// into them. 1.2 adds the flag register and the instructions on pages 136-137 that 1.1 lacks; anything an
-// ISA doesn't define runs as a 2-cycle no-op. Interrupts are taken between instructions.
+// into them. 1.2 adds the flag register and the instructions on pages 136-137 that 1.1 lacks. 2.0
+// (chapter 6, encodings on pages 170-172) adds R8-R15 and the instructions behind the 0xFF80 prefix, and
+// runs most instructions in a cycle or two. Anything an ISA doesn't define runs as a 2-cycle no-op.
+// Interrupts are taken between instructions.
 
 #include <string.h>
 
@@ -29,21 +31,46 @@
 #define UNSP_FLAGS (UNSP_N | UNSP_Z | UNSP_S | UNSP_C)
 
 // The cycles each addressing mode takes as an ALU operation's source or a store's target, and what
-// writing PC adds (pages 70-79 for ISA 1.1 and 1.2, 98-105 for 1.0)
+// writing PC adds
 #ifndef UNSP_TIMING
 #define UNSP_TIMING UNSP_ISA
 #endif
+// (pages 70-79 for ISA 1.1 and 1.2, 98-105 for 1.0, 143-172 for 2.0). Pushing n words takes
+// UNSP_T_STACK * n + UNSP_T_PUSH, popping them UNSP_T_STACK * n + UNSP_T_POP; MULS of n words
+// UNSP_T_MULS_N * n + UNSP_T_MULS (2.0 adds n more with FIR_MOV on). 2.0's tables give no cost for an ALU
+// result written to PC: UNSP_T_PC there is a taken branch's refill.
 #if UNSP_TIMING == 10
 enum {
 	UNSP_T_IM6 = 3, UNSP_T_IM16 = 6, UNSP_T_BP = 8, UNSP_T_A6 = 6, UNSP_T_A16 = 9, UNSP_T_R = 3, UNSP_T_AT = 7,
 	UNSP_T_PC = 2, UNSP_T_PC_R = 5, UNSP_T_SKIP = 3, UNSP_T_JUMP = 5, UNSP_T_STACK = 3, UNSP_T_BREAK = 13,
 	UNSP_T_CALL = 13, UNSP_T_RET = 12, UNSP_T_GOTO = 12, UNSP_T_MODE = 3, UNSP_T_NOP = 5, UNSP_T_MULS = 8,
+	UNSP_T_MULS_N = 10, UNSP_T_PUSH = 4, UNSP_T_POP = 4, UNSP_T_MUL = 12, UNSP_T_BP_W = 8, UNSP_T_AT_PRE = 7,
+};
+#elif UNSP_TIMING == 20
+enum {
+	UNSP_T_IM6 = 1, UNSP_T_IM16 = 2, UNSP_T_BP = 2, UNSP_T_A6 = 1, UNSP_T_A16 = 2, UNSP_T_R = 1, UNSP_T_AT = 2,
+	UNSP_T_PC = 3, UNSP_T_PC_R = 3, UNSP_T_SKIP = 1, UNSP_T_JUMP = 4, UNSP_T_STACK = 1, UNSP_T_BREAK = 4,
+	UNSP_T_CALL = 3, UNSP_T_RET = 6, UNSP_T_GOTO = 3, UNSP_T_MODE = 1, UNSP_T_NOP = 1, UNSP_T_MULS = 2,
+	UNSP_T_MULS_N = 1, UNSP_T_PUSH = 1, UNSP_T_POP = 2, UNSP_T_MUL = 1, UNSP_T_BP_W = 1, UNSP_T_AT_PRE = 3,
 };
 #else
 enum {
 	UNSP_T_IM6 = 2, UNSP_T_IM16 = 4, UNSP_T_BP = 6, UNSP_T_A6 = 5, UNSP_T_A16 = 7, UNSP_T_R = 3, UNSP_T_AT = 6,
 	UNSP_T_PC = 1, UNSP_T_PC_R = 2, UNSP_T_SKIP = 2, UNSP_T_JUMP = 4, UNSP_T_STACK = 2, UNSP_T_BREAK = 10,
 	UNSP_T_CALL = 9, UNSP_T_RET = 8, UNSP_T_GOTO = 5, UNSP_T_MODE = 2, UNSP_T_NOP = 2, UNSP_T_MULS = 6,
+	UNSP_T_MULS_N = 10, UNSP_T_PUSH = 4, UNSP_T_POP = 4, UNSP_T_MUL = 12, UNSP_T_BP_W = 6, UNSP_T_AT_PRE = 6,
+};
+#endif
+// The 1.2 additions; 2.0 does each in a cycle but for the memory bit operations' address (page 171)
+#if UNSP_TIMING == 20
+enum {
+	UNSP_T_X = 1, UNSP_T_BIT = 1, UNSP_T_BIT_M = 1, UNSP_T_BIT_A16 = 2, UNSP_T_LSFT = 1, UNSP_T_LSFT_OR = 2,
+	UNSP_T_DIVS = 1, UNSP_T_DIVQ = 1, UNSP_T_GOTO_MR = 2, UNSP_T_CALL_MR = 4, UNSP_T_RETI_NEST = 7,
+};
+#else
+enum {
+	UNSP_T_X = 2, UNSP_T_BIT = 4, UNSP_T_BIT_M = 7, UNSP_T_BIT_A16 = 7, UNSP_T_LSFT = 8, UNSP_T_LSFT_OR = 8,
+	UNSP_T_DIVS = 2, UNSP_T_DIVQ = 3, UNSP_T_GOTO_MR = 4, UNSP_T_CALL_MR = 8, UNSP_T_RETI_NEST = 10,
 };
 #endif
 
@@ -281,6 +308,7 @@ static __attribute__((cold, unused)) void UNSP_NAME(Reset)(UNSP_BUS* m, struct U
 static __attribute__((cold, unused)) void UNSP_NAME(Loaded)(struct Unsp* c) {
 	bool* const flags[] = {
 		&c->fiqEnabled, &c->irqEnabled, &c->firMove, &c->inFiq, &c->secondBank, &c->fraction, &c->irqNest, &c->aq,
+		&c->hold,
 	};
 	_Static_assert(sizeof(bool) == 1, "a bool is a byte");
 	for (unsigned n = 0; n < sizeof(flags) / sizeof(flags[0]); n++) {
@@ -318,13 +346,13 @@ static inline int UNSP_NAME(Mode)(struct Unsp* c, unsigned op) {
 #if UNSP_ISA >= 12
 	case 6: case 7: // FRACTION ON/OFF
 		c->fraction = op & 1;
-		return 2;
+		return UNSP_T_X;
 	case 10: case 11: // SECBANK ON/OFF
 		UNSP_NAME(Bank)(c, op & 1);
-		return 2;
+		return UNSP_T_X;
 	case 13: case 15: // IRQNEST ON/OFF
 		c->irqNest = op & 2;
-		return 2;
+		return UNSP_T_X;
 #endif
 	}
 	return 2;
@@ -343,7 +371,7 @@ static inline int UNSP_NAME(Mul)(struct Unsp* c, unsigned op) {
 #endif
 	c->r[UNSP_R3] = (uint16_t) r;
 	c->r[UNSP_R4] = (uint16_t) (r >> 16);
-	return 12;
+	return UNSP_T_MUL;
 }
 
 // MR = [Rd] * [Rs], N: the sum of N products of words in page 0, in a 36-bit accumulator whose top four
@@ -383,7 +411,12 @@ static inline int UNSP_NAME(Muls)(UNSP_BUS* m, struct Unsp* c, unsigned op) {
 		c->r[UNSP_SR] &= (uint16_t) ~UNSP_S;
 	}
 #endif
-	return (int) (10 * n) + UNSP_T_MULS;
+#if UNSP_TIMING == 20
+	if (c->firMove) {
+		return (int) (2 * n) + 1;
+	}
+#endif
+	return (int) (UNSP_T_MULS_N * n) + UNSP_T_MULS;
 }
 
 #if UNSP_ISA >= 12
@@ -476,13 +509,138 @@ static inline void UNSP_NAME(Div)(struct Unsp* c, bool first) {
 }
 #endif
 
+// Rd # {D:}[Rs@], or a store there, with bit 5 of op for D: and bits 4-3 for @: none, Rs-- after, Rs++
+// after, ++Rs before
+static inline void UNSP_NAME(Indirect)(UNSP_BUS* m, struct Unsp* c, unsigned top, unsigned rd, unsigned rs,
+                                       unsigned op) {
+	bool const d = op & 0x20;
+	unsigned const at = op >> 3 & 3;
+	if (at == 3) {
+		UNSP_NAME(Move)(c, rs, d, 1);
+	}
+	uint32_t const a = UNSP_NAME(At)(c, rs, d);
+	if (top == UNSP_STORE) {
+		UNSP_WRITE(m, a, c->r[rd]);
+		if (at == 1 || at == 2) {
+			UNSP_NAME(Move)(c, rs, d, at == 1 ? -1 : 1);
+		}
+		return;
+	}
+	uint16_t const y = UNSP_READ(m, a);
+	if (at == 1 || at == 2) {
+		UNSP_NAME(Move)(c, rs, d, at == 1 ? -1 : 1);
+	}
+	// The pointer moves first, so Rd = [Rd++] keeps the word
+	UNSP_NAME(Result)(c, top, rd, c->r[rd], y);
+}
+
+#if UNSP_ISA >= 20
+// The instruction after the 0xFF80 prefix (page 172), each a cycle longer than its short form. Ra and Rb
+// are any of R0-R15 (Ra's top bit in bit 8), Rx and Ry R8-R15. In [A16] = Ra # Rb, Rb is taken as the first
+// operand and what a store writes, as the short form's Rs is.
+static inline int UNSP_NAME(Ext)(UNSP_BUS* m, struct Unsp* c) {
+	unsigned const x = UNSP_NAME(Fetch)(m, c);
+	unsigned const top = x >> 12, ra = (x >> 9 & 7) | (x >> 5 & 8), rb = x & 15, rx = (x >> 9 & 7) + 8;
+	int const pcExtra = ra == UNSP_PC ? UNSP_T_PC : 0;
+	switch (x >> 6 & 7) {
+	case 0:
+	case 4:
+		if (!(x & 0xF0)) { // Ra # Rb
+			if (top == UNSP_STORE) {
+				return 2;
+			}
+			UNSP_NAME(Result)(c, top, ra, c->r[ra], c->r[rb]);
+			return UNSP_T_R + 1 + pcExtra;
+		}
+		if ((x & 0x1F0) == 0x20) {
+			// PUSH Rx down through n registers to [Rb], or POP n registers from [Rb] into Rx+1 up, within
+			// R8-R15; no flags change
+			unsigned const n = (x >> 12 & 7) ? (x >> 12 & 7) : 8;
+			for (unsigned i = 0; i < n; i++) {
+				if (x & 0x8000) {
+					UNSP_NAME(Push)(m, c, rb, c->r[8 + ((rx - i) & 7)]);
+				} else {
+					c->r[8 + ((rx + i + 1) & 7)] = UNSP_NAME(Pop)(m, c, rb);
+				}
+			}
+			return (int) (UNSP_T_STACK * n) + ((x & 0x8000) ? UNSP_T_PUSH : UNSP_T_POP) + 1;
+		}
+		return 2;
+	case 1:
+	case 5: {
+		if (!(x & 0x30)) { // Ra = Rb # IM16
+			uint16_t const y = UNSP_NAME(Fetch)(m, c);
+			if (top == UNSP_STORE) {
+				return 2;
+			}
+			UNSP_NAME(Result)(c, top, ra, c->r[rb], y);
+			return UNSP_T_IM16 + 1 + pcExtra;
+		}
+		if (!(x & 0x20)) {
+			return 2;
+		}
+		uint16_t const a = UNSP_NAME(Fetch)(m, c);
+		c->hold = true;
+		if (!(x & 0x10)) { // Ra = Rb # [A16]
+			if (top == UNSP_STORE) {
+				UNSP_WRITE(m, a, c->r[rb]);
+				return UNSP_T_A16 + 1;
+			}
+			UNSP_NAME(Result)(c, top, ra, c->r[rb], UNSP_READ(m, a));
+			return UNSP_T_A16 + 1 + pcExtra;
+		}
+		if (top == UNSP_STORE) { // [A16] = Ra # Rb
+			UNSP_WRITE(m, a, c->r[rb]);
+		} else {
+			uint16_t const r = UNSP_NAME(Alu)(c, top, c->r[rb], c->r[ra], true);
+			if (top != UNSP_CMP && top != UNSP_TEST) {
+				UNSP_WRITE(m, a, r);
+			}
+		}
+		return UNSP_T_A16 + 1;
+	}
+	case 2: // Rx # {D:}[Ry@]
+		UNSP_NAME(Indirect)(m, c, top, rx, (x & 7) + 8, x);
+		return ((x >> 3 & 3) == 3 && top != UNSP_STORE ? UNSP_T_AT_PRE : UNSP_T_AT) + 1;
+	case 3: { // Rx # [BP+IM6]
+		uint16_t const a = (uint16_t) (c->r[UNSP_BP] + (x & 63));
+		if (top == UNSP_STORE) {
+			UNSP_WRITE(m, a, c->r[rx]);
+			return UNSP_T_BP_W + 1;
+		}
+		UNSP_NAME(Result)(c, top, rx, c->r[rx], UNSP_READ(m, a));
+		return UNSP_T_BP + 1;
+	}
+	case 6: // Rx # IM6
+		if (top == UNSP_STORE) {
+			return 2;
+		}
+		UNSP_NAME(Result)(c, top, rx, c->r[rx], x & 63);
+		return UNSP_T_IM6 + 1;
+	default: // Rx # [A6]
+		if (top == UNSP_STORE) {
+			UNSP_WRITE(m, x & 63, c->r[rx]);
+		} else {
+			UNSP_NAME(Result)(c, top, rx, c->r[rx], UNSP_READ(m, x & 63));
+		}
+		return UNSP_T_A6 + 1;
+	}
+}
+#endif
+
 static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
-	if (c->fiqEnabled && !c->inFiq && UNSP_FIQ(m)) {
+#if UNSP_ISA >= 20
+	bool const hold = c->hold;
+	c->hold = false;
+#else
+	bool const hold = false;
+#endif
+	if (!hold && c->fiqEnabled && !c->inFiq && UNSP_FIQ(m)) {
 		UNSP_NAME(Call)(m, c, 0xFFF6);
 		c->inFiq = true;
 		return 8;
 	}
-	unsigned const irq = c->irqEnabled && !c->inFiq ? UNSP_IRQ(m) & 0xFF : 0;
+	unsigned const irq = !hold && c->irqEnabled && !c->inFiq ? UNSP_IRQ(m) & 0xFF : 0;
 	if (irq) {
 		unsigned const line = (unsigned) __builtin_ctz(irq);
 #if UNSP_ISA >= 12
@@ -532,17 +690,18 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 			}
 			if (op & 0x40) {
 				c->r[rd] = UNSP_NAME(Bit)(c, op >> 4 & 3, op, c->r[rd]);
-				return 4;
+				return UNSP_T_BIT;
 			}
 			if (op & 8) {
 				return UNSP_NAME(Mul)(c, op);
 			}
 			c->r[rd] = UNSP_NAME(Bit)(c, op >> 4 & 3, c->r[rs], c->r[rd]);
-			return 4;
+			return UNSP_T_BIT;
 		}
 		if (!(op & 0x80) && (op & 8)) {
 			UNSP_NAME(Lsft)(c, op);
-			return 8;
+			unsigned const how = op >> 4 & 7;
+			return (how & 1) && how != 7 ? UNSP_T_LSFT_OR : UNSP_T_LSFT;
 		}
 		uint32_t const a = UNSP_NAME(At)(c, rd, op & 0x40);
 		unsigned const how = op >> 4 & 3;
@@ -550,20 +709,25 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 		if (how) {
 			UNSP_WRITE(m, a, v);
 		}
-		return 7;
+		return UNSP_T_BIT_M;
 #else
 		return 2;
 #endif
 	}
 
 	if (top == 15) {
+#if UNSP_ISA >= 20
+		if (op == 0xFF80) {
+			return UNSP_NAME(Ext)(m, c);
+		}
+#endif
 		if (!(op & 0x100)) {
 			switch (op >> 6 & 3) {
 			case 0:
 #if UNSP_ISA >= 12
 				if (rd == 7) { // DS = IM6
 					c->r[UNSP_SR] = (uint16_t) ((c->r[UNSP_SR] & 0x3FFu) | (op & 63) << 10);
-					return 2;
+					return UNSP_T_X;
 				}
 				if ((op >> 4 & 3) == 2) { // DS = Rs, Rs = DS
 					if (op & 8) {
@@ -571,7 +735,7 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 					} else {
 						c->r[rs] = (uint16_t) UNSP_DS(c);
 					}
-					return 2;
+					return UNSP_T_X;
 				}
 				if ((op >> 4 & 3) == 3) { // FR = Rs, Rs = FR
 					if (op & 8) {
@@ -579,7 +743,7 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 					} else {
 						c->r[rs] = UNSP_NAME(Fr)(c);
 					}
-					return 2;
+					return UNSP_T_X;
 				}
 #endif
 				if ((op >> 3 & 7) == 1) {
@@ -587,6 +751,19 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 				}
 				return 2;
 			case 1: { // CALL A22
+#if UNSP_ISA >= 20
+				if (op & 0x200) { // TSTB/SETB/CLRB/INVB {D:}[A16], offset
+					uint16_t const low = UNSP_NAME(Fetch)(m, c);
+					uint32_t const a = (op & 0x400) ? (UNSP_DS(c) << 16) | low : low;
+					unsigned const how = op >> 4 & 3;
+					uint16_t const v = UNSP_NAME(Bit)(c, how, op, UNSP_READ(m, a));
+					if (how) {
+						UNSP_WRITE(m, a, v);
+					}
+					c->hold = true;
+					return UNSP_T_BIT_A16;
+				}
+#endif
 				uint16_t const low = UNSP_NAME(Fetch)(m, c);
 				UNSP_NAME(Push)(m, c, UNSP_SP, c->r[UNSP_PC]);
 				UNSP_NAME(Push)(m, c, UNSP_SP, c->r[UNSP_SR]);
@@ -608,7 +785,7 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 				}
 #if UNSP_ISA >= 12
 				UNSP_NAME(Jump)(c, (c->r[UNSP_R4] & 63u) << 16 | c->r[UNSP_R3]); // GOTO MR
-				return 4;
+				return UNSP_T_GOTO_MR;
 #else
 				return 2;
 #endif
@@ -635,18 +812,18 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 				UNSP_NAME(Push)(m, c, UNSP_SP, c->r[UNSP_PC]);
 				UNSP_NAME(Push)(m, c, UNSP_SP, c->r[UNSP_SR]);
 				UNSP_NAME(Jump)(c, (c->r[UNSP_R4] & 63u) << 16 | c->r[UNSP_R3]);
-				return 8;
+				return UNSP_T_CALL_MR;
 			case 2: // DIVS
 				UNSP_NAME(Div)(c, true);
-				return 2;
+				return UNSP_T_DIVS;
 			case 3: // DIVQ
 				UNSP_NAME(Div)(c, false);
-				return 3;
+				return UNSP_T_DIVQ;
 			case 4: { // R2 = EXP R4: R4's redundant sign bits
 				uint16_t const v = c->r[UNSP_R4];
 				uint16_t const x = (v & 0x8000) ? (uint16_t) ~v : v;
 				c->r[UNSP_R2] = (uint16_t) (x ? __builtin_clz(x) - 17 : 15);
-				return 2;
+				return UNSP_T_X;
 			}
 #endif
 			}
@@ -663,7 +840,7 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 			for (unsigned i = 0; i < n; i++) {
 				UNSP_NAME(Push)(m, c, rs, c->r[(rd - i) & 7]);
 			}
-			return (int) (UNSP_T_STACK * n) + 4;
+			return (int) (UNSP_T_STACK * n) + UNSP_T_PUSH;
 		}
 		if (op == 0x9A98) {
 			// RETI: FR first if IRQNEST is on and this is an IRQ handler, then SR and PC
@@ -680,8 +857,11 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 			} else if (c->inIrq) {
 				c->inIrq--;
 			}
+#if UNSP_ISA >= 20
+			c->hold = true;
+#endif
 #if UNSP_ISA >= 12
-			return nest ? 10 : UNSP_T_RET;
+			return nest ? UNSP_T_RETI_NEST : UNSP_T_RET;
 #else
 			return UNSP_T_RET;
 #endif
@@ -702,10 +882,12 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 			return UNSP_T_RET;
 		}
 #if UNSP_ISA == 10
-		return (int) (UNSP_T_STACK * n) + 4 + (pc ? 2 : 0);
+		return (int) (UNSP_T_STACK * n) + UNSP_T_POP + (pc ? 2 : 0);
+#elif UNSP_TIMING == 20
+		return (int) (UNSP_T_STACK * n) + UNSP_T_POP + (pc ? 2 : 0);
 #else
 		(void) pc;
-		return (int) (UNSP_T_STACK * n) + 4;
+		return (int) (UNSP_T_STACK * n) + UNSP_T_POP;
 #endif
 	}
 
@@ -719,9 +901,9 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 		uint16_t const a = (uint16_t) (c->r[UNSP_BP] + (op & 63));
 		if (top == UNSP_STORE) {
 			UNSP_WRITE(m, a, c->r[rd]);
-		} else {
-			UNSP_NAME(Result)(c, top, rd, c->r[rd], UNSP_READ(m, a));
+			return UNSP_T_BP_W;
 		}
+		UNSP_NAME(Result)(c, top, rd, c->r[rd], UNSP_READ(m, a));
 		return UNSP_T_BP;
 	}
 	case 1: // IM6
@@ -730,28 +912,13 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 		}
 		UNSP_NAME(Result)(c, top, rd, c->r[rd], op & 63);
 		return UNSP_T_IM6;
-	case 3: { // {D:}[Rs@]: @ is none, Rs-- after, Rs++ after, ++Rs before
-		bool const d = op & 0x20;
-		unsigned const at = op >> 3 & 3;
-		if (at == 3) {
-			UNSP_NAME(Move)(c, rs, d, 1);
+	case 3: // {D:}[Rs@]
+		if (top != UNSP_STORE) {
+			UNSP_NAME(Indirect)(m, c, top, rd, rs, op);
+			return ((op >> 3 & 3) == 3 ? UNSP_T_AT_PRE : UNSP_T_AT) + pcExtra;
 		}
-		uint32_t const a = UNSP_NAME(At)(c, rs, d);
-		if (top == UNSP_STORE) {
-			UNSP_WRITE(m, a, c->r[rd]);
-			if (at == 1 || at == 2) {
-				UNSP_NAME(Move)(c, rs, d, at == 1 ? -1 : 1);
-			}
-			return UNSP_T_AT;
-		}
-		uint16_t const y = UNSP_READ(m, a);
-		if (at == 1 || at == 2) {
-			UNSP_NAME(Move)(c, rs, d, at == 1 ? -1 : 1);
-		}
-		// The pointer moves first, so Rd = [Rd++] keeps the word
-		UNSP_NAME(Result)(c, top, rd, c->r[rd], y);
-		return UNSP_T_AT + pcExtra;
-	}
+		UNSP_NAME(Indirect)(m, c, top, rd, rs, op);
+		return UNSP_T_AT;
 	case 7: { // [A6]
 		if (top == UNSP_STORE) {
 			UNSP_WRITE(m, op & 63, c->r[rd]);
@@ -791,6 +958,9 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 	}
 	case 2: { // Rd = Rs # [A16]
 		uint16_t const a = UNSP_NAME(Fetch)(m, c);
+#if UNSP_ISA >= 20
+		c->hold = true;
+#endif
 		if (top == UNSP_STORE) {
 			UNSP_WRITE(m, a, c->r[rs]);
 			return UNSP_T_A16;
@@ -800,6 +970,9 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 	}
 	default: { // [A16] = Rs # Rd
 		uint16_t const a = UNSP_NAME(Fetch)(m, c);
+#if UNSP_ISA >= 20
+		c->hold = true;
+#endif
 		if (top == UNSP_STORE) {
 			UNSP_WRITE(m, a, c->r[rs]);
 		} else {
