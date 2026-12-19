@@ -173,6 +173,19 @@ static bool findBeside(const char* beside, uint32_t nameCrc, char* path, size_t 
 	return found;
 }
 
+uint8_t* plugBesideFile(const char* path, const char* name, uint32_t crc, uint32_t size) {
+	char found[4096 + 256];
+	struct Archive a;
+	memset(&a, 0, sizeof a);
+	if (!findBeside(path, plugNameCrc(name, strlen(name)), found, sizeof found) || !archiveOpen(&a, found)) {
+		return NULL;
+	}
+	int const at = archiveFind(&a, crc, size);
+	uint8_t* const data = at >= 0 ? archiveRead(&a, at) : NULL;
+	archiveClose(&a);
+	return data;
+}
+
 // --- Loading ---
 
 // A file's bytes spread over its region, `group` at a time with `skip` passed over after each, each

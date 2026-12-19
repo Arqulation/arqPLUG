@@ -5,13 +5,16 @@ starts with Jakks Pacific's games on Sunplus's SPG2xx chips and goes on to the o
 families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
 
 **Early days.** SPG2xx and SPG110 games run, with picture, sound and saves. GPL16250 games that boot
-from ROM have started to run; the ones that boot from NAND or SPI flash don't yet, and nor do the other
-chip families. The plan is in docs/PLAN.md, and what isn't known yet is in docs/OPEN.md.
+from ROM have started to run, and so have some that boot from NAND flash; the ones on SPI flash don't
+yet, and nor do the other chip families. The plan is in docs/PLAN.md, and what isn't known yet is in docs/OPEN.md.
 
 ## Games
 
 arqPLUG plays MAME 0.289's sets: a set's .zip or .7z, split, merged or non-merged. A clone's archive
 finds its parent's in the same folder. Files are matched by their CRC, so a renamed archive still loads.
+
+GPL16250 boards that boot from NAND flash need the chip's boot ROM, MAME's `gpl16250va.zip`, in the same
+folder as the set.
 
 Cartridges from MAME's software lists (Jakks GameKeys and the other SPG2xx units' cartridges) load the
 same way: open the cartridge's archive on its own. Its ROM replaces the base unit's, so the base unit's

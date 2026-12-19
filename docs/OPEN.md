@@ -77,8 +77,18 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The machine is timed against a fixed 96 MHz, the CPU's top speed. The cycles an instruction takes
       at a slower clock are a multiple of that.
     - The system DMA runs at once. Its external-request mode isn't done.
-    - The sound block's interrupts go to IRQ4, as MAME has it. MAME never raises them, and nothing has
-      been checked against a reference.
+    - The sound block's interrupts go to IRQ4, as MAME has it, or to FIQ with bit 2 of `0x78a6`
+      (P_INT_Priority3) set. Only the games say so: the ones that set the bit have their handler on FIQ
+      and none on IRQ4.
+    - Vblank also sets video interrupt status bit 11, the frame's end, as MAME does. Some games skip
+      most of their vblank work without it.
+    - The banked window's bank (`0x7810`) starts at 1, MAME's value: games fill their heap through it
+      without setting it.
+    - The manual ADC (`0x7961`, `0x7962`) converts at once and reads full scale on every channel, as
+      MAME has it. Games read their battery level there.
+    - A line-map layer's line addresses take their top bits from the attribute map, and control bit 7
+      makes its lines 16-bit colours, from MAME. One game enables such a layer before setting up its
+      table and shows stripes where MAME shows black.
     - `0x78fb` bit 8 turns over on each read, as in MAME. The guide doesn't have this register.
     - RTC flags set only when their interrupt is enabled. The guide doesn't say either way.
     - The SPI bus has nothing on it, so reads give `0xff`. Some boards have an accelerometer there,
@@ -89,7 +99,19 @@ evidence (Arqulators' docs/STRUCTURE.md).
       MAME has it; nothing in its registers says why.
     - SDRAM sits on CS1 only on the boards MAME gives a ROM and RAM. The other boards see the ROM
       repeating across the whole chip-select space.
-    - The sets that boot from NAND or SPI flash through the chip's internal ROM don't load yet.
+    - NAND boards boot through the chip's own boot ROM, which has to be beside the set. Its fuse word
+      (`0x7ae2`) reads `0x0300`, as MAME has it, and port E's top two pins read low, which the boot ROM
+      takes as booting from NAND.
+    - The NAND controller: the count of address cycles comes from bits 9-12 of `0x7855`, which fits the
+      boot ROM and the games; the flash answers with Toshiba or Samsung IDs that the boot ROM and games
+      accept; programs and erases are ignored; the ECC check always passes.
+    - Nobody has read out the GPL16258VB's boot ROM. Those boards start the way the GPL16250VA's boot ROM
+      is seen to: clock, chip selects and program from the flash's header, and vectors pointing at the
+      jumps the program copies to RAM. The copy skips the register area.
+    - Some boards have a USB socket. Its sense pin rests low, for no cable; with it high the program
+      stays in its USB mode.
+    - The SPI flash boards don't load yet, and several NAND games stop early: four 2012-2014 games wait
+      on a flag no interrupt clears, and the GPL16258VB games stop on the start-up screen or before.
 
 ## Decided
 

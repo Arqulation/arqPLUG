@@ -563,8 +563,10 @@ KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
 SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
 
 # Pins a set's board holds low where MAME's ports rest them high: the port (0-2) and pins. A wireless
-# receiver's data-ready line reads low with nothing to pass on.
-RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020)}
+# receiver's data-ready line reads low with nothing to pass on; a USB cable's sense line reads low with
+# no cable (the program goes into its USB mode when it reads high).
+RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020), "wlsair60": (0, 0x0080),
+               "vbaby": (2, 0x0800), "tiviboo": (2, 0x0800)}
 
 # The MAME state classes whose boards have a device on the I2C block that reads back what was written (its
 # kind isn't known), taken as memory of this many bytes
@@ -594,7 +596,7 @@ PULSE_ORDER = sorted(set(PULSES.values()))
 SCRAMBLES = {
 	"init_zeus": 1, "init_cybrtvfe": 1, "init_ablkickb": 2, "init_vsplus": 2, "init_mysprtcp": 2, "init_pdc150t": 3,
 	"init_pdc40t": 4, "init_taikeegr": 5, "init_reactmd": 6, "init_zone40": 7, "init_mgt20in1": 8, "init_m505neo": 3, "init_cdlyoko": 9,
-	"init_senwfit": 10,
+	"init_senwfit": 10, "init_gameu": 11, "init_gameu50": 11, "init_gameu108": 11,
 }
 
 
@@ -671,6 +673,16 @@ def main():
 				if family_of(path) == "PLUG_FAMILY_GPL16250" and machine.endswith("_romram"):
 					flags += ("PLUG_BOARD_CS1_RAM",)
 					ram_words = 0x400000
+				# Booted from NAND flash: 64K words of RAM on chip select 0 and SDRAM on chip select 1
+				if family_of(path) == "PLUG_FAMILY_GPL16250" and "_nand" in machine:
+					flags += ("PLUG_BOARD_NAND",)
+					flags += ("PLUG_BOARD_NAND_2048",) if "_2048" in machine else ()
+					flags += ("PLUG_BOARD_GPL_B",) if "gpl16258vb" in machine else ()
+					ram_words = 0x1000000 if init == "nand_init_32mb" else 0x400000
+				# A handheld whose port D picks the quarter-megaword bank of ROM in a megaword window (MAME's lead)
+				# with a 160x128 LCD, which shows the picture's top left
+				if cls == "gameu_handheld_game_state":
+					flags += ("PLUG_BOARD_PORTD_BANK", "PLUG_BOARD_LCD_160")
 				board = (0x400000, True, 0, ram_words, 0, 0, 0, 0, 0, 0, 0, 256, flags, 2, 0, 1, 0, 0, NO_BANK)
 			if board not in board_table:
 				board_table.append(board)

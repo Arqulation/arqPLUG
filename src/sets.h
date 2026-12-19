@@ -89,6 +89,11 @@ enum {
 	PLUG_BOARD_MICROWIRE = 1 << 4, // its EEPROM is a 93C66 on four lines, not I2C
 	PLUG_BOARD_SPRITES_LOW = 1 << 5, // GPL16250: sprites ignore the palette control's upper-bank bit
 	PLUG_BOARD_CS1_RAM = 1 << 6,     // GPL16250: RAM of ramWords on chip select 1
+	PLUG_BOARD_NAND = 1 << 7,        // GPL16250: the program is in NAND flash, RAM of ramWords on chip select 1
+	PLUG_BOARD_NAND_2048 = 1 << 8,   // the NAND's pages are 2048 bytes and 64 spare, not 512 and 16
+	PLUG_BOARD_GPL_B = 1 << 9,       // a GPL16258VB, whose boot ROM nobody has read out
+	PLUG_BOARD_PORTD_BANK = 1 << 10, // GPL16250: port D's top six bits bank the ROM in 256K words, in a 1M window
+	PLUG_BOARD_LCD_160 = 1 << 11,    // GPL16250: a 160x128 screen, the picture's top left
 };
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
@@ -156,6 +161,9 @@ bool plugGameLoad(struct PlugGame* g, const char* path);
 void plugGameFree(struct PlugGame* g);
 // The set whose archive has this name (a path; the folders and .zip or .7z are dropped), NULL for none.
 const struct PlugSet* plugSetByName(const char* path);
+// A file by its CRC and size from the archive of the named set or device beside path (as a set's parent is
+// found), allocated; NULL if it isn't there.
+uint8_t* plugBesideFile(const char* path, const char* name, uint32_t crc, uint32_t size);
 // The CRC-32 of a name in lower case, as tools/mksets.py keeps names.
 uint32_t plugNameCrc(const char* name, size_t n);
 extern const char* const plugRegionNames[PLUG_REGIONS];

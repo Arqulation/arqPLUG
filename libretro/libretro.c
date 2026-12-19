@@ -91,6 +91,12 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	const struct PlugFamilyInfo* const f = plugFamilyInfo(loaded ? plug.family : PLUG_FAMILY_SPG2XX);
 	info->geometry = (struct retro_game_geometry) { f->width, f->height, PLUG_MAX_WIDTH, PLUG_MAX_HEIGHT,
 		4.0f / 3.0f };
+	if (loaded && (plugBoards[plug.game.set->board].flags & PLUG_BOARD_LCD_160)) {
+		// A handheld's 160 by 128 LCD, square pixels
+		info->geometry.base_width = 160;
+		info->geometry.base_height = 128;
+		info->geometry.aspect_ratio = 5.0f / 4.0f;
+	}
 	info->timing.fps = loaded ? plug.fps : f->fps;
 	info->timing.sample_rate = f->soundRate;
 }

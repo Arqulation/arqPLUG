@@ -87,9 +87,21 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 	// The high base word's top bit moves the layer to the upper half of the colours (MAME's lead)
 	unsigned const upper = (s->video[layerBaseHigh[layer]] & 0x8000) ? 0x200 : 0;
 	if (ctrl & 1) {
-		// Line map: each line's data from a table of addresses
+		// Line map: each line's data from a table of addresses, their top bits a byte of the attribute map;
+		// with bit 7 the line is 16-bit colours, bit 15 clear (MAME's lead)
 		unsigned const row = (line + sc[1]) & 0xFF;
-		uint32_t const from = graphics + gplBusRead(m, (uint16_t) (r[4] + row));
+		uint16_t high = gplBusRead(m, (uint16_t) (r[5] + row / 2));
+		high = (row & 1) ? high >> 8 : high & 0xFF;
+		uint32_t const from = graphics + (gplBusRead(m, (uint16_t) (r[4] + row)) | (uint32_t) high << 16);
+		if (ctrl & 0x80) {
+			for (unsigned x = 0; x < m->width; x++) {
+				uint16_t const rgb = graphicsWord(m, from + x);
+				if (!(rgb & 0x8000)) {
+					m->lineBuffer[x] = rgb;
+				}
+			}
+			return;
+		}
 		strip(m, 0, m->width, from, bpp, false, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0, 0x3FF);
 		return;
 	}

@@ -26,6 +26,11 @@ enum {
 	SYS_RTC_CTRL = 0x134, SYS_RTC_STS = 0x135, SYS_RTC_INT = 0x136, SYS_RTC_BUSY = 0x137,
 	SYS_SPI_CTRL = 0x140, SYS_SPI_TX_STS = 0x141, SYS_SPI_TX = 0x142, SYS_SPI_RX_STS = 0x143, SYS_SPI_RX = 0x144,
 	SYS_SPI_MISC = 0x145,                                       // the SPI controller (guide chapter 14)
+	SYS_MADC_CTRL = 0x161, SYS_MADC_DATA = 0x162,               // P_MADC_Ctrl, P_MADC_Data (chapter 16)
+	SYS_INT_PRIORITY3 = 0xA6,                                   // P_INT_Priority3
+	SYS_NF_CTRL = 0x50, SYS_NF_CMD = 0x51, SYS_NF_ADDR_L = 0x52, SYS_NF_ADDR_H = 0x53, SYS_NF_DATA = 0x54,
+	SYS_NF_INT = 0x55, SYS_ECC_ERR0 = 0x5E, SYS_ECC_ERR1 = 0x5F, // the NAND controller (guide chapter 17)
+	SYS_FUSE = 0x2E2,                                           // not in the guide
 };
 
 // The picture unit's registers by their address less 0x7000 (MAME's names for them, from GeneralPlus's
@@ -154,21 +159,22 @@ static void spiFlags(struct GplState* s, bool sent) {
 static bool gplSoundIrq(const struct SpgSound* s);
 static bool gplSoundFiq(const struct SpgSound* s);
 
-// The IRQ lines: PPU (IRQ5), TimeBaseA and B and the RTC's events (IRQ7), TimeBaseC and the scheduler (IRQ6)
+// The IRQ lines: PPU (IRQ5), sound (IRQ4), TimeBaseA and B and the RTC's events (IRQ7), TimeBaseC and the
+// scheduler (IRQ6), DMA and SPI (IRQ3)
 static unsigned gplIrq(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	unsigned lines = 0;
 	if (s->videoIrq & s->video[V_IRQ_EN]) {
 		lines |= 1u << 5;
 	}
+	// The sound block's beat counter and channels, on IRQ4 with the timers (MAME's lead) unless FIQ is chosen
+	if (!(s->sys[SYS_INT_PRIORITY3] & 4) && (gplSoundIrq(&s->sound) || gplSoundFiq(&s->sound))) {
+		lines |= 1u << 4;
+	}
 	for (unsigned ch = 0; ch < 4; ch++) {
 		if ((s->sys[SYS_DMA_INT] >> ch & 1) && (s->sys[SYS_DMA + ch * 8] & 0x100)) {
 			lines |= 1u << 3;
 		}
-	}
-	// The sound block's beat counter and channels, on IRQ4 with the timers (MAME's lead)
-	if (gplSoundIrq(&s->sound) || gplSoundFiq(&s->sound)) {
-		lines |= 1u << 4;
 	}
 	for (unsigned i = 0; i < 3; i++) {
 		uint16_t const tb = s->sys[SYS_TB_A + i];
@@ -188,21 +194,29 @@ static unsigned gplIrq(struct Gpl* m) {
 	return lines;
 }
 
+// The sound block's interrupts with bit 2 of P_INT_Priority3 set: the games that set it have their handler
+// on FIQ and none on IRQ4
 static bool gplFiq(struct Gpl* m) {
-	(void) m;
-	return false;
+	return (m->s.sys[SYS_INT_PRIORITY3] & 4) && (gplSoundIrq(&m->s.sound) || gplSoundFiq(&m->s.sound));
 }
 
-// Where the chip-select space's word a falls on a board with RAM on chip select 1: the devices follow
-// each other, each (CSnSIZE + 1) * 64K words from bits 15-8 of P_MCSn_Ctrl (guide chapter 3); NULL past CS1
+// Where the chip-select space's word a falls on a board with RAM: the devices follow each other, each
+// (CSnSIZE + 1) * 64K words from bits 15-8 of P_MCSn_Ctrl (guide chapter 3); NULL past CS1. Chip select 0
+// is the ROM and 1 the RAM, or on a NAND board the chip select of 64K words is its small RAM and the larger
+// its SDRAM (most put the small one on 0, some the other way).
 static uint16_t* csRamAt(const struct Gpl* m, uint32_t a, bool* rom) {
 	uint32_t const cs0 = ((uint32_t) (m->s.sys[SYS_MCS0] >> 8) + 1) << 16;
 	uint32_t const cs1 = ((uint32_t) (m->s.sys[SYS_MCS0 + 1] >> 8) + 1) << 16;
-	*rom = a < cs0;
-	if (*rom || a - cs0 >= cs1) {
+	bool const nand = (m->board->flags & PLUG_BOARD_NAND) != 0;
+	*rom = !nand && a < cs0;
+	if (*rom || (a >= cs0 && a - cs0 >= cs1)) {
 		return NULL;
 	}
-	return &m->csRam[(a - cs0) & (m->board->ramWords - 1)];
+	uint32_t const size = a < cs0 ? cs0 : cs1, at = a < cs0 ? a : a - cs0;
+	if (nand && size == 0x10000) {
+		return &m->csRam[m->board->ramWords + at];
+	}
+	return &m->csRam[at & (m->board->ramWords - 1)];
 }
 
 // A word of the chip-select space: the ROM, repeating, and any RAM on chip select 1
@@ -214,7 +228,10 @@ uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 			return at ? *at : 0;
 		}
 	}
-	uint32_t const w = a & m->romMask;
+	uint32_t w = a & m->romMask;
+	if (m->board->flags & PLUG_BOARD_PORTD_BANK) {
+		w = ((a & 0xFFFFF) + (uint32_t) (m->s.sys[SYS_IOD + 1] >> 10) * 0x40000) & m->romMask;
+	}
 	return w < m->romWords ? m->rom[w] : 0;
 }
 #define csRead gplCsRead
@@ -235,7 +252,8 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 	if (r == 0) {
 		// Data: what the pins carry, the outputs driving theirs
 		uint16_t const dir = s->sys[base + 2];
-		uint16_t const pins = port < 3 ? m->pins[port] : 0xFFFF;
+		// Port E's bits 15-14 are the boot pins the boot ROM reads: both low on a NAND board, for the flash
+		uint16_t const pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
 		return (uint16_t) ((s->sys[base + 1] & dir) | (pins & ~dir));
 	}
 	return s->sys[base + r];
@@ -257,10 +275,110 @@ static void clockSet(struct GplState* s) {
 	s->cycleScale = (uint16_t) ((CLOCK + hz / 2) / hz);
 }
 
+// --- The NAND flash, as such chips work: small pages of 512 bytes and 16 spare, read straight after the
+// address and on into the next page, or large ones of 2048 and 64, read after a 0x30 ---
+
+static uint32_t nandPage(const struct Gpl* m) {
+	return (m->board->flags & PLUG_BOARD_NAND_2048) ? 2112 : 528;
+}
+
+// Where the address cycles sent point: the column, then the page
+static void nandSeek(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	uint8_t const* const a = s->nandAddr;
+	uint32_t column, page;
+	if (m->board->flags & PLUG_BOARD_NAND_2048) {
+		column = (a[0] | (uint32_t) a[1] << 8) & 0xFFF;
+		page = a[2] | (uint32_t) a[3] << 8 | (uint32_t) a[4] << 16;
+	} else {
+		column = a[0] + (s->nandCmd == 0x01 ? 256u : s->nandCmd == 0x50 ? 512u : 0u);
+		page = a[1] | (uint32_t) a[2] << 8 | (uint32_t) a[3] << 16;
+	}
+	s->nandAt = page * nandPage(m) + column;
+}
+
+static void nandCommand(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
+	switch (v) {
+	case 0x30: // a large page's read, after its address
+	case 0xE0: // a new column in the page being read
+		s->nandOut = 1;
+		return;
+	case 0x05:
+		s->nandAddrN = 0;
+		return;
+	case 0x70:
+		s->nandOut = 3;
+		return;
+	case 0x90:
+		s->nandOut = 2;
+		s->nandAt = 0;
+		break;
+	case 0xFF:
+		s->nandOut = 0;
+		break;
+	default:
+		// Reads start at once on small pages; programs and erases are taken but change nothing here
+		s->nandOut = (v == 0x00 || v == 0x01 || v == 0x50) && !(m->board->flags & PLUG_BOARD_NAND_2048);
+		break;
+	}
+	s->nandCmd = v;
+	s->nandAddrN = 0;
+	memset(s->nandAddr, 0, sizeof s->nandAddr);
+}
+
+static void nandAddress(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
+	if (s->nandCmd == 0x05) {
+		// A new column: its two cycles over the old column's
+		if (s->nandAddrN < 2) {
+			s->nandAddr[s->nandAddrN++] = v;
+			uint32_t const page = s->nandAt / nandPage(m);
+			s->nandAt = page * nandPage(m) + ((s->nandAddr[0] | (uint32_t) s->nandAddr[1] << 8) & 0xFFF);
+		}
+		return;
+	}
+	if (s->nandAddrN < 5) {
+		s->nandAddr[s->nandAddrN++] = v;
+	}
+	if (s->nandCmd != 0x90) {
+		nandSeek(m);
+	}
+}
+
+// The ID of a part of the board's size and pages: Toshiba's maker code and device codes for small pages
+// (one dump's name keeps the ID it read, 98 76, and the games know Toshiba's codes), Samsung's 1 Gbit part
+// and Hynix's 4 Gbit one for large pages, as MAME names the boards' parts
+static uint8_t nandId(const struct Gpl* m, uint32_t i) {
+	uint32_t const mbytes = (m->nandSize / nandPage(m)) >> (m->board->flags & PLUG_BOARD_NAND_2048 ? 9 : 11);
+	static const uint8_t samsung[] = {0xEC, 0xF1, 0x80, 0x15}, hynix[] = {0xAD, 0xDC, 0x80, 0x95};
+	if (m->board->flags & PLUG_BOARD_NAND_2048) {
+		return i < 4 ? (mbytes >= 512 ? hynix : samsung)[i] : 0;
+	}
+	return i == 0 ? 0x98 : i == 1 ? (mbytes >= 128 ? 0x79 : 0x76) : 0;
+}
+
+static uint8_t nandRead(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	switch (s->nandOut) {
+	case 1:
+		return s->nandAt < m->nandSize ? m->nand[s->nandAt++] : 0xFF;
+	case 2:
+		return nandId(m, s->nandAt++);
+	case 3:
+		return 0xE0; // ready, not write-protected, the last program or erase passed
+	}
+	return 0xFF;
+}
+
 static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	struct GplState* const s = &m->s;
 	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && (r & 7) < 5) {
 		return portRead(m, (r - SYS_IOA) >> 3, r & 7);
+	}
+	if (r == SYS_MADC_DATA) {
+		// Nothing is wired to the converter: every channel reads full scale, as a full battery would
+		return 0xFFF0;
 	}
 	switch (r) {
 	case SYS_DAC_PGA:
@@ -292,6 +410,19 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	case SYS_SPI_MISC:
 		// Never busy, the transmit FIFO empty
 		return (uint16_t) ((s->sys[r] & 0x300) | (s->spiRxCount == 8 ? 8 : 0) | (s->spiRxCount ? 4 : 0) | 3);
+	case SYS_FUSE:
+		// Read first by the boot ROM, which boots the flash only with bits 9-8 set and otherwise goes to a
+		// path that never boots
+		return 0x0300;
+	case SYS_NF_CTRL:
+		// NFBF: the flash is never busy here
+		return s->sys[r] | 0x8000;
+	case SYS_NF_DATA:
+		return nandRead(m);
+	case SYS_ECC_ERR0:
+	case SYS_ECC_ERR1:
+		// No errors: the flash's bytes come as they were dumped
+		return 0;
 	case SYS_INT1:
 		// P_INT_Status1 (guide page 52): of its sources only the DMA's (bit 2) is here
 		return (s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0;
@@ -359,7 +490,17 @@ static void dmaRun(struct Gpl* m, unsigned ch) {
 	int const dstStep = (ctrl & 0x40) ? 0 : (ctrl & 0x10) ? -1 : 1;
 	unsigned const per = (ctrl & ((ctrl & 0x8000) ? 0x2000 : 0x1000)) ? 2 : 1;
 	for (uint32_t n = (count + per - 1) / per; n; n--) {
-		dmaWrite(m, dst & 0x3FFFFFF, dmaRead(m, src & 0x3FFFFFF));
+		uint16_t v = dmaRead(m, src & 0x3FFFFFF);
+		// A byte-wide port (SRCBYTE, or TARBYTE for a write request) gives or takes two bytes for each word,
+		// the low first
+		if (per == 2 && !srcStep && !(ctrl & 0x8000)) {
+			v = (uint16_t) ((v & 0xFF) | (dmaRead(m, src & 0x3FFFFFF) & 0xFF) << 8);
+		}
+		if (per == 2 && !dstStep && (ctrl & 0x8000)) {
+			dmaWrite(m, dst & 0x3FFFFFF, v & 0xFF);
+			v >>= 8;
+		}
+		dmaWrite(m, dst & 0x3FFFFFF, v);
 		src += (uint32_t) srcStep;
 		dst += (uint32_t) dstStep;
 	}
@@ -393,6 +534,10 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		return;
 	}
 	switch (r) {
+	case SYS_MADC_CTRL:
+		// A manual conversion is ready at once (bits 15 and 7); bit 15 clears on writing 1
+		s->sys[r] = (uint16_t) ((s->sys[r] & 0x8080 & ~(v & 0x8000)) | (v & 0x4007) | ((v & 0x40) ? 0x8080 : 0));
+		return;
 	case SYS_DMA_INT:
 		s->sys[r] &= (uint16_t) ~v;
 		return;
@@ -428,6 +573,33 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		return;
 	case SYS_RTC_CTRL:
 		rtcWrite(s, v);
+		return;
+	case SYS_NF_CMD:
+		nandCommand(m, (uint8_t) v);
+		s->sys[SYS_NF_INT] |= 0x8000;
+		return;
+	case SYS_NF_ADDR_H:
+		// The address goes out at this write: cycle 1, then as many of 2 to 4 as bits are set in 12-9. The
+		// guide has ADR2EN to ADR4EN in bits 9-11 (page 238), which the games set for four cycles; the boot
+		// ROM sets bits 10-12 for the same four, so the count is what's taken here.
+		{
+			unsigned more = 0;
+			for (unsigned b = 9; b <= 12; b++) {
+				more += s->sys[SYS_NF_INT] >> b & 1;
+			}
+			uint8_t const cycle[4] = {(uint8_t) s->sys[SYS_NF_ADDR_L], (uint8_t) (s->sys[SYS_NF_ADDR_L] >> 8), (uint8_t) v,
+			                          (uint8_t) (v >> 8)};
+			for (unsigned i = 0; i <= more && i < 4; i++) {
+				nandAddress(m, cycle[i]);
+			}
+		}
+		s->sys[r] = v;
+		s->sys[SYS_NF_INT] |= 0x8000;
+		return;
+	case SYS_NF_DATA:
+		return;
+	case SYS_NF_INT:
+		s->sys[r] = (uint16_t) ((s->sys[r] & 0x8000 & ~v) | (v & 0x7FFF));
 		return;
 	case SYS_RTC_STS:
 		s->sys[r] &= (uint16_t) ~v;
@@ -520,6 +692,10 @@ uint16_t gplBusRead(struct Gpl* m, uint32_t a) {
 		}
 		return sysRead(m, a - 0x7800);
 	}
+	if (a < 0x20000 && m->bootRom) {
+		// The boot ROM, booted from it: the chip's internal ROM fills 0x8000-0x17FFF
+		return a < 0x18000 ? m->bootRom[a - 0x8000] : 0;
+	}
 	if (a < 0x10000) {
 		// Booted from the chip selects, the upper half of page 0 shows that space's same words
 		return csRead(m, a);
@@ -541,7 +717,7 @@ static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 		return;
 	}
 	if (a >= 0x8000) {
-		if (a < 0x10000) {
+		if (a < 0x10000 && !m->bootRom) {
 			csWrite(m, a, v);
 		} else if (a >= 0x200000) {
 			csWrite(m, (s->sys[SYS_BANK] & 0x3Fu) * 0x200000 + (a - 0x200000) - 0x20000, v);
@@ -643,8 +819,9 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
 	memcpy(m->pins, ports->idle, sizeof m->pins);
 	m->width = 320;
 	m->height = 240;
-	if (board->flags & PLUG_BOARD_CS1_RAM) {
-		m->csRam = calloc(board->ramWords, sizeof *m->csRam);
+	if (board->flags & (PLUG_BOARD_CS1_RAM | PLUG_BOARD_NAND)) {
+		m->csRamWords = board->ramWords + (board->flags & PLUG_BOARD_NAND ? 0x10000 : 0);
+		m->csRam = calloc(m->csRamWords, sizeof *m->csRam);
 		if (!m->csRam) {
 			return false;
 		}
@@ -652,9 +829,67 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
 	return true;
 }
 
+void gplNand(struct Gpl* m, const uint8_t* nand, uint32_t size, const uint16_t* bootRom) {
+	m->nand = nand;
+	m->nandSize = size;
+	m->bootRom = bootRom;
+	if (!bootRom) {
+		// Nobody has read out the GPL16258VB's boot ROM: in its place the vectors alone, which gplReset sets
+		m->ownBootRom = calloc(0x10000, sizeof *m->ownBootRom);
+		m->bootRom = m->ownBootRom;
+	}
+}
+
+// What the GPL16250VA's boot ROM is seen to do, for a chip whose boot ROM isn't to hand: the clock set as
+// on its flash path (0x8400, PLLN 16); the first block of the flash holding a header ("PGandnand", the
+// next block tried up to eight); the chip selects set from header words 5-9; its pages (header byte 0x18)
+// copied to the address in header words 10-11, past the registers; and a start there plus 0x20.
+// Interrupts go to the 22 words of jumps that the boot block copies into RAM, at 0x6FEA or 0x2FEA: the
+// vectors point at those.
+static void nandStart(struct Gpl* m) {
+	m->s.sys[SYS_PLLN] = 0x10;
+	m->s.sys[SYS_CLOCK] = 0x8400;
+	clockSet(&m->s);
+	uint32_t const page = nandPage(m), data = (m->board->flags & PLUG_BOARD_NAND_2048) ? 2048 : 512;
+	uint32_t const block = (m->board->flags & PLUG_BOARD_NAND_2048) ? 64 * page : 32 * page;
+	for (uint32_t at = 0; at < 8 * block && at + page <= m->nandSize; at += block) {
+		uint8_t const* const h = m->nand + at;
+		if (memcmp(h, "PGandnand", 9)) {
+			continue;
+		}
+		uint32_t const dest = (h[0x14] | (uint32_t) h[0x15] << 8 | (uint32_t) h[0x16] << 16 | (uint32_t) h[0x17] << 24) & 0x3FFFFF;
+		for (unsigned i = 0; i < 5; i++) {
+			m->s.sys[SYS_MCS0 + i] = (uint16_t) (h[0x0A + 2 * i] | h[0x0B + 2 * i] << 8);
+		}
+		uint16_t table = 0x6FEA;
+		for (uint32_t p = 0; p < h[0x18] && at + (p + 1) * page <= m->nandSize; p++) {
+			uint8_t const* const b = m->nand + at + p * page;
+			for (uint32_t i = 0; i < data / 2; i++) {
+				uint16_t const w = (uint16_t) (b[2 * i] | b[2 * i + 1] << 8);
+				uint32_t const a = dest + p * (data / 2) + i;
+				if (a >= 0x7000 && a < 0x8000) {
+					continue;
+				}
+				gplWrite(m, a, w);
+				if (i && (w == 0x2FEA || w == 0x6FEA) && gplBusRead(m, a - 1) == 0x950A) {
+					table = w;
+				}
+			}
+		}
+		for (unsigned v = 0; v < 11; v++) {
+			m->ownBootRom[0x7FF5 + v] = (uint16_t) (table + 2 * v);
+		}
+		m->s.cpu.r[UNSP_SR] = (uint16_t) ((dest + 0x20) >> 16 & 0x3F);
+		m->s.cpu.r[UNSP_PC] = (uint16_t) (dest + 0x20);
+		return;
+	}
+}
+
 void gplFree(struct Gpl* m) {
 	free(m->csRam);
 	m->csRam = NULL;
+	free(m->ownBootRom);
+	m->ownBootRom = NULL;
 }
 
 void gplReset(struct Gpl* m) {
@@ -666,12 +901,21 @@ void gplReset(struct Gpl* m) {
 	s->sys[SYS_TB_A] = 0x2000;
 	s->sys[SYS_PLLN] = 0x10;
 	clockSet(s);
+	// Two address cycles after the first, as the guide's reset value has (page 238)
+	s->sys[SYS_NF_INT] = 0x0C00;
+	// Bank 1: the banked window carries straight on from the chip selects below 0x200000 (MAME's reset
+	// value; games put their heap there without writing the bank)
+	s->sys[SYS_BANK] = 1;
+	s->sys[SYS_MADC_CTRL] = 0x0080;
 	s->video[V_RANDOM] = 0x1418;
 	gplSoundReset(&s->sound);
 	// The sound block mixes at 70312.5 Hz, as the SPG2xx's does
 	s->tick[GPL_TICK_SOUND].period = ((uint64_t) CLOCK << 17) / 140625;
 	s->tick[GPL_TICK_SOUND].next = (s->clock << 16) + s->tick[GPL_TICK_SOUND].period;
 	gplCpuReset(m, &s->cpu);
+	if (m->ownBootRom) {
+		nandStart(m);
+	}
 }
 
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
@@ -699,12 +943,20 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	for (unsigned line = 0; line < lines; line++) {
 		s->line = (uint16_t) line;
 		if (line == m->height) {
-			s->videoIrq |= 1;
+			// Vblank (bit 0) and the frame's end (bit 11), which games read with vblank's (MAME's lead)
+			s->videoIrq |= 0x801;
 		}
 		runTo(m, start + (uint64_t) CLOCK * (line + 1) / (60u * lines));
 		if (line < m->height) {
 			gplDrawLine(m, line);
 		}
+	}
+	if (m->board->flags & PLUG_BOARD_LCD_160) {
+		for (unsigned y = 0; y < 128; y++) {
+			memmove(&m->picture[y * 160], &m->picture[y * m->width], 160 * sizeof *m->picture);
+		}
+		m->width = 160;
+		m->height = 128;
 	}
 	return m->soundFrames;
 }

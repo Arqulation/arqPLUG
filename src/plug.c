@@ -33,6 +33,8 @@ const struct PlugFamilyInfo* plugFamilyInfo(enum PlugFamily family) {
 // Frees what a failed load got and says why
 static bool loadFail(struct Plug* p, const char* why) {
 	plugGameFree(&p->game);
+	free(p->bootRom);
+	p->bootRom = NULL;
 	snprintf(p->game.problem, sizeof p->game.problem, "%s", why);
 	return false;
 }
@@ -89,13 +91,31 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 	} else if (p->family == PLUG_FAMILY_GPL16250) {
 		struct PlugRegionData* const rom = &p->game.region[PLUG_R_MAINCPU];
-		if (rom->size < 2) {
+		bool const nand = (plugBoards[p->game.set->board].flags & PLUG_BOARD_NAND) != 0;
+		if (nand && !(plugBoards[p->game.set->board].flags & PLUG_BOARD_GPL_B)) {
+			// The GPL16250VA's boot ROM, which loads the program from the flash: MAME's device archive
+			free(p->bootRom);
+			p->bootRom = plugBesideFile(path, "gpl16250va", 0xFC4D0E32, 0x20000);
+			if (!p->bootRom) {
+				p->bootRom = plugBesideFile(path, "gpl16250va", 0x975ECE00, 0x20000);
+			}
+			if (!p->bootRom) {
+				return loadFail(p, "the chip's boot ROM, gpl16250va.zip, isn't beside the set");
+			}
+		}
+		if (nand && p->game.region[PLUG_R_NANDROM].size < 2) {
+			return loadFail(p, "the set has no NAND flash");
+		}
+		if (!nand && rom->size < 2) {
 			return loadFail(p, "the set has no program ROM");
 		}
 		for (uint32_t i = 0; i + 1 < rom->size; i += 2) {
 			uint8_t const t = rom->data[i];
 			rom->data[i] = rom->data[i + 1];
 			rom->data[i + 1] = t;
+		}
+		if (!plugUnscramble((uint16_t*) rom->data, rom->size / 2, (enum PlugScramble) p->game.set->scramble)) {
+			return loadFail(p, "the program ROM can't be unscrambled");
 		}
 		p->gpl = malloc(sizeof *p->gpl);
 		if (!p->gpl || !gplInit(p->gpl, (const uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
@@ -106,6 +126,10 @@ bool plugLoad(struct Plug* p, const char* path) {
 			free(p->gpl);
 			p->gpl = NULL;
 			return loadFail(p, "out of memory");
+		}
+		if (nand) {
+			gplNand(p->gpl, p->game.region[PLUG_R_NANDROM].data, p->game.region[PLUG_R_NANDROM].size,
+			        (const uint16_t*) p->bootRom);
 		}
 	}
 	plugReset(p);
@@ -123,6 +147,8 @@ void plugUnload(struct Plug* p) {
 	}
 	free(p->gpl);
 	p->gpl = NULL;
+	free(p->bootRom);
+	p->bootRom = NULL;
 	plugGameFree(&p->game);
 }
 
@@ -202,7 +228,7 @@ enum { STATE_VERSION = 3, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 
 size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
-	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->board->ramWords * 2 : 0) : 0);
+	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -229,7 +255,7 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	if (p->gpl) {
 		memcpy(data + STATE_SIZE, &p->gpl->s, sizeof p->gpl->s);
 		if (p->gpl->csRam) {
-			memcpy(data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRam, p->gpl->board->ramWords * 2);
+			memcpy(data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRam, p->gpl->csRamWords * 2);
 		}
 	}
 }
@@ -255,7 +281,7 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	if (p->gpl) {
 		memcpy(&p->gpl->s, data + STATE_SIZE, sizeof p->gpl->s);
 		if (p->gpl->csRam) {
-			memcpy(p->gpl->csRam, data + STATE_SIZE + sizeof p->gpl->s, p->gpl->board->ramWords * 2);
+			memcpy(p->gpl->csRam, data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRamWords * 2);
 		}
 		gplLoaded(p->gpl);
 	}

@@ -39,6 +39,9 @@ struct GplState {
 	uint16_t line;
 	uint16_t rtcCount; // the RTC's 2048 Hz steps into the second
 	uint8_t spiRx[8], spiRxAt, spiRxCount; // the SPI controller's receive FIFO
+	// The NAND flash: the command it's doing, the address cycles sent and the byte it gives next
+	uint8_t nandCmd, nandAddr[5], nandAddrN, nandOut;
+	uint32_t nandAt;
 	uint64_t clock;      // CPU cycles since power on
 	uint64_t frameStart; // the clock when the frame began
 	uint16_t cycleScale; // machine cycles to each of the CPU's
@@ -53,7 +56,12 @@ struct Gpl {
 	uint32_t romWords;
 	uint32_t romMask; // the ROM's words (to a power of two) less one
 	uint16_t pins[3]; // what the board puts on ports A, B and C
-	uint16_t* csRam;  // the board's RAM on chip select 1, if it has any
+	uint16_t* csRam;  // the board's RAM: on chip select 1, then on a NAND board 64K words on chip select 0
+	uint32_t csRamWords;
+	const uint16_t* bootRom; // the chip's 64K words of boot ROM, on a NAND board
+	uint16_t* ownBootRom;    // a GPL16258VB's, which has only the vectors (gplNand)
+	const uint8_t* nand;     // the NAND flash's pages, each with its spare bytes after
+	uint32_t nandSize;
 	uint16_t lineBuffer[GPL_MAX_WIDTH];
 	uint32_t* picture; // width by height
 	unsigned width, height;
@@ -63,6 +71,8 @@ struct Gpl {
 
 bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports);
+// A NAND board's flash and boot ROM (64K words; NULL where it hasn't been read out), before the reset
+void gplNand(struct Gpl* m, const uint8_t* nand, uint32_t size, const uint16_t* bootRom);
 void gplFree(struct Gpl* m);
 void gplReset(struct Gpl* m);
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]);

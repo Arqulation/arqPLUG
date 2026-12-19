@@ -48,6 +48,7 @@ static const struct Scramble scrambles[PLUG_SCRAMBLES] = {
 	                                   1, 0 } },
 	[PLUG_SCRAMBLE_10] = { .bits = SAME_BITS, .addressBits = 24,
 	                       .address = { 23, 22, 21, 19, 8, 18, 17, 20, 16, 15, 14, 13, 12, 11, 10, 9, 7, 6, 5, 4, 3, 2, 1, 0 } },
+	[PLUG_SCRAMBLE_11] = { .xorFirst = 0x3B90, .bits = { 3, 1, 11, 9, 6, 14, 0, 2, 8, 7, 13, 15, 4, 5, 12, 10 } },
 };
 
 static uint16_t unscrambleWord(const struct Scramble* s, uint16_t w) {
