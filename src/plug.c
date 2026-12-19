@@ -14,7 +14,7 @@
 // video and sound are written from its chip's documents.
 static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_SPG2XX] = { "SPG2xx", 320, 240, 60.0, 70312.5 },
-	[PLUG_FAMILY_SPG110] = { "SPG110", 320, 240, 60.0, 48000 },
+	[PLUG_FAMILY_SPG110] = { "SPG110", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_GPL16250] = { "GPL16250", 320, 240, 60.0, 48000 },
 	[PLUG_FAMILY_XAVIX] = { "XaviX", 256, 240, 60.0, 48000 },
 	[PLUG_FAMILY_ELAN] = { "Elan", 256, 240, 60.0, 48000 },
@@ -36,7 +36,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 	}
 	p->family = (enum PlugFamily) p->game.set->family;
 	p->fps = plugBoards[p->game.set->board].flags & PLUG_BOARD_PAL ? 50.0 : families[p->family].fps;
-	if (p->family == PLUG_FAMILY_SPG2XX) {
+	if (p->family == PLUG_FAMILY_SPG2XX || p->family == PLUG_FAMILY_SPG110) {
 		// A cartridge's ROM takes the program ROM's place. A software list's dump is loaded as it is, which
 		// leaves its words already in host order
 		bool const cart = p->game.region[PLUG_R_CART].size != 0;
@@ -73,12 +73,19 @@ bool plugLoad(struct Plug* p, const char* path) {
 		if (!spgInit(p->spg, (uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
 		             &plugPorts[p->game.set->input],
 		             p->game.set->serialPort,
-		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL, p->game.set->portChip)) {
+		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL, p->game.set->portChip,
+		             p->family == PLUG_FAMILY_SPG110)) {
 			snprintf(p->game.problem, sizeof p->game.problem, "out of memory");
 			free(p->spg);
 			p->spg = NULL;
 			plugGameFree(&p->game);
 			return false;
+		}
+		// Battery-kept RAM that the set gives first contents for, as a board leaves the factory
+		struct PlugRegionData const* const nvram = &p->game.region[PLUG_R_NVRAM];
+		if (nvram->size && p->spg->ram) {
+			size_t const most = (size_t) p->spg->board->ramWords * 2;
+			memcpy(p->spg->ram, nvram->data, nvram->size < most ? nvram->size : most);
 		}
 	}
 	plugReset(p);

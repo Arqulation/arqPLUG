@@ -41,9 +41,20 @@ static void tickSet(struct SpgState* s, unsigned which, uint32_t hz) {
 }
 
 // The CPU's interrupt lines from the I/O and video blocks' status and enables
-static unsigned irqLines(const struct SpgState* s, bool* fiq) {
+static unsigned irqLines(const struct Spg2xx* m, bool* fiq) {
+	const struct SpgState* const s = &m->s;
 	unsigned const io = s->io[IO_INT_STATUS] & s->io[IO_INT_ENABLE];
 	unsigned lines = 0;
+	if (m->spg110) {
+		// The SPG110 routes the same sources to other lines, with its sound on the FIQ
+		lines |= (io & 0x0C00) ? 1u << 3 : 0;
+		lines |= (io & 0x7300) ? 1u << 4 : 0;
+		lines |= (io & 0x0070) ? 1u << 5 : 0;
+		lines |= (io & 0x008B) ? 1u << 6 : 0;
+		lines |= spg110Irq(s) ? 1 : 0;
+		*fiq = spgSoundIrq(&s->sound);
+		return lines;
+	}
 	lines |= (io & 0x0C00) ? 1u << 2 : 0;
 	lines |= (io & 0x6100) ? 1u << 3 : 0;
 	lines |= (io & 0x1200) ? 1u << 5 : 0;
@@ -749,6 +760,63 @@ static void flashWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
 	s->flashMode = command == 0x90 ? FLASH_ID : command == 0xA0 ? FLASH_PROGRAM : command == 0x80 ? FLASH_ERASE : FLASH_READ;
 }
 
+// Where the beam is across the current line, 0-319
+static unsigned dot(const struct Spg2xx* m) {
+	const struct SpgState* const s = &m->s;
+	uint64_t const begin = s->frameStart + lineStart(m, s->line), end = s->frameStart + lineStart(m, s->line + 1);
+	uint64_t const d = s->clock > begin ? (s->clock - begin) * SPG_WIDTH / (end - begin) : 0;
+	return d < SPG_WIDTH ? (unsigned) d : SPG_WIDTH - 1;
+}
+
+// The SPG110's registers and RAM below 0x4000: 4K words of RAM, video at 0x2000, sound at 0x3000 (eight
+// channels and the controls at 0x3100) and the I/O block at 0x3200. The unused RAM past 4K holds what's
+// written at 0x3080-0x30FF
+static uint16_t spg110LowRead(struct Spg2xx* m, uint32_t a) {
+	struct SpgState* const s = &m->s;
+	if (a < 0x1000) {
+		return s->ram[a];
+	}
+	switch (a >> 8) {
+	case 0x20: return spg110Read(m, a & 0xFF, dot(m));
+	case 0x21: return s->scroll[a & 0xFF];
+	case 0x22: return s->hcomp[a & 0xFF];
+	case 0x30: return (a & 0x80) ? s->ram[0x1000 + (a & 0x7F)] : spgSoundRead(m, a);
+	case 0x31: return (a & 0xF0) ? 0 : spgSoundRead(m, 0x3400 + (a & 0x0F));
+	case 0x32: return (a & 0xFF) < 0x30 ? ioRead(m, a & 0xFF) : 0;
+	}
+	return 0;
+}
+
+static void spg110LowWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
+	struct SpgState* const s = &m->s;
+	if (a < 0x1000) {
+		s->ram[a] = v;
+		return;
+	}
+	switch (a >> 8) {
+	case 0x20: spg110Write(m, a & 0xFF, v); return;
+	case 0x21: s->scroll[a & 0xFF] = v; return;
+	case 0x22: s->hcomp[a & 0xFF] = v; return;
+	case 0x30:
+		if (a & 0x80) {
+			s->ram[0x1000 + (a & 0x7F)] = v;
+		} else {
+			spgSoundWrite(m, a, v);
+		}
+		return;
+	case 0x31:
+		if (!(a & 0xF0)) {
+			spgSoundWrite(m, 0x3400 + (a & 0x0F), v);
+		}
+		return;
+	case 0x32:
+		if ((a & 0xFF) < 0x30) {
+			ioWrite(m, a & 0xFF, v);
+		}
+		return;
+	}
+}
+
 static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 	struct SpgState* const s = &m->s;
 	a &= 0x3FFFFF;
@@ -771,6 +839,9 @@ static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 			return m->rom[a & m->romMask];
 		}
 		return a < m->board->rom ? m->rom[a < m->romWords ? a : a & m->romMask] : 0;
+	}
+	if (m->spg110) {
+		return spg110LowRead(m, a);
 	}
 	if (a < 0x2800) {
 		return s->ram[a];
@@ -807,6 +878,10 @@ static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v) {
 		} else if (m->flash && a < m->board->rom) {
 			flashWrite(m, a, v);
 		}
+		return;
+	}
+	if (m->spg110) {
+		spg110LowWrite(m, a, v);
 		return;
 	}
 	if (a < 0x2800) {
@@ -853,12 +928,12 @@ uint16_t spgBusRead(struct Spg2xx* m, uint32_t a) {
 
 static unsigned spgIrq(struct Spg2xx* m) {
 	bool fiq;
-	return irqLines(&m->s, &fiq);
+	return irqLines(m, &fiq);
 }
 
 static bool spgFiq(struct Spg2xx* m) {
 	bool fiq;
-	irqLines(&m->s, &fiq);
+	irqLines(m, &fiq);
 	return fiq;
 }
 
@@ -881,6 +956,10 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 		break;
 	case SPG_TICK_KEYBOARD:
 		keyboardTicked(s);
+		break;
+	case SPG_TICK_VIDEO_DMA:
+		s->tick[which].period = 0;
+		spg110DmaDone(s);
 		break;
 	case SPG_TICK_ADC:
 		// A conversion done; only the 8000-a-second kind comes round again
@@ -930,6 +1009,10 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 		}
 		break;
 	}
+}
+
+void spgDmaTimer(struct Spg2xx* m, uint32_t hz) {
+	tickSet(&m->s, SPG_TICK_VIDEO_DMA, hz);
 }
 
 // Runs the CPU to cycle `until` of the machine's clock, firing the periodic sources on the way
@@ -1154,8 +1237,10 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 }
 
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip) {
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip,
+             bool spg110) {
 	memset(m, 0, sizeof *m);
+	m->spg110 = spg110;
 	m->board = board;
 	m->ports = ports;
 	m->rom = rom;
@@ -1180,9 +1265,10 @@ bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugB
 		m->bankUpper |= (board->bank[i].flags & PLUG_LINE_UPPER) != 0;
 	}
 	memcpy(m->pins, ports->idle, sizeof m->pins);
-	// A wired channel rests at its middle, as a stick does; one with nothing on it reads full scale
+	// A wired channel rests at its middle, as a stick does, and a pedal at 0; one with nothing on it reads
+	// full scale
 	for (unsigned i = 0; i < 4; i++) {
-		m->adc[i] = (board->adc >> i & 1) ? 0x800 : 0xFFF;
+		m->adc[i] = (board->pedals >> i & 1) ? 0 : (board->adc >> i & 1) ? 0x800 : 0xFFF;
 	}
 	// A new EEPROM comes erased
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
@@ -1224,8 +1310,10 @@ void spgReset(struct Spg2xx* m) {
 	memcpy(s->serial, serial, sizeof serial);
 	i2cMemReset(&s->eeprom, m->board->eeprom ? m->board->eeprom : 512);
 	s->video[0x36] = s->video[0x37] = 0x1FF;
-	s->video[0x3C] = 0x20;
-	s->video[V_SPRITE_CTRL] = 1;
+	if (!m->spg110) {
+		s->video[0x3C] = 0x20;
+		s->video[V_SPRITE_CTRL] = 1;
+	}
 	s->io[IO_EXT_MEMORY] = 0x0028;
 	s->io[IO_RANDOM] = 0x1418;
 	s->io[IO_RANDOM + 1] = 0x1658;
@@ -1236,6 +1324,7 @@ void spgReset(struct Spg2xx* m) {
 	}
 	tickSet(s, SPG_TICK_4096, 4096);
 	spgSoundReset(&s->sound);
+	s->sound.spg110 = m->spg110;
 	s->tick[SPG_TICK_SOUND].period = (uint64_t) SPG_SOUND_CYCLES << 16;
 	s->tick[SPG_TICK_SOUND].next = (s->clock + SPG_SOUND_CYCLES) << 16;
 	spgCpuReset(m, &s->cpu);
@@ -1271,6 +1360,10 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 			unsigned const v = (unsigned) (0x800 + ((b->stickX >> i & 1) ? x : y) / 16);
 			m->adc[i] = (uint16_t) ((b->stickTurned >> i & 1) ? 0xFFF - v : v);
 		}
+		if (b->pedals >> i & 1) {
+			// A pedal or plunger follows the stick (or the D-pad) pulled down
+			m->adc[i] = (uint16_t) (y > 0 ? (uint32_t) y * b->pedalMost / 32767 : 0);
+		}
 	}
 }
 
@@ -1281,8 +1374,26 @@ size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t s
 	m->soundMax = soundMax;
 	m->soundFrames = 0;
 	uint64_t const start = s->clock;
+	s->frameStart = start;
 	for (unsigned line = 0; line < lines(m); line++) {
 		s->line = (uint16_t) line;
+		if (m->spg110) {
+			// Blank's flag rises as the vertical blank starts and falls as it ends; the screen position's
+			// rises at its dot
+			if (line == 0 || line == SPG_HEIGHT) {
+				spg110Blank(s, line == SPG_HEIGHT);
+			}
+			uint64_t const begin = start + lineStart(m, line), end = start + lineStart(m, line + 1);
+			if (line == s->video[0x36] && s->video[0x36] < SPG_HEIGHT && s->video[0x37] < SPG_WIDTH) {
+				runTo(m, begin + (end - begin) * s->video[0x37] / SPG_WIDTH);
+				spg110Position(s);
+			}
+			runTo(m, end);
+			if (line < SPG_HEIGHT) {
+				spg110DrawLine(m, line);
+			}
+			continue;
+		}
 		if (line == 0) {
 			s->video[V_INT_STATUS] &= (uint16_t) ~1;
 		} else if (line == SPG_HEIGHT && (s->video[V_INT_ENABLE] & 1)) {
@@ -1310,6 +1421,7 @@ void spgLoaded(struct Spg2xx* m) {
 	i2cMemLoaded(&s->eeprom);
 	mwMemLoaded(&s->microwire);
 	spgSoundLoaded(&s->sound);
+	s->sound.spg110 = m->spg110;
 	if (s->line >= lines(m)) {
 		s->line = 0;
 	}

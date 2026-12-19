@@ -92,8 +92,9 @@ enum {
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
 // ROM repeats through the whole map, RAM over the map's top, its I2C EEPROM's size (bytes, 0 for
 // none) and the port and bits its SDA and SCL are on (for a 93C66, DI and CLK, then CS and DO), the ADC channels something is wired to, those
-// reading a stick's X, its Y, or either turned around (a bit each), the sprites the chip draws, and the
-// port pins moving the ROM through its window
+// reading a stick's X, its Y, or either turned around, and those on a pedal or plunger (reading 0 at rest;
+// a bit each) with what they read pressed all the way, the sprites the chip draws, and the port pins
+// moving the ROM through its window
 enum {
 	PLUG_LINE_UPPER = 1 << 0,  // it banks only the window's upper half
 	PLUG_LINE_TURNED = 1 << 1, // it reads the pin turned around
@@ -117,6 +118,8 @@ struct PlugBoard {
 	uint16_t eeprom;
 	uint8_t eepromPort, eepromSda, eepromScl, eepromCs, eepromDo;
 	uint8_t adc, stickX, stickY, stickTurned;
+	uint8_t pedals;
+	uint16_t pedalMost;
 	uint16_t sprites;
 	uint8_t bankLines;
 	struct PlugBankLine bank[12];

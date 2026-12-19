@@ -54,8 +54,19 @@ static unsigned toneMode(const struct SpgSound* s, unsigned c) {
 	return REG(s, c, R_MODE) >> 12 & 3;
 }
 
+// The SPG110's channels always play 16-bit samples, and take their phase from register 0x0E
+enum { R_SPG110_PHASE = 0x0E };
+
 static bool adpcm36(const struct SpgSound* s, unsigned c) {
-	return REG(s, c, R_ADPCM_SELECT) & ADPCM36;
+	return !s->spg110 && (REG(s, c, R_ADPCM_SELECT) & ADPCM36);
+}
+
+static bool adpcm(const struct SpgSound* s, unsigned c) {
+	return !s->spg110 && (REG(s, c, R_MODE) & MODE_ADPCM);
+}
+
+static bool wide(const struct SpgSound* s, unsigned c) {
+	return s->spg110 || (REG(s, c, R_MODE) & MODE_16BIT);
 }
 
 static unsigned edd(const struct SpgSound* s, unsigned c) {
@@ -168,7 +179,7 @@ static bool fetch(struct Spg2xx* m, unsigned c) {
 		setWaveAddr(s, c, waveAddr(s, c) + 1);
 	}
 	uint16_t raw = tone != TONE_SOFTWARE ? spgBusRead(m, waveAddr(s, c)) : REG(s, c, R_DATA);
-	if ((REG(s, c, R_MODE) & MODE_ADPCM) || is36) {
+	if (adpcm(s, c) || is36) {
 		if (tone != TONE_SOFTWARE && raw == 0xFFFF) {
 			if (tone == TONE_ONE_SHOT) {
 				end(s, c);
@@ -182,7 +193,7 @@ static bool fetch(struct Spg2xx* m, unsigned c) {
 			int16_t const out = is36 ? adpcm36Nibble(v, nibble) : ima(v, nibble);
 			REG(s, c, R_DATA) = (uint16_t) out ^ 0x8000;
 		}
-	} else if (REG(s, c, R_MODE) & MODE_16BIT) {
+	} else if (wide(s, c)) {
 		if (tone != TONE_SOFTWARE && raw == 0xFFFF) {
 			if (tone == TONE_ONE_SHOT) {
 				stop(s, c);
@@ -213,7 +224,8 @@ static bool fetch(struct Spg2xx* m, unsigned c) {
 static bool advance(struct Spg2xx* m, unsigned c) {
 	struct SpgSound* const s = &m->s.sound;
 	struct SpgVoice* const v = &s->voice[c];
-	v->accum += (uint32_t) (s->phase[c << 4 | P_PHASE_HIGH] & 7) << 16 | s->phase[c << 4 | P_PHASE];
+	v->accum += s->spg110 ? REG(s, c, R_SPG110_PHASE)
+	                      : (uint32_t) (s->phase[c << 4 | P_PHASE_HIGH] & 7) << 16 | s->phase[c << 4 | P_PHASE];
 	while (v->accum >= ONE_SAMPLE) {
 		v->accum -= ONE_SAMPLE;
 		if (!fetch(m, c)) {
@@ -222,9 +234,7 @@ static bool advance(struct Spg2xx* m, unsigned c) {
 		if (v->fiq) {
 			s->control[C_FIQ_STATUS] |= (uint16_t) (1u << c);
 		}
-		unsigned const bits = (REG(s, c, R_MODE) & MODE_ADPCM) || adpcm36(s, c) ? 4
-		                      : (REG(s, c, R_MODE) & MODE_16BIT)                ? 16
-		                                                                          : 8;
+		unsigned const bits = adpcm(s, c) || adpcm36(s, c) ? 4 : wide(s, c) ? 16 : 8;
 		v->shift = (uint8_t) (v->shift + bits);
 		if (v->shift >= 16) {
 			v->shift = 0;
@@ -474,6 +484,9 @@ void spgSoundWrite(struct Spg2xx* m, unsigned a, uint16_t v) {
 		case R_ADPCM_SELECT: v &= 0xFE00; break;
 		}
 		s->channel[a] = v;
+		if (s->spg110 && (a & 15) == R_SPG110_PHASE) {
+			s->voice[a >> 4].accum = 0;
+		}
 	} else if (a < 0x400) {
 		unsigned const r = a - 0x200;
 		switch (r & 15) {

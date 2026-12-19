@@ -284,6 +284,8 @@ def resolve_ports(blocks, name, seen=()):
 			field["name"] = args[0].strip('"')
 		elif macro in ("PORT_READ_LINE_MEMBER", "PORT_READ_LINE_DEVICE_MEMBER", "PORT_CUSTOM_MEMBER") and field:
 			field["custom"] = True
+			m = re.search(r"\w+::(\w+)", args[0]) if macro == "PORT_CUSTOM_MEMBER" else None
+			field["member"] = m.group(1) if m else None
 	return ports
 
 
@@ -297,7 +299,8 @@ def ports_entry(ports):
 	driven = [0, 0, 0]
 	buttons = [(0xFF, 0)] * len(BUTTON_TYPES)
 	pressed = []
-	for i, tag in enumerate(PORT_TAGS):
+	tags = PORT_TAGS if any(tag in ports for tag in PORT_TAGS) else ["PA", "PB", "PC"]
+	for i, tag in enumerate(tags):
 		for f in ports.get(tag, []):
 			if f["type"] != "IPT_UNUSED":
 				driven[i] |= f["mask"]
@@ -333,8 +336,10 @@ def config_bodies(text):
 	"""A driver's machine configurations and address maps: name to body."""
 	configs = {m.group(1): m.group(2) for m in
 		re.finditer(r"void\s+\w+::(\w+)\s*\(\s*machine_config\s*&\s*config\s*\)\s*\{(.*?)\n\}", text, re.S)}
-	maps = {m.group(1): m.group(2) for m in
-		re.finditer(r"void\s+\w+::(\w+)\s*\(\s*address_map\s*&\s*map\s*\)\s*\{(.*?)\n\}", text, re.S)}
+	# A map by its name, and by its class and name where two classes share a name
+	maps = {}
+	for m in re.finditer(r"void\s+(\w+)::(\w+)\s*\(\s*address_map\s*&\s*map\s*\)\s*\{(.*?)\n\}", text, re.S):
+		maps[m.group(2)] = maps[m.group(1) + "::" + m.group(2)] = m.group(3)
 	return configs, maps
 
 
@@ -365,9 +370,10 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 		m = re.search(r"port([abc])_out\s*\(\s*\)\s*\.\s*set\s*\(\s*FUNC\s*\(\s*(\w+::\w+)", line)
 		if m:
 			board["port_out"]["abc".index(m.group(1))] = m.group(2)
-		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*\w+::(\w+)\s*\)", line)
+		m = re.search(r"set_addrmap\s*\(\s*AS_PROGRAM\s*,\s*&\s*(\w+)::(\w+)\s*\)", line)
 		if m:
-			board["map"] = m.group(1)
+			qualified = m.group(1) + "::" + m.group(2)
+			board["map"] = qualified if qualified in maps else m.group(2)
 		m = re.search(r"\b(SPG24X|SPG2XX_128|SPG28X)\s*\(\s*config", line)
 		if m:
 			board["sprites"] = {"SPG24X": 256, "SPG2XX_128": 128, "SPG28X": 64}[m.group(1)]
@@ -376,19 +382,36 @@ def board_of(name, configs, maps, base_configs, base_maps, seen=()):
 			board["eeprom"] = EEPROMS[m.group(1)]
 		if re.search(r"\bEEPROM_93C66_16BIT\s*\(", line):
 			board["microwire"] = True
-		if re.search(r"set_pal\s*\(\s*true\s*\)", line):
+		if re.search(r"set_pal\s*\(\s*true\s*\)|set_refresh_hz\s*\(\s*50\s*\)", line):
 			board["pal"] = True
 		if re.search(r"\bNVRAM\s*\(", line):
 			board["nvram"] = True
 	return board
 
 
-def adc_axes(board, text):
+def pedal_port(source, text, ports):
+	"""The most the set's port an ADC channel reads gives if it's a pedal's, directly or through a member
+	reading one (as a pinball plunger is); 0 if it isn't."""
+	for f in ports.get(source, []):
+		if f["type"] == "IPT_PEDAL":
+			return f["mask"]
+		body = re.search(r"::%s\s*\(\s*\)\s*\{([^{}]*)\}" % f["member"], text) if f.get("member") else None
+		real = re.search(r"ioport\s*\(\s*\"(\w+)\"\s*\)", body.group(1)) if body else None
+		if real and any(g["type"] == "IPT_PEDAL" for g in ports.get(real.group(1), [])):
+			return f["mask"]
+	return 0
+
+
+def adc_axes(board, text, ports):
 	"""The ADC channels reading a stick's X and its Y, and those of them turned around: from the type of
 	the input port each reads, directly or through a function (its ioport() or a finder's port)."""
 	finders = dict(re.findall(r"\b(m_\w+)\s*\(\s*\*\s*this\s*,\s*\"(\w+)\"\s*\)", text))
-	x = y = turned = 0
+	x = y = turned = pedal = most = 0
 	for channel, source in board["adc_from"].items():
+		if pedal_port(source, text, ports):
+			pedal |= 1 << channel
+			most = max(most, pedal_port(source, text, ports))
+			continue
 		port = source
 		m = re.search(r"\b%s\s*\(\s*\)\s*\{([^{}]*)\}" % source, text) if source else None
 		if m:
@@ -407,7 +430,7 @@ def adc_axes(board, text):
 			continue
 		if re.search(r"PORT_(INVERT|REVERSE)\b", m.group(1)):
 			turned |= 1 << channel
-	return x, y, turned
+	return x, y, turned, pedal, most
 
 
 def eeprom_wiring(board, text):
@@ -475,6 +498,12 @@ def board_entry(board, maps, base_maps, axes, banked):
 				rom = end + 1
 				mm = re.search(r"\.mirror\s*\(\s*(0x[0-9a-fA-F]+)\s*\)", rest)
 				mirrored = bool(mm) or rom == 0x400000
+			elif re.search(r'\.rom\s*\(\s*\)\s*\.\s*region\s*\(\s*"maincpu"\s*,\s*(0x[0-9a-fA-F]+)', rest) and rom == 0 and \
+					number(re.search(r'region\s*\(\s*"maincpu"\s*,\s*(0x[0-9a-fA-F]+)', rest).group(1)) == start * 2:
+				# the ROM at its own words, below which the chip's registers sit
+				rom, mirrored = end + 1, False
+			elif re.search(r"\.ram\s*\(\s*\)", rest) and ram_words and start == ram + ram_words:
+				ram_words += end - start + 1
 			elif re.search(r"\.ram\s*\(\s*\)", rest) and ram_words == 0:
 				ram, ram_words = start, end - start + 1
 				if 'share("nvram")' in rest and board["nvram"]:
@@ -614,7 +643,7 @@ def main():
 		roms = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
 		blocks = port_blocks(text)
 		configs, maps = config_bodies(text)
-		own = os.path.basename(path).startswith("spg2xx")
+		own = os.path.basename(path).startswith("spg2xx") or os.path.basename(path) == "spg110.cpp"
 		for name, parent, machine, ports, cls, init, flags in entries(text, os.path.basename(path)):
 			entry = ports_entry(resolve_ports(blocks, ports)) if ports in blocks else ((0, 0, 0), (0, 0, 0), ((0xFF, 0),) * 12)
 			if name in RESTING_LOW:
@@ -625,11 +654,14 @@ def main():
 				port_table.append(entry)
 			if own:
 				board = board_of(machine, configs, maps, base_configs, base_maps)
+				# A map the set's own class overrides
+				if board["map"] and cls + "::" + board["map"].split("::")[-1] in maps:
+					board["map"] = cls + "::" + board["map"].split("::")[-1]
 				board["eeprom"] = board["eeprom"] or I2C_REGISTERS.get(cls, 0)
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] or board["microwire"] else (2, 0, 1, 0, 0)
-				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
+				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text, resolve_ports(blocks, ports) if ports in blocks else {}), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
 			else:
-				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1, 0, 0, NO_BANK)
+				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1, 0, 0, NO_BANK)
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -700,13 +732,13 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
-	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, sprites, flags, port, sda, scl, cs, do, bank in board_table:
+	for rom, mirrored, ram, ram_words, eeprom, adc, x, y, turned, pedal, most, sprites, flags, port, sda, scl, cs, do, bank in board_table:
 		how = {"U": "PLUG_LINE_UPPER", "T": "PLUG_LINE_TURNED", "H": "PLUG_LINE_HIGH", "F": "PLUG_LINE_FLIP",
 		       "L": "PLUG_LINE_LATCHED", "R": "PLUG_LINE_RAM", "K": "PLUG_LINE_KEPT"}
 		bank_lines = ", ".join("{%d, %d, %d, %s}" % (p, pin, shift, "|".join(how[c] for c in h) or "0")
 			for p, pin, shift, h in bank)
-		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, %d, %d, {%s}, %s}," % (rom,
-			"true" if mirrored else "false", ram, ram_words, eeprom, port, sda, scl, cs, do, adc, x, y, turned, sprites,
+		out("\t{0x%06x, %s, 0x%06x, 0x%06x, %d, %d, %d, %d, %d, %d, 0x%x, 0x%x, 0x%x, 0x%x, 0x%x, 0x%x, %d, %d, {%s}, %s}," % (rom,
+			"true" if mirrored else "false", ram, ram_words, eeprom, port, sda, scl, cs, do, adc, x, y, turned, pedal, most, sprites,
 			len(bank), bank_lines or "{0}", "|".join(flags) or "0"))
 	out("};")
 	out()

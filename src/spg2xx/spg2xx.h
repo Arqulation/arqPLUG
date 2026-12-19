@@ -25,7 +25,7 @@ struct SpgTick {
 
 enum {
 	SPG_TICK_4096, SPG_TICK_TMB1, SPG_TICK_TMB2, SPG_TICK_TIMER_A, SPG_TICK_TIMER_B, SPG_TICK_SOUND, SPG_TICK_ADC,
-	SPG_TICK_KEYBOARD, SPG_TICKS
+	SPG_TICK_KEYBOARD, SPG_TICK_VIDEO_DMA, SPG_TICKS
 };
 
 // The sound block: 16 channels playing 8-bit, 16-bit or ADPCM samples from memory, each through an
@@ -49,6 +49,7 @@ struct SpgSound {
 	uint16_t channel[0x200], phase[0x200], control[0x400];
 	struct SpgVoice voice[16];
 	uint16_t beatBase;          // samples left to the beat counter's next step
+	bool spg110;                // an SPG110's block (sound.c)
 };
 
 // Everything a save state keeps
@@ -56,6 +57,8 @@ struct SpgState {
 	struct Unsp cpu;
 	uint16_t ram[0x2800];
 	uint16_t video[0x100], scroll[0x100], hcomp[0x100], palette[0x100], sprites[0x400];
+	uint16_t vram[0x1800]; // the SPG110's video memory
+	uint64_t frameStart;   // the clock when the frame began
 	struct SpgSound sound;
 	uint16_t io[0x100], dma[4];
 	struct SpgTick tick[SPG_TICKS];
@@ -111,6 +114,7 @@ struct SpgState {
 
 struct Spg2xx {
 	struct SpgState s;
+	bool spg110;        // an SPG110: the same CPU, ports and timers, with its own video and a smaller map
 	const struct PlugBoard* board;
 	const struct PlugPorts* ports;
 	const uint16_t* rom;
@@ -136,7 +140,8 @@ struct Spg2xx {
 
 // The machine on a set's board with its ROM; false when the board's RAM can't be had
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip);
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip,
+             bool spg110);
 void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);
 // The buttons (Plug's bits) onto the board's ports, and the stick (Plug's) onto its ADC channels
@@ -155,3 +160,15 @@ void spgSoundSample(struct Spg2xx* m);
 bool spgSoundIrq(const struct SpgSound* s);
 bool spgSoundFiq(const struct SpgSound* s);
 void spgSoundLoaded(struct SpgSound* s);
+// The video DMA's done report, hz times a second from now
+void spgDmaTimer(struct Spg2xx* m, uint32_t hz);
+
+// The SPG110's video block (spg110.c): its registers at 0x2000-0x20FF (dot: where the beam is across the
+// line, 0-319), its interrupt, and its picture
+uint16_t spg110Read(struct Spg2xx* m, unsigned r, unsigned dot);
+void spg110Write(struct Spg2xx* m, unsigned r, uint16_t v);
+bool spg110Irq(const struct SpgState* s);
+void spg110Blank(struct SpgState* s, bool on);
+void spg110Position(struct SpgState* s);
+void spg110DmaDone(struct SpgState* s);
+void spg110DrawLine(struct Spg2xx* m, unsigned line);

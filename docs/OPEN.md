@@ -32,8 +32,9 @@ evidence (Arqulators' docs/STRUCTURE.md).
    - One picks its scrolling background's direction from the random-number registers. They step on
      each read here, but no document says how the chip steps them, so the pick isn't checked.
    - One is within 2%: rain particles at a different point in their cycle.
-5. **ADC inputs other than a stick's axes** (pedals, wheels, touch panels, spare pins) rest mid-scale.
-   MAME's input ports may rest some of them elsewhere.
+5. **ADC inputs other than a stick's axes or a pedal** (wheels, touch panels, spare pins) rest
+   mid-scale. MAME's input ports may rest some of them elsewhere. A pedal or plunger rests at 0 and
+   follows the stick or D-pad pulled down.
 6. **Guessed device details.** The flash chip's ID words, the serial chip and flash keeping their
    contents only for one run (not in save states either), the square-wave rates (docs/notes/pulse.md)
    and what the latched bank boards key on (docs/notes/banks.md) aren't from a datasheet or the
@@ -62,6 +63,15 @@ evidence (Arqulators' docs/STRUCTURE.md).
       thinks it may be the camera). It's taken as 256 bytes of memory.
     - The exercise bike's inputs are random in MAME; ours rest at their idle values, and one of its
       cartridges waits on them with a black screen.
+13. **SPG110** (docs/notes/spg110.md). There's no datasheet; everything comes from MAME, which marks
+    every SPG110 set as not working.
+    - The colours come from a model fitted to MAME's measured table, not from the table itself.
+    - The I/O block's interrupt lines, the video DMA's 20 µs and the sound block's 16-bit-only
+      channels are MAME's choices. The line scroll and horizontal compression RAM are kept but not
+      used in the picture, as in MAME.
+    - Against MAME's pictures over 30 seconds, most sets match at every point. Where they part, a
+      random pick differs: a drawing game's colours, an animation, a pinball demo's ball, a tennis
+      demo's camera.
 
 ## Decided
 
