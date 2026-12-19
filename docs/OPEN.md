@@ -72,6 +72,24 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - Against MAME's pictures over 30 seconds, most sets match at every point. Where they part, a
       random pick differs: a drawing game's colours, an animation, a pinball demo's ball, a tennis
       demo's camera.
+14. **GPL16250** (docs/notes/gpl16250.md). The GPL162002A/003A guide covers the system blocks this chip
+    shares with it; the picture unit and the board wiring come from MAME.
+    - The machine is timed against a fixed 96 MHz, the CPU's top speed. The cycles an instruction takes
+      at a slower clock are a multiple of that.
+    - The system DMA runs at once. Its external-request mode isn't done.
+    - The sound block's interrupts go to IRQ4, as MAME has it. MAME never raises them, and nothing has
+      been checked against a reference.
+    - `0x78fb` bit 8 turns over on each read, as in MAME. The guide doesn't have this register.
+    - RTC flags set only when their interrupt is enabled. The guide doesn't say either way.
+    - The SPI bus has nothing on it, so reads give `0xff`. Some boards have an accelerometer there,
+      which MAME feeds with random values.
+    - Sprite blend levels use their 6-bit value out of 63; MAME halves it to 5 bits. The 2.5D sprite
+      mode draws sprites flat, as MAME does.
+    - One handheld board takes its sprite colours from the first 256 even with `0x703a` bit 0 set, as
+      MAME has it; nothing in its registers says why.
+    - SDRAM sits on CS1 only on the boards MAME gives a ROM and RAM. The other boards see the ROM
+      repeating across the whole chip-select space.
+    - The sets that boot from NAND or SPI flash through the chip's internal ROM don't load yet.
 
 ## Decided
 

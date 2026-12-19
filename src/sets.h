@@ -87,6 +87,8 @@ enum {
 	PLUG_BOARD_CUSTOM = 1 << 2,    // its map does more than a ROM window and RAM
 	PLUG_BOARD_FLASH = 1 << 3,     // its program is in AMD-style flash, which the game writes
 	PLUG_BOARD_MICROWIRE = 1 << 4, // its EEPROM is a 93C66 on four lines, not I2C
+	PLUG_BOARD_SPRITES_LOW = 1 << 5, // GPL16250: sprites ignore the palette control's upper-bank bit
+	PLUG_BOARD_CS1_RAM = 1 << 6,     // GPL16250: RAM of ramWords on chip select 1
 };
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the

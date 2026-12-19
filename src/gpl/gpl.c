@@ -1,0 +1,729 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "gpl.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+// The machine's clock, 96 MHz, the most the CPU runs at (the GPL162002A/003A guide, page 15). A slower
+// CPU clock takes that many more of these cycles for each of its own (gplClockSet).
+enum { CLOCK = 96000000 };
+
+// The system registers by their address less 0x7800, named as the GPL162002A/003A guide names them
+enum {
+	SYS_CLOCK = 0x07, SYS_STATE = 0x0F, SYS_PLLN = 0x17,        // P_Clock_Ctrl, P_State, P_PLLN
+	SYS_CACHE = 0x19,                                           // the cache's control (not in the guide)
+	SYS_DAC_PGA = 0xFB,                                         // not in the guide either
+	SYS_BANK = 0x10,                                            // P_BankSwitch_Ctrl (MAME's lead)
+	SYS_MCS0 = 0x20,                                            // P_MCS0_Ctrl to P_MCS4_Ctrl
+	SYS_IOA = 0x60, SYS_IOB = 0x68, SYS_IOC = 0x70, SYS_IOD = 0x78, SYS_IOE = 0x80, // data, buffer, dir, attrib
+	SYS_INT1 = 0xA0, SYS_INT2 = 0xA1,                           // P_INT_Status1, 2
+	SYS_TB_A = 0xB0, SYS_TB_B = 0xB1, SYS_TB_C = 0xB2, SYS_TB_RESET = 0xB8,
+	SYS_DMA = 0x280, SYS_DMA_INT = 0x2BF,                       // four channels of eight, P_DMA_INT
+	SYS_SEC = 0x120, SYS_MIN = 0x121, SYS_HOUR = 0x122,        // the RTC (guide chapter 9)
+	SYS_ALARM_SEC = 0x124, SYS_ALARM_MIN = 0x125, SYS_ALARM_HOUR = 0x126,
+	SYS_RTC_CTRL = 0x134, SYS_RTC_STS = 0x135, SYS_RTC_INT = 0x136, SYS_RTC_BUSY = 0x137,
+	SYS_SPI_CTRL = 0x140, SYS_SPI_TX_STS = 0x141, SYS_SPI_TX = 0x142, SYS_SPI_RX_STS = 0x143, SYS_SPI_RX = 0x144,
+	SYS_SPI_MISC = 0x145,                                       // the SPI controller (guide chapter 14)
+};
+
+// The picture unit's registers by their address less 0x7000 (MAME's names for them, from GeneralPlus's
+// documents)
+enum {
+	V_LINE = 0x38, V_PAL_CTRL = 0x3A, V_IRQ_EN = 0x62, V_IRQ_STS = 0x63, V_DMA_SRC = 0x70, V_DMA_DST = 0x71,
+	V_DMA_SIZE = 0x72, V_FB_GO = 0x7C, V_RAM_BANK = 0x7E, V_PPU = 0x7F, V_RANDOM = 0xE0,
+};
+
+static void tickSet(struct GplState* s, unsigned which, uint32_t hz) {
+	if (!hz) {
+		s->tick[which].period = 0;
+		return;
+	}
+	s->tick[which].period = ((uint64_t) CLOCK << 16) / hz;
+	s->tick[which].next = (s->clock << 16) + s->tick[which].period;
+	s->tickArmed = true;
+}
+
+// A time base's rate from its control register: TimeBaseA 1, 2 or 4 Hz, B 8 to 64 Hz, C 128 to 1024 Hz
+// (guide chapter 8), 0 when it's off
+static uint32_t timeBaseHz(unsigned which, uint16_t ctrl) {
+	unsigned const sel = ctrl & 3;
+	if (!(ctrl & 0x2000) || (which == 0 && !sel)) {
+		return 0;
+	}
+	static uint16_t const base[3] = { 1, 8, 128 };
+	return (uint32_t) base[which] << (which == 0 ? sel - 1 : sel);
+}
+
+static void timeBaseWrite(struct GplState* s, unsigned which, uint16_t v) {
+	uint16_t* const r = &s->sys[SYS_TB_A + which];
+	// The flag clears with a 1 written to it
+	uint16_t const flag = (uint16_t) (*r & 0x8000 & ~v);
+	uint32_t const before = timeBaseHz(which, *r);
+	*r = (uint16_t) (flag | (v & 0x7FFF));
+	uint32_t const hz = timeBaseHz(which, *r);
+	if (hz != before) {
+		tickSet(s, GPL_TICK_TB_A + which, hz);
+	}
+}
+
+// The RTC runs from 32768 Hz; here it steps at 2048 Hz, its scheduler's fastest, while RTCEN is set
+static void rtcWrite(struct GplState* s, uint16_t v) {
+	bool const was = s->sys[SYS_RTC_CTRL] & 0x8000;
+	s->sys[SYS_RTC_CTRL] = v;
+	if ((v & 0x8000) && !was) {
+		s->rtcCount = 0;
+		tickSet(s, GPL_TICK_RTC, 2048);
+	} else if (!(v & 0x8000)) {
+		tickSet(s, GPL_TICK_RTC, 0);
+	}
+}
+
+// A flag sets only when its interrupt is enabled (the guide doesn't say)
+static void rtcFlag(struct GplState* s, uint16_t flag) {
+	s->sys[SYS_RTC_STS] |= flag & s->sys[SYS_RTC_INT];
+}
+
+static void rtcStep(struct GplState* s) {
+	uint16_t const ctrl = s->sys[SYS_RTC_CTRL];
+	s->rtcCount = (s->rtcCount + 1) & 2047;
+	// The scheduler: 16 Hz to 2048 Hz by SCHSEL
+	if ((ctrl & 0x100) && !(s->rtcCount & (127u >> (ctrl & 7)))) {
+		rtcFlag(s, 0x100);
+	}
+	if (!(ctrl & 0x200) || (s->rtcCount & 1023)) {
+		return;
+	}
+	rtcFlag(s, 1);
+	if (s->rtcCount) {
+		return;
+	}
+	rtcFlag(s, 2);
+	if (++s->sys[SYS_SEC] >= 60) {
+		s->sys[SYS_SEC] = 0;
+		rtcFlag(s, 4);
+		if (++s->sys[SYS_MIN] >= 60) {
+			s->sys[SYS_MIN] = 0;
+			rtcFlag(s, 8);
+			if (++s->sys[SYS_HOUR] >= 24) {
+				s->sys[SYS_HOUR] = 0;
+			}
+		}
+	}
+	if ((ctrl & 0x400) && s->sys[SYS_SEC] == s->sys[SYS_ALARM_SEC] && s->sys[SYS_MIN] == s->sys[SYS_ALARM_MIN] &&
+	    s->sys[SYS_HOUR] == s->sys[SYS_ALARM_HOUR]) {
+		rtcFlag(s, 0x400);
+	}
+}
+
+// The SPI controller as master: a byte written goes out at once and the one read back joins the receive
+// FIFO. Nothing is on the bus, so that's 0xFF (the guide doesn't say), or the byte sent in loop-back mode.
+static void spiSend(struct GplState* s, uint8_t v) {
+	uint16_t const ctrl = s->sys[SYS_SPI_CTRL];
+	if (!(ctrl & 0x8000) || (ctrl & 0x100)) {
+		return;
+	}
+	uint8_t const in = (ctrl & 0x2000) ? v : 0xFF;
+	if (s->spiRxCount == 8) {
+		s->sys[SYS_SPI_RX_STS] |= 0x100;
+		if (!(s->sys[SYS_SPI_MISC] & 0x200)) {
+			return;
+		}
+		s->spiRx[(s->spiRxAt + 7) & 7] = in;
+		return;
+	}
+	s->spiRx[(s->spiRxAt + s->spiRxCount++) & 7] = in;
+}
+
+// The transmit FIFO is always empty here, so its flag is up; the receive flag is up once the FIFO holds more
+// than RXFLEV bytes. With SMART set both follow the levels, else they stay until cleared.
+static void spiFlags(struct GplState* s, bool sent) {
+	bool const smart = s->sys[SYS_SPI_MISC] & 0x100;
+	bool const rx = s->spiRxCount > (s->sys[SYS_SPI_RX_STS] >> 4 & 7);
+	if (smart || sent) {
+		s->sys[SYS_SPI_TX_STS] |= 0x8000;
+	}
+	if (smart) {
+		s->sys[SYS_SPI_RX_STS] = (uint16_t) ((s->sys[SYS_SPI_RX_STS] & 0x7FFF) | (rx ? 0x8000 : 0));
+	} else if (rx) {
+		s->sys[SYS_SPI_RX_STS] |= 0x8000;
+	}
+}
+
+static bool gplSoundIrq(const struct SpgSound* s);
+static bool gplSoundFiq(const struct SpgSound* s);
+
+// The IRQ lines: PPU (IRQ5), TimeBaseA and B and the RTC's events (IRQ7), TimeBaseC and the scheduler (IRQ6)
+static unsigned gplIrq(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	unsigned lines = 0;
+	if (s->videoIrq & s->video[V_IRQ_EN]) {
+		lines |= 1u << 5;
+	}
+	for (unsigned ch = 0; ch < 4; ch++) {
+		if ((s->sys[SYS_DMA_INT] >> ch & 1) && (s->sys[SYS_DMA + ch * 8] & 0x100)) {
+			lines |= 1u << 3;
+		}
+	}
+	// The sound block's beat counter and channels, on IRQ4 with the timers (MAME's lead)
+	if (gplSoundIrq(&s->sound) || gplSoundFiq(&s->sound)) {
+		lines |= 1u << 4;
+	}
+	for (unsigned i = 0; i < 3; i++) {
+		uint16_t const tb = s->sys[SYS_TB_A + i];
+		if ((tb & 0xC000) == 0xC000) {
+			lines |= 1u << (i == 2 ? 6 : 7);
+		}
+	}
+	if ((s->sys[SYS_SPI_TX_STS] & 0xC000) == 0xC000 || (s->sys[SYS_SPI_RX_STS] & 0xC000) == 0xC000) {
+		lines |= 1u << 3;
+	}
+	if (s->sys[SYS_RTC_STS] & 0x100) {
+		lines |= 1u << 6;
+	}
+	if (s->sys[SYS_RTC_STS] & 0x40F) {
+		lines |= 1u << 7;
+	}
+	return lines;
+}
+
+static bool gplFiq(struct Gpl* m) {
+	(void) m;
+	return false;
+}
+
+// Where the chip-select space's word a falls on a board with RAM on chip select 1: the devices follow
+// each other, each (CSnSIZE + 1) * 64K words from bits 15-8 of P_MCSn_Ctrl (guide chapter 3); NULL past CS1
+static uint16_t* csRamAt(const struct Gpl* m, uint32_t a, bool* rom) {
+	uint32_t const cs0 = ((uint32_t) (m->s.sys[SYS_MCS0] >> 8) + 1) << 16;
+	uint32_t const cs1 = ((uint32_t) (m->s.sys[SYS_MCS0 + 1] >> 8) + 1) << 16;
+	*rom = a < cs0;
+	if (*rom || a - cs0 >= cs1) {
+		return NULL;
+	}
+	return &m->csRam[(a - cs0) & (m->board->ramWords - 1)];
+}
+
+// A word of the chip-select space: the ROM, repeating, and any RAM on chip select 1
+uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
+	if (m->csRam) {
+		bool rom;
+		uint16_t const* const at = csRamAt(m, a, &rom);
+		if (!rom) {
+			return at ? *at : 0;
+		}
+	}
+	uint32_t const w = a & m->romMask;
+	return w < m->romWords ? m->rom[w] : 0;
+}
+#define csRead gplCsRead
+
+static void csWrite(struct Gpl* m, uint32_t a, uint16_t v) {
+	if (m->csRam) {
+		bool rom;
+		uint16_t* const at = csRamAt(m, a, &rom);
+		if (at) {
+			*at = v;
+		}
+	}
+}
+
+static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
+	struct GplState* const s = &m->s;
+	unsigned const base = SYS_IOA + port * 8;
+	if (r == 0) {
+		// Data: what the pins carry, the outputs driving theirs
+		uint16_t const dir = s->sys[base + 2];
+		uint16_t const pins = port < 3 ? m->pins[port] : 0xFFFF;
+		return (uint16_t) ((s->sys[base + 1] & dir) | (pins & ~dir));
+	}
+	return s->sys[base + r];
+}
+
+// The CPU's clock from P_Clock_Ctrl (guide page 15): 12 MHz until FAST is set, then P_PLLN times 3 MHz
+// (page 17), divided by 2 to the CLKDIV; 32768 Hz with C32K. Kept as how many machine cycles each of the
+// CPU's takes.
+static void clockSet(struct GplState* s) {
+	uint16_t const ctrl = s->sys[SYS_CLOCK];
+	uint32_t hz = 12000000;
+	if (ctrl & 0x4000) {
+		hz = 32768;
+	} else if (ctrl & 0x8000) {
+		unsigned const mhz = (s->sys[SYS_PLLN] & 0x7F) * 3u;
+		hz = (mhz < 12 ? 12 : mhz > 96 ? 96 : mhz) * 1000000u;
+	}
+	hz >>= ctrl & 7;
+	s->cycleScale = (uint16_t) ((CLOCK + hz / 2) / hz);
+}
+
+static uint16_t sysRead(struct Gpl* m, unsigned r) {
+	struct GplState* const s = &m->s;
+	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && (r & 7) < 5) {
+		return portRead(m, (r - SYS_IOA) >> 3, r & 7);
+	}
+	switch (r) {
+	case SYS_DAC_PGA:
+		// Bit 8 is waited on to go 1 and then 0 after the DAC's control is written; nothing says what it
+		// follows, so it turns over at each read (MAME's lead)
+		s->sys[SYS_DAC_PGA] ^= 0x100;
+		return s->sys[SYS_DAC_PGA];
+	case SYS_CACHE:
+		// Bit 1 starts the cache's clearing and reads 1 until it's done, which here is at once
+		return s->sys[SYS_CACHE] & (uint16_t) ~2;
+	case SYS_STATE:
+		// The power state: slow (1), fast (2) or 32768 Hz (3); a clock change takes no time here
+		return (s->sys[SYS_CLOCK] & 0x4000) ? 3 : (s->sys[SYS_CLOCK] & 0x8000) ? 2 : 1;
+	case SYS_RTC_BUSY:
+		// The clock's registers take writes at once here
+		return 0;
+	case SYS_SPI_RX_STS:
+		return (uint16_t) ((s->sys[r] & 0xC1F0) | (s->spiRxCount == 8 ? 0x200 : 0) | (s->spiRxCount & 7));
+	case SYS_SPI_RX: {
+		if (!s->spiRxCount) {
+			return 0;
+		}
+		uint8_t const v = s->spiRx[s->spiRxAt];
+		s->spiRxAt = (s->spiRxAt + 1) & 7;
+		s->spiRxCount--;
+		spiFlags(s, false);
+		return v;
+	}
+	case SYS_SPI_MISC:
+		// Never busy, the transmit FIFO empty
+		return (uint16_t) ((s->sys[r] & 0x300) | (s->spiRxCount == 8 ? 8 : 0) | (s->spiRxCount ? 4 : 0) | 3);
+	case SYS_INT1:
+		// P_INT_Status1 (guide page 52): of its sources only the DMA's (bit 2) is here
+		return (s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0;
+	case SYS_INT2: {
+		// P_INT_Status2: the time bases' flags, TMBAIF to TMBCIF in bits 8-10, and the RTC's: SCHIF, ALMIF
+		// and HMSIF in bits 2-0
+		uint16_t const rtc = s->sys[SYS_RTC_STS];
+		uint16_t v = (uint16_t) ((rtc & 0x100 ? 4 : 0) | (rtc & 0x400 ? 2 : 0) | (rtc & 0xF ? 1 : 0));
+		for (unsigned i = 0; i < 3; i++) {
+			v |= (uint16_t) ((s->sys[SYS_TB_A + i] >> 15) << (8 + i));
+		}
+		return v;
+	}
+	}
+	return s->sys[r];
+}
+
+static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v);
+
+// The system DMA's word addresses: the CPU's own below 0x20000, the chip-select space from there (MAME's lead)
+static uint16_t dmaRead(struct Gpl* m, uint32_t a) {
+	return a < 0x20000 ? gplBusRead(m, a) : csRead(m, a - 0x20000);
+}
+
+static void dmaWrite(struct Gpl* m, uint32_t a, uint16_t v) {
+	if (a < 0x20000) {
+		gplWrite(m, a, v);
+	} else {
+		csWrite(m, a - 0x20000, v);
+	}
+}
+
+static void soundOut(struct Gpl* m, int16_t left, int16_t right) {
+	if (m->soundFrames < m->soundMax) {
+		m->sound[2 * m->soundFrames] = left;
+		m->sound[2 * m->soundFrames + 1] = right;
+		m->soundFrames++;
+	}
+}
+
+// The sound block reads memory as the DMA does
+#define SOUND_NAME(x) gplSound##x
+#define SOUND_API static
+#define SOUND_BUS struct Gpl
+#define SOUND_STATE(m) (&(m)->s.sound)
+#define SOUND_READ(m, a) dmaRead(m, (a) & 0x3FFFFF)
+#define SOUND_OUT(m, l, r) soundOut(m, l, r)
+#define SOUND_CHANNELS 32
+#include "../spg2xx/sound.inc"
+
+// A software-mode transfer (the GPL162002A/003A guide, chapter 19, whose DMA sits at 0x7B80): it runs while
+// the channel is on and the count isn't 0, and is done here at once. The count is of reads, or of writes
+// with WRITEREQ; a byte side takes two of them for each word. Requests from the peripherals (external
+// mode) aren't followed.
+static void dmaRun(struct Gpl* m, unsigned ch) {
+	struct GplState* const s = &m->s;
+	uint16_t* const d = &s->sys[SYS_DMA + ch * 8];
+	uint16_t const ctrl = d[0];
+	uint32_t count = d[3] | (uint32_t) (d[6] & 0x3FF) << 16;
+	if (!(ctrl & 1) || (ctrl & 4) || !count) {
+		return;
+	}
+	uint32_t src = d[1] | (uint32_t) (d[4] & 0x3FF) << 16, dst = d[2] | (uint32_t) (d[5] & 0x3FF) << 16;
+	int const srcStep = (ctrl & 0x80) ? 0 : (ctrl & 0x20) ? -1 : 1;
+	int const dstStep = (ctrl & 0x40) ? 0 : (ctrl & 0x10) ? -1 : 1;
+	unsigned const per = (ctrl & ((ctrl & 0x8000) ? 0x2000 : 0x1000)) ? 2 : 1;
+	for (uint32_t n = (count + per - 1) / per; n; n--) {
+		dmaWrite(m, dst & 0x3FFFFFF, dmaRead(m, src & 0x3FFFFFF));
+		src += (uint32_t) srcStep;
+		dst += (uint32_t) dstStep;
+	}
+	d[1] = (uint16_t) src;
+	d[4] = (uint16_t) (src >> 16 & 0x3FF);
+	d[2] = (uint16_t) dst;
+	d[5] = (uint16_t) (dst >> 16 & 0x3FF);
+	d[3] = d[6] = 0;
+	s->sys[SYS_DMA_INT] |= (uint16_t) (1u << ch);
+}
+
+static void dmaWriteReg(struct Gpl* m, unsigned r, uint16_t v) {
+	struct GplState* const s = &m->s;
+	unsigned const ch = (r - SYS_DMA) >> 3, k = r & 7;
+	if (k == 0 && (v & 0x200)) {
+		// Software reset: the channel's registers back to 0
+		memset(&s->sys[SYS_DMA + ch * 8], 0, 8 * sizeof s->sys[0]);
+		return;
+	}
+	// BS (bit 1) and DBF (bit 3) only read
+	s->sys[r] = k == 0 ? (uint16_t) (v & ~0xA) : v;
+	if (k == 0 || k == 3 || k == 6) {
+		dmaRun(m, ch);
+	}
+}
+
+static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
+	struct GplState* const s = &m->s;
+	if (r >= SYS_DMA && r < SYS_DMA + 0x20) {
+		dmaWriteReg(m, r, v);
+		return;
+	}
+	switch (r) {
+	case SYS_DMA_INT:
+		s->sys[r] &= (uint16_t) ~v;
+		return;
+	case SYS_INT1:
+	case SYS_INT2:
+		// The flags clear at their own sources here
+		return;
+	case SYS_TB_A:
+	case SYS_TB_B:
+	case SYS_TB_C:
+		timeBaseWrite(s, r - SYS_TB_A, v);
+		return;
+	case SYS_SPI_CTRL:
+		if (v & 0x800) {
+			s->spiRxAt = s->spiRxCount = 0;
+		}
+		s->sys[r] = v & (uint16_t) ~0x800;
+		return;
+	case SYS_SPI_TX_STS:
+		s->sys[r] = (uint16_t) ((s->sys[r] & 0x8000 & ~v) | (v & 0x40F0));
+		spiFlags(s, false);
+		return;
+	case SYS_SPI_RX_STS:
+		s->sys[r] = (uint16_t) ((s->sys[r] & 0x8100 & ~v) | (v & 0x40F0));
+		spiFlags(s, false);
+		return;
+	case SYS_SPI_TX:
+		spiSend(s, (uint8_t) v);
+		spiFlags(s, true);
+		return;
+	case SYS_SPI_MISC:
+		s->sys[r] = v & 0x300;
+		return;
+	case SYS_RTC_CTRL:
+		rtcWrite(s, v);
+		return;
+	case SYS_RTC_STS:
+		s->sys[r] &= (uint16_t) ~v;
+		return;
+	case SYS_SEC:
+	case SYS_MIN:
+	case SYS_ALARM_SEC:
+	case SYS_ALARM_MIN:
+		s->sys[r] = v & 0x3F;
+		return;
+	case SYS_HOUR:
+	case SYS_ALARM_HOUR:
+		s->sys[r] = v & 0x1F;
+		return;
+	case SYS_TB_RESET:
+		for (unsigned i = 0; i < 3; i++) {
+			tickSet(s, GPL_TICK_TB_A + i, timeBaseHz(i, s->sys[SYS_TB_A + i]));
+		}
+		return;
+	case SYS_CLOCK:
+	case SYS_PLLN:
+		s->sys[r] = v;
+		clockSet(s);
+		return;
+	}
+	s->sys[r] = v;
+}
+
+static uint16_t videoRead(struct Gpl* m, unsigned r) {
+	struct GplState* const s = &m->s;
+	switch (r) {
+	case V_LINE:
+		return s->line;
+	case V_IRQ_STS:
+		return s->videoIrq;
+	case V_DMA_SIZE:
+		return 0;
+	case V_FB_GO:
+		return 0x8000;
+	case V_RANDOM:
+		s->video[V_RANDOM] = (uint16_t) (s->video[V_RANDOM] * 25173u + 13849u);
+		return s->video[V_RANDOM] & 0x7FFF;
+	}
+	return s->video[r];
+}
+
+static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
+	struct GplState* const s = &m->s;
+	switch (r) {
+	case V_IRQ_STS:
+		s->videoIrq &= (uint16_t) ~v;
+		return;
+	case V_DMA_SIZE: {
+		// Sprite DMA: size + 1 words from the source into the sprite memory at the destination
+		unsigned const dst = s->video[V_DMA_DST] & 0x3FF, n = (v & 0x3FF) + 1u;
+		for (unsigned i = 0; i < n && dst + i < 0x400; i++) {
+			gplWrite(m, 0x7400 + dst + i, gplBusRead(m, (uint16_t) (s->video[V_DMA_SRC] + i)));
+		}
+		s->videoIrq |= 4;
+		return;
+	}
+	}
+	s->video[r] = v;
+}
+
+uint16_t gplBusRead(struct Gpl* m, uint32_t a) {
+	struct GplState* const s = &m->s;
+	a &= 0x3FFFFF;
+	if (a < 0x7000) {
+		return s->ram[a];
+	}
+	if (a < 0x8000) {
+		switch (a >> 8 & 0xF) {
+		case 0:
+			return videoRead(m, a & 0xFF);
+		case 1:
+			return s->rowScroll[a & 0xFF];
+		case 2:
+			return s->rowZoom[a & 0xFF];
+		case 3:
+			return s->palette[(s->video[V_PAL_CTRL] >> 2 & 3) << 8 | (a & 0xFF)];
+		case 4: case 5: case 6: case 7:
+			return s->sprites[(s->video[V_RAM_BANK] & 1) << 10 | (a & 0x3FF)];
+		}
+		if (a >= 0x7C00) {
+			return gplSoundRead(m, a - 0x7C00);
+		}
+		if (a >= 0x7B80 && a < 0x7BC0) {
+			return gplSoundRead(m, 0x400 + (a - 0x7B80));
+		}
+		return sysRead(m, a - 0x7800);
+	}
+	if (a < 0x10000) {
+		// Booted from the chip selects, the upper half of page 0 shows that space's same words
+		return csRead(m, a);
+	}
+	if (a < 0x20000) {
+		return 0;
+	}
+	if (a < 0x200000) {
+		return csRead(m, a - 0x20000);
+	}
+	return csRead(m, (s->sys[SYS_BANK] & 0x3Fu) * 0x200000 + (a - 0x200000) - 0x20000);
+}
+
+static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v) {
+	struct GplState* const s = &m->s;
+	a &= 0x3FFFFF;
+	if (a < 0x7000) {
+		s->ram[a] = v;
+		return;
+	}
+	if (a >= 0x8000) {
+		if (a < 0x10000) {
+			csWrite(m, a, v);
+		} else if (a >= 0x200000) {
+			csWrite(m, (s->sys[SYS_BANK] & 0x3Fu) * 0x200000 + (a - 0x200000) - 0x20000, v);
+		} else if (a >= 0x20000) {
+			csWrite(m, a - 0x20000, v);
+		}
+		return;
+	}
+	switch (a >> 8 & 0xF) {
+	case 0:
+		videoWrite(m, a & 0xFF, v);
+		return;
+	case 1:
+		s->rowScroll[a & 0xFF] = v;
+		return;
+	case 2:
+		s->rowZoom[a & 0xFF] = v;
+		return;
+	case 3:
+		s->palette[(s->video[V_PAL_CTRL] >> 2 & 3) << 8 | (a & 0xFF)] = v;
+		return;
+	case 4: case 5: case 6: case 7:
+		s->sprites[(s->video[V_RAM_BANK] & 1) << 10 | (a & 0x3FF)] = v;
+		return;
+	}
+	if (a >= 0x7C00) {
+		gplSoundWrite(m, a - 0x7C00, v);
+	} else if (a >= 0x7B80 && a < 0x7BC0) {
+		gplSoundWrite(m, 0x400 + (a - 0x7B80), v);
+	} else {
+		sysWrite(m, a - 0x7800, v);
+	}
+}
+
+#define UNSP_NAME(x) gplCpu##x
+#define UNSP_BUS struct Gpl
+#define UNSP_READ(m, a) gplBusRead(m, a)
+#define UNSP_WRITE(m, a, v) gplWrite(m, a, v)
+#define UNSP_FIQ(m) gplFiq(m)
+#define UNSP_IRQ(m) gplIrq(m)
+#define UNSP_ISA 20
+#include "../unsp/unsp.inc"
+
+static void ticked(struct Gpl* m, unsigned which) {
+	struct GplState* const s = &m->s;
+	switch (which) {
+	case GPL_TICK_TB_A:
+	case GPL_TICK_TB_B:
+	case GPL_TICK_TB_C:
+		s->sys[SYS_TB_A + which - GPL_TICK_TB_A] |= 0x8000;
+		break;
+	case GPL_TICK_SOUND:
+		gplSoundSample(m);
+		break;
+	case GPL_TICK_RTC:
+		rtcStep(s);
+		break;
+	}
+}
+
+static void runTo(struct Gpl* m, uint64_t until) {
+	struct GplState* const s = &m->s;
+	while (s->clock < until) {
+		uint64_t next = until;
+		for (unsigned i = 0; i < GPL_TICKS; i++) {
+			if (s->tick[i].period) {
+				uint64_t const at = (s->tick[i].next + 0xFFFF) >> 16;
+				if (at < next) {
+					next = at;
+				}
+			}
+		}
+		s->tickArmed = false;
+		while (s->clock < next && !s->tickArmed) {
+			s->clock += (uint64_t) gplCpuStep(m, &s->cpu) * s->cycleScale;
+		}
+		for (unsigned i = 0; i < GPL_TICKS; i++) {
+			struct GplTick* const t = &s->tick[i];
+			while (t->period && t->next <= s->clock << 16) {
+				t->next += t->period;
+				ticked(m, i);
+			}
+		}
+	}
+}
+
+bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
+             const struct PlugPorts* ports) {
+	memset(m, 0, sizeof *m);
+	m->board = board;
+	m->ports = ports;
+	m->rom = rom;
+	m->romWords = words;
+	uint32_t size = 1;
+	while (size < words && size < 0x8000000) {
+		size <<= 1;
+	}
+	m->romMask = size - 1;
+	memcpy(m->pins, ports->idle, sizeof m->pins);
+	m->width = 320;
+	m->height = 240;
+	if (board->flags & PLUG_BOARD_CS1_RAM) {
+		m->csRam = calloc(board->ramWords, sizeof *m->csRam);
+		if (!m->csRam) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void gplFree(struct Gpl* m) {
+	free(m->csRam);
+	m->csRam = NULL;
+}
+
+void gplReset(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	uint64_t const clock = s->clock;
+	memset(s, 0, sizeof *s);
+	s->clock = clock;
+	// TimeBaseA is on after reset (guide page 80), and the CPU runs at 12 MHz, P_PLLN at 16 (page 17)
+	s->sys[SYS_TB_A] = 0x2000;
+	s->sys[SYS_PLLN] = 0x10;
+	clockSet(s);
+	s->video[V_RANDOM] = 0x1418;
+	gplSoundReset(&s->sound);
+	// The sound block mixes at 70312.5 Hz, as the SPG2xx's does
+	s->tick[GPL_TICK_SOUND].period = ((uint64_t) CLOCK << 17) / 140625;
+	s->tick[GPL_TICK_SOUND].next = (s->clock << 16) + s->tick[GPL_TICK_SOUND].period;
+	gplCpuReset(m, &s->cpu);
+}
+
+void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
+	(void) stick;
+	memcpy(m->pins, m->ports->idle, sizeof m->pins);
+	for (unsigned i = 0; i < 12; i++) {
+		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
+			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
+		}
+	}
+}
+
+size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soundMax) {
+	struct GplState* const s = &m->s;
+	m->picture = picture;
+	m->sound = sound;
+	m->soundMax = soundMax;
+	m->soundFrames = 0;
+	uint64_t const start = s->clock;
+	s->frameStart = start;
+	bool const vga = s->video[V_PPU] & 0x10;
+	unsigned const lines = vga ? 525 : 262;
+	m->width = vga ? 640 : 320;
+	m->height = vga ? 480 : 240;
+	for (unsigned line = 0; line < lines; line++) {
+		s->line = (uint16_t) line;
+		if (line == m->height) {
+			s->videoIrq |= 1;
+		}
+		runTo(m, start + (uint64_t) CLOCK * (line + 1) / (60u * lines));
+		if (line < m->height) {
+			gplDrawLine(m, line);
+		}
+	}
+	return m->soundFrames;
+}
+
+void gplLoaded(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	gplCpuLoaded(&s->cpu);
+	gplSoundLoaded(&s->sound);
+	if (s->line >= 525) {
+		s->line = 0;
+	}
+	clockSet(s);
+	for (unsigned i = 0; i < GPL_TICKS; i++) {
+		uint64_t const now = s->clock << 16;
+		if (s->tick[i].period && s->tick[i].period < (uint64_t) 16 << 16) {
+			s->tick[i].period = 0;
+		}
+		if (s->tick[i].period && s->tick[i].next + ((uint64_t) CLOCK << 16) < now) {
+			s->tick[i].next = now + s->tick[i].period;
+		}
+	}
+}

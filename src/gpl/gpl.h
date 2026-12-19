@@ -1,0 +1,76 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "../sets.h"
+#include "../spg2xx/spg2xx.h"
+#include "../unsp/unsp.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// GeneralPlus's GPL16250: the µ'nSP 2.0 with a picture unit like the SPG2xx's (four layers, wider
+// addresses), the system registers GeneralPlus's GPL162002A/003A guide documents, and the ROM on its chip
+// selects. docs/notes/gpl16250.md has the registers.
+
+// The picture: 320 by 240 of 262 lines, or with VGA_EN set in P_PPU_Ctrl 640 by 480 of 525
+enum { GPL_MAX_WIDTH = 640, GPL_MAX_HEIGHT = 480 };
+
+// Fixed-point times of the periodic sources, in CPU cycles times 65536
+struct GplTick {
+	uint64_t next, period; // period 0: stopped
+};
+
+enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICKS };
+
+// Everything a save state keeps
+struct GplState {
+	struct Unsp cpu;
+	uint16_t ram[0x7000];
+	uint16_t video[0x100], rowScroll[0x100], rowZoom[0x100];
+	uint16_t palette[0x400]; // four banks of 256, the CPU's picked by P_Palette_Control
+	uint16_t sprites[0x800]; // two banks of 0x400, the CPU's picked by P_PPU_RAM_Bank
+	uint16_t sys[0x800];     // 0x7800-0x7FFF as written
+	uint16_t videoIrq;       // P_PPU_IRQ_STS
+	struct SpgSound sound;   // the SPG2xx's sound block (spg2xx/sound.inc)
+	struct GplTick tick[GPL_TICKS];
+	uint16_t line;
+	uint16_t rtcCount; // the RTC's 2048 Hz steps into the second
+	uint8_t spiRx[8], spiRxAt, spiRxCount; // the SPI controller's receive FIFO
+	uint64_t clock;      // CPU cycles since power on
+	uint64_t frameStart; // the clock when the frame began
+	uint16_t cycleScale; // machine cycles to each of the CPU's
+	bool tickArmed;
+};
+
+struct Gpl {
+	struct GplState s;
+	const struct PlugBoard* board;
+	const struct PlugPorts* ports;
+	const uint16_t* rom;
+	uint32_t romWords;
+	uint32_t romMask; // the ROM's words (to a power of two) less one
+	uint16_t pins[3]; // what the board puts on ports A, B and C
+	uint16_t* csRam;  // the board's RAM on chip select 1, if it has any
+	uint16_t lineBuffer[GPL_MAX_WIDTH];
+	uint32_t* picture; // width by height
+	unsigned width, height;
+	int16_t* sound;
+	size_t soundFrames, soundMax;
+};
+
+bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
+             const struct PlugPorts* ports);
+void gplFree(struct Gpl* m);
+void gplReset(struct Gpl* m);
+void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]);
+// Runs a frame into picture (width by height, as the frame left them) and gives the stereo frames of sound made
+size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soundMax);
+void gplLoaded(struct Gpl* m);
+
+// video.c
+uint16_t gplBusRead(struct Gpl* m, uint32_t a);
+uint16_t gplCsRead(const struct Gpl* m, uint32_t a);
+void gplDrawLine(struct Gpl* m, unsigned line);

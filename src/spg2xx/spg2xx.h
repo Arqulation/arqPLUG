@@ -28,7 +28,7 @@ enum {
 	SPG_TICK_KEYBOARD, SPG_TICK_VIDEO_DMA, SPG_TICKS
 };
 
-// The sound block: 16 channels playing 8-bit, 16-bit or ADPCM samples from memory, each through an
+// The sound block: 16 channels (32 on the GPL16250) playing 8-bit, 16-bit or ADPCM samples from memory, each through an
 // envelope and a pan, mixed at 70312.5 Hz (a sample every 384 CPU cycles)
 enum { SPG_SOUND_CYCLES = 384 };
 
@@ -47,7 +47,7 @@ struct SpgVoice {
 
 struct SpgSound {
 	uint16_t channel[0x200], phase[0x200], control[0x400];
-	struct SpgVoice voice[16];
+	struct SpgVoice voice[32];  // the GPL16250 has 32 channels, the SPG2xx 16
 	uint16_t beatBase;          // samples left to the beat counter's next step
 	bool spg110;                // an SPG110's block (sound.c)
 };

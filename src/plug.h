@@ -41,6 +41,7 @@ enum PlugMemory {
 };
 
 struct Spg2xx;
+struct Gpl;
 
 struct Plug {
 	struct PlugGame game;
@@ -48,6 +49,7 @@ struct Plug {
 	double fps; // the family's, or 50 on a PAL board
 	// The family's machine, NULL until the family is written
 	struct Spg2xx* spg;
+	struct Gpl* gpl;
 	// The buttons held, for the next frame (the bits above), and the left stick: -32768 to 32767,
 	// right and down positive
 	uint16_t buttons;

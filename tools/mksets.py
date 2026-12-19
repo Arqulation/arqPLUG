@@ -299,7 +299,7 @@ def ports_entry(ports):
 	driven = [0, 0, 0]
 	buttons = [(0xFF, 0)] * len(BUTTON_TYPES)
 	pressed = []
-	tags = PORT_TAGS if any(tag in ports for tag in PORT_TAGS) else ["PA", "PB", "PC"]
+	tags = PORT_TAGS if any(tag in ports for tag in PORT_TAGS) else ["IN0", "IN1", "IN2"] if "IN0" in ports else ["PA", "PB", "PC"]
 	for i, tag in enumerate(tags):
 		for f in ports.get(tag, []):
 			if f["type"] != "IPT_UNUSED":
@@ -661,7 +661,17 @@ def main():
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] or board["microwire"] else (2, 0, 1, 0, 0)
 				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text, resolve_ports(blocks, ports) if ports in blocks else {}), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
 			else:
-				board = (0x400000, True, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, ("PLUG_BOARD_CUSTOM",), 2, 0, 1, 0, 0, NO_BANK)
+				flags = ("PLUG_BOARD_CUSTOM",)
+				# Sprites take the first 256 colours whatever the palette control's bank bit says
+				reset = re.search(r"\b%s::machine_reset\s*\(\s*\)\s*\{(.*?)\n\}" % cls, text, re.S)
+				if reset and "set_legacy_video_mode" in reset.group(1):
+					flags += ("PLUG_BOARD_SPRITES_LOW",)
+				# SDRAM on chip select 1: the machine configurations MAME gives a ROM and RAM
+				ram_words = 0
+				if family_of(path) == "PLUG_FAMILY_GPL16250" and machine.endswith("_romram"):
+					flags += ("PLUG_BOARD_CS1_RAM",)
+					ram_words = 0x400000
+				board = (0x400000, True, 0, ram_words, 0, 0, 0, 0, 0, 0, 0, 256, flags, 2, 0, 1, 0, 0, NO_BANK)
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:

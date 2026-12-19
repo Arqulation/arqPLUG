@@ -18,6 +18,8 @@ set(CORE_SOURCES
 	src/mwmem.c
 	src/spg2xx/spg2xx.c
 	src/spg2xx/sound.c
+	src/gpl/gpl.c
+	src/gpl/video.c
 	src/spg2xx/spg110.c
 )
 

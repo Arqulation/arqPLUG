@@ -4,6 +4,7 @@
 #include "plug.h"
 
 #include "scramble.h"
+#include "gpl/gpl.h"
 #include "spg2xx/spg2xx.h"
 
 #include <stdio.h>
@@ -15,7 +16,7 @@
 static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_SPG2XX] = { "SPG2xx", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_SPG110] = { "SPG110", 320, 240, 60.0, 70312.5 },
-	[PLUG_FAMILY_GPL16250] = { "GPL16250", 320, 240, 60.0, 48000 },
+	[PLUG_FAMILY_GPL16250] = { "GPL16250", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_XAVIX] = { "XaviX", 256, 240, 60.0, 48000 },
 	[PLUG_FAMILY_ELAN] = { "Elan", 256, 240, 60.0, 48000 },
 	[PLUG_FAMILY_VT1682] = { "VT1682", 256, 240, 60.0, 48000 },
@@ -27,6 +28,13 @@ static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 
 const struct PlugFamilyInfo* plugFamilyInfo(enum PlugFamily family) {
 	return family < PLUG_FAMILIES ? &families[family] : NULL;
+}
+
+// Frees what a failed load got and says why
+static bool loadFail(struct Plug* p, const char* why) {
+	plugGameFree(&p->game);
+	snprintf(p->game.problem, sizeof p->game.problem, "%s", why);
+	return false;
 }
 
 bool plugLoad(struct Plug* p, const char* path) {
@@ -48,9 +56,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			swap = false;
 		}
 		if (rom->size < 2) {
-			snprintf(p->game.problem, sizeof p->game.problem, "the set has no program ROM");
-			plugGameFree(&p->game);
-			return false;
+			return loadFail(p, "the set has no program ROM");
 		}
 		// MAME's µ'nSP map is big-endian, so its regions hold each word high byte first: turned around once
 		// here for the CPU to read them as host words
@@ -60,32 +66,46 @@ bool plugLoad(struct Plug* p, const char* path) {
 			rom->data[i + 1] = t;
 		}
 		if (!plugUnscramble((uint16_t*) rom->data, rom->size / 2, (enum PlugScramble) p->game.set->scramble)) {
-			snprintf(p->game.problem, sizeof p->game.problem, "the program ROM can't be unscrambled");
-			plugGameFree(&p->game);
-			return false;
+			return loadFail(p, "the program ROM can't be unscrambled");
 		}
 		p->spg = malloc(sizeof *p->spg);
 		if (!p->spg) {
-			snprintf(p->game.problem, sizeof p->game.problem, "out of memory");
-			plugGameFree(&p->game);
-			return false;
+			return loadFail(p, "out of memory");
 		}
 		if (!spgInit(p->spg, (uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
 		             &plugPorts[p->game.set->input],
 		             p->game.set->serialPort,
 		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL, p->game.set->portChip,
 		             p->family == PLUG_FAMILY_SPG110)) {
-			snprintf(p->game.problem, sizeof p->game.problem, "out of memory");
 			free(p->spg);
 			p->spg = NULL;
-			plugGameFree(&p->game);
-			return false;
+			return loadFail(p, "out of memory");
 		}
 		// Battery-kept RAM that the set gives first contents for, as a board leaves the factory
 		struct PlugRegionData const* const nvram = &p->game.region[PLUG_R_NVRAM];
 		if (nvram->size && p->spg->ram) {
 			size_t const most = (size_t) p->spg->board->ramWords * 2;
 			memcpy(p->spg->ram, nvram->data, nvram->size < most ? nvram->size : most);
+		}
+	} else if (p->family == PLUG_FAMILY_GPL16250) {
+		struct PlugRegionData* const rom = &p->game.region[PLUG_R_MAINCPU];
+		if (rom->size < 2) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		for (uint32_t i = 0; i + 1 < rom->size; i += 2) {
+			uint8_t const t = rom->data[i];
+			rom->data[i] = rom->data[i + 1];
+			rom->data[i + 1] = t;
+		}
+		p->gpl = malloc(sizeof *p->gpl);
+		if (!p->gpl || !gplInit(p->gpl, (const uint16_t*) rom->data, rom->size / 2, &plugBoards[p->game.set->board],
+		                        &plugPorts[p->game.set->input])) {
+			if (p->gpl) {
+				gplFree(p->gpl);
+			}
+			free(p->gpl);
+			p->gpl = NULL;
+			return loadFail(p, "out of memory");
 		}
 	}
 	plugReset(p);
@@ -98,6 +118,11 @@ void plugUnload(struct Plug* p) {
 	}
 	free(p->spg);
 	p->spg = NULL;
+	if (p->gpl) {
+		gplFree(p->gpl);
+	}
+	free(p->gpl);
+	p->gpl = NULL;
 	plugGameFree(&p->game);
 }
 
@@ -111,12 +136,23 @@ void plugReset(struct Plug* p) {
 	if (p->spg) {
 		spgReset(p->spg);
 	}
+	if (p->gpl) {
+		gplReset(p->gpl);
+	}
 }
 
 void plugRunFrame(struct Plug* p) {
 	if (p->spg) {
 		spgButtons(p->spg, p->buttons, p->stick);
 		p->soundFrames = spgRunFrame(p->spg, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->frame++;
+		return;
+	}
+	if (p->gpl) {
+		gplButtons(p->gpl, p->buttons, p->stick);
+		p->soundFrames = gplRunFrame(p->gpl, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->width = p->gpl->width;
+		p->height = p->gpl->height;
 		p->frame++;
 		return;
 	}
@@ -152,16 +188,21 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = sizeof p->spg->s.ram;
 		return p->spg->s.ram;
 	}
+	if (p->gpl && which != PLUG_MEMORY_SAVE) {
+		*size = sizeof p->gpl->s.ram;
+		return p->gpl->s.ram;
+	}
 	*size = 0;
 	return NULL;
 }
 
 // A state: "PLUG", its version, the set's name CRC, the frame count and the sound's carry, then the
 // machine's
-enum { STATE_VERSION = 2, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
+enum { STATE_VERSION = 3, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 
 size_t plugStateSize(const struct Plug* p) {
-	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0);
+	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
+	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->board->ramWords * 2 : 0) : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -185,6 +226,12 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 		memcpy(data + STATE_SIZE, &p->spg->s, sizeof p->spg->s);
 		memcpy(data + STATE_SIZE + sizeof p->spg->s, p->spg->ram, p->spg->board->ramWords * 2);
 	}
+	if (p->gpl) {
+		memcpy(data + STATE_SIZE, &p->gpl->s, sizeof p->gpl->s);
+		if (p->gpl->csRam) {
+			memcpy(data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRam, p->gpl->board->ramWords * 2);
+		}
+	}
 }
 
 bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
@@ -204,6 +251,13 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 		memcpy(&p->spg->s, data + STATE_SIZE, sizeof p->spg->s);
 		memcpy(p->spg->ram, data + STATE_SIZE + sizeof p->spg->s, p->spg->board->ramWords * 2);
 		spgLoaded(p->spg);
+	}
+	if (p->gpl) {
+		memcpy(&p->gpl->s, data + STATE_SIZE, sizeof p->gpl->s);
+		if (p->gpl->csRam) {
+			memcpy(p->gpl->csRam, data + STATE_SIZE + sizeof p->gpl->s, p->gpl->board->ramWords * 2);
+		}
+		gplLoaded(p->gpl);
 	}
 	return true;
 }
