@@ -110,8 +110,18 @@ evidence (Arqulators' docs/STRUCTURE.md).
       jumps the program copies to RAM. The copy skips the register area.
     - Some boards have a USB socket. Its sense pin rests low, for no cable; with it high the program
       stays in its USB mode.
-    - The SPI flash boards don't load yet, and several NAND games stop early: four 2012-2014 games wait
-      on a flag no interrupt clears, and the GPL16258VB games stop on the start-up screen or before.
+    - Timers A-D follow the guide's chapter 7. With both sources set to clocks the timer counts at the
+      slower one; the guide doesn't say.
+    - Frame-buffer mode isn't in the guide or MAME; it's built from what the games do. With P_PPU_Ctrl
+      bit 7 set, writing 1 to `0x707c` draws the layers and sprites into the buffer at `0x707a` in one
+      go, reading `0x707c` gives `0x8000` (done), and the TV shows the buffer at `0x7078`.
+    - The light-gun games read a small camera on the sensor port (`0x7090` on). Their code only accepts
+      small bright spots, so the camera here sees two, side by side, which the stick moves. Each pixel
+      is a word with its brightness in the top byte. The spot size and spacing are guesses.
+    - Those games read three buttons on port A bits 1, 0 and 2, high when pressed. MAME gives them
+      another board's inputs; the bits come from the games' input code.
+    - The SPI flash boards don't load yet. One NAND game still stops on a black screen, and the
+      GPL16258VB games stop on the start-up screen or before.
 
 ## Decided
 

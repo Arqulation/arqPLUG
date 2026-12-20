@@ -6,7 +6,7 @@
 // The picture unit: the SPG2xx's tile layers and sprites, four layers of them, with graphics anywhere in
 // the chip-select space and four palettes of 256. Registers by their address less 0x7000.
 enum {
-	V_BLEND = 0x2A, V_FADE = 0x30, V_SATURATION = 0x3C, V_PAL_CTRL = 0x3A, V_SPRITE_CTRL = 0x42, V_PPU = 0x7F,
+	V_BLEND = 0x2A, V_FADE = 0x30, V_SATURATION = 0x3C, V_PAL_CTRL = 0x3A, V_SPRITE_CTRL = 0x42, V_FBI = 0x78, V_FBO = 0x7A, V_PPU = 0x7F,
 };
 
 // Each layer's registers: attributes, control, the tile map's and attribute map's addresses two words on
@@ -219,7 +219,7 @@ static uint32_t rgb888(const struct GplState* s, uint16_t c) {
 	return (uint32_t) ch[0] << 16 | (uint32_t) ch[1] << 8 | (uint32_t) ch[2];
 }
 
-void gplDrawLine(struct Gpl* m, unsigned line) {
+static void composeLine(struct Gpl* m, unsigned line) {
 	for (unsigned x = 0; x < m->width; x++) {
 		m->lineBuffer[x] = 0;
 	}
@@ -229,8 +229,39 @@ void gplDrawLine(struct Gpl* m, unsigned line) {
 		}
 		drawSprites(m, line, depth);
 	}
+}
+
+// A frame buffer's address, from a low and high register
+static uint32_t frameBuffer(const struct GplState* s, unsigned low) {
+	return ((uint32_t) s->video[low + 1] << 16 | s->video[low]) & 0x7FFFFFF;
+}
+
+void gplDrawLine(struct Gpl* m, unsigned line) {
 	uint32_t* const to = &m->picture[line * m->width];
+	if ((m->s.video[V_PPU] & 0x80)) {
+		// The TV shows the frame buffer at FBI
+		uint32_t const from = frameBuffer(&m->s, V_FBI) + line * m->width;
+		for (unsigned x = 0; x < m->width; x++) {
+			to[x] = rgb888(&m->s, graphicsWord(m, from + x));
+		}
+		return;
+	}
+	composeLine(m, line);
 	for (unsigned x = 0; x < m->width; x++) {
 		to[x] = rgb888(&m->s, m->lineBuffer[x]);
 	}
+}
+
+// FB_PPU_GO: the layers and sprites drawn into the frame buffer at FBO, here all at once
+void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height) {
+	unsigned const shown = m->width;
+	m->width = width;
+	uint32_t const to = frameBuffer(&m->s, V_FBO);
+	for (unsigned line = 0; line < height; line++) {
+		composeLine(m, line);
+		for (unsigned x = 0; x < width; x++) {
+			gplGraphicsWrite(m, to + line * width + x, m->lineBuffer[x]);
+		}
+	}
+	m->width = shown;
 }

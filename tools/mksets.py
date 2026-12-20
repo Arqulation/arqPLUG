@@ -568,6 +568,10 @@ SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
 RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020), "wlsair60": (0, 0x0080),
                "vbaby": (2, 0x0800), "tiviboo": (2, 0x0800)}
 
+# Light gun sets whose buttons MAME doesn't describe (it gives them another set's ports): three buttons on
+# port A's bits 1, 0 and 2, read high when pressed (the trigger first), as Plug's A, B and X
+GUN_BUTTONS = {"jak_duck", "jak_swc", "jak_wdbg", "jak_wdzh"}
+
 # The MAME state classes whose boards have a device on the I2C block that reads back what was written (its
 # kind isn't known), taken as memory of this many bytes
 I2C_REGISTERS = {"tvgogo_state": 256}
@@ -652,6 +656,10 @@ def main():
 				port, pins = RESTING_LOW[name]
 				entry = (tuple(v & ~pins if i == port else v for i, v in enumerate(entry[0])),
 				         tuple(v | pins if i == port else v for i, v in enumerate(entry[1]))) + entry[2:]
+			if name in GUN_BUTTONS:
+				buttons = list(entry[2])
+				buttons[4:7] = [(0, 0x0002), (0, 0x0001), (0, 0x0004)]
+				entry = ((entry[0][0] & ~7,) + entry[0][1:], (entry[1][0] | 7,) + entry[1][1:], tuple(buttons))
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:

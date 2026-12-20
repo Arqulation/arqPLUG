@@ -23,7 +23,7 @@ struct GplTick {
 	uint64_t next, period; // period 0: stopped
 };
 
-enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICKS };
+enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICK_TIMER_A, GPL_TICKS = GPL_TICK_TIMER_A + 4 };
 
 // Everything a save state keeps
 struct GplState {
@@ -56,6 +56,7 @@ struct Gpl {
 	uint32_t romWords;
 	uint32_t romMask; // the ROM's words (to a power of two) less one
 	uint16_t pins[3]; // what the board puts on ports A, B and C
+	int16_t aim[2];   // where a light gun points: the left stick, -32768 to 32767 across the screen
 	uint16_t* csRam;  // the board's RAM: on chip select 1, then on a NAND board 64K words on chip select 0
 	uint32_t csRamWords;
 	const uint16_t* bootRom; // the chip's 64K words of boot ROM, on a NAND board
@@ -84,3 +85,5 @@ void gplLoaded(struct Gpl* m);
 uint16_t gplBusRead(struct Gpl* m, uint32_t a);
 uint16_t gplCsRead(const struct Gpl* m, uint32_t a);
 void gplDrawLine(struct Gpl* m, unsigned line);
+void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height);
+void gplGraphicsWrite(struct Gpl* m, uint32_t a, uint16_t v);

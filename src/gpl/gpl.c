@@ -20,6 +20,8 @@ enum {
 	SYS_IOA = 0x60, SYS_IOB = 0x68, SYS_IOC = 0x70, SYS_IOD = 0x78, SYS_IOE = 0x80, // data, buffer, dir, attrib
 	SYS_INT1 = 0xA0, SYS_INT2 = 0xA1,                           // P_INT_Status1, 2
 	SYS_TB_A = 0xB0, SYS_TB_B = 0xB1, SYS_TB_C = 0xB2, SYS_TB_RESET = 0xB8,
+	SYS_TIMER_A = 0xC0, // TimerA-D: control, CCP control, preload, CCP, up-count, each 8 words on (chapter 7)
+	SYS_INT_PRIORITY2 = 0xA5,
 	SYS_DMA = 0x280, SYS_DMA_INT = 0x2BF,                       // four channels of eight, P_DMA_INT
 	SYS_SEC = 0x120, SYS_MIN = 0x121, SYS_HOUR = 0x122,        // the RTC (guide chapter 9)
 	SYS_ALARM_SEC = 0x124, SYS_ALARM_MIN = 0x125, SYS_ALARM_HOUR = 0x126,
@@ -38,6 +40,7 @@ enum {
 enum {
 	V_LINE = 0x38, V_PAL_CTRL = 0x3A, V_IRQ_EN = 0x62, V_IRQ_STS = 0x63, V_DMA_SRC = 0x70, V_DMA_DST = 0x71,
 	V_DMA_SIZE = 0x72, V_FB_GO = 0x7C, V_RAM_BANK = 0x7E, V_PPU = 0x7F, V_RANDOM = 0xE0,
+	V_TG_CTRL1 = 0x90, V_TG_FBSADDR = 0x9E, V_TG_H_WIDTH = 0xA1, V_TG_V_WIDTH = 0xA2, // the sensor port
 };
 
 static void tickSet(struct GplState* s, unsigned which, uint32_t hz) {
@@ -82,6 +85,66 @@ static void rtcWrite(struct GplState* s, uint16_t v) {
 		tickSet(s, GPL_TICK_RTC, 2048);
 	} else if (!(v & 0x8000)) {
 		tickSet(s, GPL_TICK_RTC, 0);
+	}
+}
+
+// A timer's count rate from its control register (guide chapter 7): source A gated by source B, so one
+// held high passes the other; either held low stops it. With two clocks the slower is taken here. Timer
+// cascades and the external inputs aren't done.
+static double timerHz(const struct GplState* s, uint16_t ctrl) {
+	static const double groupB[8] = { 2048, 1024, 256, -1, -1, 0, -2, 0 };
+	double const sys = s->cycleScale ? (double) CLOCK / s->cycleScale : 12000000;
+	double const groupA[9] = { sys / 2, sys / 256, 32768, 8192, 4096, -2, 0, 0, 0 };
+	unsigned const selA = ctrl & 15, selB = ctrl >> 4 & 7;
+	double a = selA < 9 ? groupA[selA] : 0, b = groupB[selB];
+	if (b == -1) {
+		uint32_t const tb = timeBaseHz(selB == 3 ? 1 : 0, s->sys[selB == 3 ? SYS_TB_B : SYS_TB_A]);
+		b = tb;
+	}
+	if (!(ctrl & 0x2000) || a == 0 || b == 0) {
+		return 0;
+	}
+	if (a == -2) {
+		return b < 0 ? 0 : b;
+	}
+	if (b == -2) {
+		return a;
+	}
+	return a < b ? a : b;
+}
+
+// A timer counts up from its preload and rolls over from 0xffff to it again: a tick at each roll-over
+static void timerSet(struct GplState* s, unsigned x) {
+	struct GplTick* const t = &s->tick[GPL_TICK_TIMER_A + x];
+	uint16_t const* const r = &s->sys[SYS_TIMER_A + x * 8];
+	double const hz = timerHz(s, r[0]);
+	if (hz <= 0) {
+		t->period = 0;
+		return;
+	}
+	t->period = (uint64_t) ((double) ((uint64_t) CLOCK << 16) * (65536 - r[2]) / hz);
+	if (!t->period) {
+		t->period = 1;
+	}
+	t->next = (s->clock << 16) + t->period;
+	s->tickArmed = true;
+}
+
+static uint16_t timerCount(const struct GplState* s, unsigned x) {
+	struct GplTick const* const t = &s->tick[GPL_TICK_TIMER_A + x];
+	uint16_t const preload = s->sys[SYS_TIMER_A + x * 8 + 2];
+	if (!t->period) {
+		return s->sys[SYS_TIMER_A + x * 8 + 4];
+	}
+	uint64_t const now = s->clock << 16, left = t->next > now ? t->next - now : 0;
+	uint32_t const counts = 65536u - preload;
+	uint32_t const gone = counts - (uint32_t) ((double) left * counts / (double) t->period);
+	return (uint16_t) (preload + (gone < counts ? gone : counts - 1));
+}
+
+static void timersSet(struct GplState* s) {
+	for (unsigned x = 0; x < 4; x++) {
+		timerSet(s, x);
 	}
 }
 
@@ -159,6 +222,17 @@ static void spiFlags(struct GplState* s, bool sent) {
 static bool gplSoundIrq(const struct SpgSound* s);
 static bool gplSoundFiq(const struct SpgSound* s);
 
+// TimerA-D's interrupts, flag and enable set: on IRQ4, or FIQ with their bits 12-15 of P_INT_Priority2
+static bool timerLines(const struct GplState* s, bool fiq) {
+	for (unsigned x = 0; x < 4; x++) {
+		bool const toFiq = s->sys[SYS_INT_PRIORITY2] >> (12 + x) & 1;
+		if ((s->sys[SYS_TIMER_A + x * 8] & 0xC000) == 0xC000 && toFiq == fiq) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // The IRQ lines: PPU (IRQ5), sound (IRQ4), TimeBaseA and B and the RTC's events (IRQ7), TimeBaseC and the
 // scheduler (IRQ6), DMA and SPI (IRQ3)
 static unsigned gplIrq(struct Gpl* m) {
@@ -169,6 +243,9 @@ static unsigned gplIrq(struct Gpl* m) {
 	}
 	// The sound block's beat counter and channels, on IRQ4 with the timers (MAME's lead) unless FIQ is chosen
 	if (!(s->sys[SYS_INT_PRIORITY3] & 4) && (gplSoundIrq(&s->sound) || gplSoundFiq(&s->sound))) {
+		lines |= 1u << 4;
+	}
+	if (timerLines(s, false)) {
 		lines |= 1u << 4;
 	}
 	for (unsigned ch = 0; ch < 4; ch++) {
@@ -197,7 +274,8 @@ static unsigned gplIrq(struct Gpl* m) {
 // The sound block's interrupts with bit 2 of P_INT_Priority3 set: the games that set it have their handler
 // on FIQ and none on IRQ4
 static bool gplFiq(struct Gpl* m) {
-	return (m->s.sys[SYS_INT_PRIORITY3] & 4) && (gplSoundIrq(&m->s.sound) || gplSoundFiq(&m->s.sound));
+	return ((m->s.sys[SYS_INT_PRIORITY3] & 4) && (gplSoundIrq(&m->s.sound) || gplSoundFiq(&m->s.sound))) ||
+	       timerLines(&m->s, true);
 }
 
 // Where the chip-select space's word a falls on a board with RAM: the devices follow each other, each
@@ -246,6 +324,17 @@ static void csWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 	}
 }
 
+static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v);
+
+// A word written where the picture unit's addresses point: below the chip-select space into the CPU's map
+void gplGraphicsWrite(struct Gpl* m, uint32_t a, uint16_t v) {
+	if (a < 0x20000) {
+		gplWrite(m, a, v);
+	} else {
+		csWrite(m, a - 0x20000, v);
+	}
+}
+
 static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 	struct GplState* const s = &m->s;
 	unsigned const base = SYS_IOA + port * 8;
@@ -253,7 +342,7 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		// Data: what the pins carry, the outputs driving theirs
 		uint16_t const dir = s->sys[base + 2];
 		// Port E's bits 15-14 are the boot pins the boot ROM reads: both low on a NAND board, for the flash
-		uint16_t const pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
+		uint16_t pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
 		return (uint16_t) ((s->sys[base + 1] & dir) | (pins & ~dir));
 	}
 	return s->sys[base + r];
@@ -273,6 +362,7 @@ static void clockSet(struct GplState* s) {
 	}
 	hz >>= ctrl & 7;
 	s->cycleScale = (uint16_t) ((CLOCK + hz / 2) / hz);
+	timersSet(s);
 }
 
 // --- The NAND flash, as such chips work: small pages of 512 bytes and 16 spare, read straight after the
@@ -376,6 +466,9 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && (r & 7) < 5) {
 		return portRead(m, (r - SYS_IOA) >> 3, r & 7);
 	}
+	if (r >= SYS_TIMER_A && r < SYS_TIMER_A + 32 && (r & 7) == 4) {
+		return timerCount(s, (r - SYS_TIMER_A) / 8);
+	}
 	if (r == SYS_MADC_DATA) {
 		// Nothing is wired to the converter: every channel reads full scale, as a full battery would
 		return 0xFFF0;
@@ -427,12 +520,15 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 		// P_INT_Status1 (guide page 52): of its sources only the DMA's (bit 2) is here
 		return (s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0;
 	case SYS_INT2: {
-		// P_INT_Status2: the time bases' flags, TMBAIF to TMBCIF in bits 8-10, and the RTC's: SCHIF, ALMIF
-		// and HMSIF in bits 2-0
+		// P_INT_Status2: timers A-D's flags, TMAIF to TMDIF in bits 12-15, the time bases', TMBAIF to TMBCIF
+		// in bits 8-10, and the RTC's: SCHIF, ALMIF and HMSIF in bits 2-0
 		uint16_t const rtc = s->sys[SYS_RTC_STS];
 		uint16_t v = (uint16_t) ((rtc & 0x100 ? 4 : 0) | (rtc & 0x400 ? 2 : 0) | (rtc & 0xF ? 1 : 0));
 		for (unsigned i = 0; i < 3; i++) {
 			v |= (uint16_t) ((s->sys[SYS_TB_A + i] >> 15) << (8 + i));
+		}
+		for (unsigned i = 0; i < 4; i++) {
+			v |= (uint16_t) ((s->sys[SYS_TIMER_A + i * 8] >> 15) << (12 + i));
 		}
 		return v;
 	}
@@ -549,6 +645,22 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	case SYS_TB_B:
 	case SYS_TB_C:
 		timeBaseWrite(s, r - SYS_TB_A, v);
+		timersSet(s);
+		return;
+	case SYS_TIMER_A:
+	case SYS_TIMER_A + 8:
+	case SYS_TIMER_A + 16:
+	case SYS_TIMER_A + 24:
+		// The flag clears with a 1 written to it
+		s->sys[r] = (uint16_t) ((s->sys[r] & 0x8000 & ~v) | (v & 0x7FFF));
+		timerSet(s, (r - SYS_TIMER_A) / 8);
+		return;
+	case SYS_TIMER_A + 2:
+	case SYS_TIMER_A + 10:
+	case SYS_TIMER_A + 18:
+	case SYS_TIMER_A + 26:
+		s->sys[r] = v;
+		timerSet(s, (r - SYS_TIMER_A) / 8);
 		return;
 	case SYS_SPI_CTRL:
 		if (v & 0x800) {
@@ -651,6 +763,14 @@ static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	switch (r) {
 	case V_IRQ_STS:
 		s->videoIrq &= (uint16_t) ~v;
+		return;
+	case V_FB_GO:
+		// With frame buffer mode on (P_PPU_Ctrl bit 7), 1 draws the picture into the buffer at FBO
+		s->video[r] = v;
+		if ((v & 1) && (s->video[V_PPU] & 0x80)) {
+			bool const vga = s->video[V_PPU] & 0x10;
+			gplDrawFrameBuffer(m, vga ? 640 : 320, vga ? 480 : 240);
+		}
 		return;
 	case V_DMA_SIZE: {
 		// Sprite DMA: size + 1 words from the source into the sprite memory at the destination
@@ -774,6 +894,9 @@ static void ticked(struct Gpl* m, unsigned which) {
 		break;
 	case GPL_TICK_RTC:
 		rtcStep(s);
+		break;
+	default:
+		s->sys[SYS_TIMER_A + (which - GPL_TICK_TIMER_A) * 8] |= 0x8000;
 		break;
 	}
 }
@@ -919,13 +1042,38 @@ void gplReset(struct Gpl* m) {
 }
 
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
-	(void) stick;
+	memcpy(m->aim, stick, sizeof m->aim);
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	for (unsigned i = 0; i < 12; i++) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
 		}
 	}
+}
+
+// The camera in a light gun, on the sensor port: what it sees through its infrared filter, into the buffer
+// at TG_FBSADDR as brightness in each word's top byte, TG_H_WIDTH words (each two columns of a 4:3 view) by
+// TG_V_WIDTH lines; then the frame's interrupt (bit 6). The games trace the outlines of small bright spots
+// in it, marking them with bit 0, and give up on any outline longer than 64. Here the spots are a sensor
+// bar's two lights, centred when the gun points at the screen's centre and moving against its aim; their
+// size, spacing and travel are this emulator's choice.
+static void sensorFrame(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	uint32_t const to = ((uint32_t) s->video[V_TG_FBSADDR + 1] << 16 | s->video[V_TG_FBSADDR]) & 0x7FFFFFF;
+	int const words = s->video[V_TG_H_WIDTH] & 0x3FF, lines = s->video[V_TG_V_WIDTH] & 0x3FF;
+	int const cx = words / 2 - m->aim[0] * words / 3 / 32768, cy = lines / 2 - m->aim[1] * lines / 3 / 32768;
+	int const apart = words / 8;
+	for (int v = 0; v < lines; v++) {
+		for (int u = 0; u < words; u++) {
+			bool lit = false;
+			for (int side = -1; side <= 1; side += 2) {
+				int const du = u - (cx + side * apart), dv = v - cy;
+				lit |= du >= -1 && du <= 0 && dv >= -1 && dv <= 1;
+			}
+			gplGraphicsWrite(m, to + (uint32_t) (v * words + u), lit ? 0xFF00 : 0);
+		}
+	}
+	s->videoIrq |= 0x40;
 }
 
 size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soundMax) {
@@ -945,6 +1093,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 		if (line == m->height) {
 			// Vblank (bit 0) and the frame's end (bit 11), which games read with vblank's (MAME's lead)
 			s->videoIrq |= 0x801;
+			if (s->video[V_TG_CTRL1] & 1) {
+				sensorFrame(m);
+			}
 		}
 		runTo(m, start + (uint64_t) CLOCK * (line + 1) / (60u * lines));
 		if (line < m->height) {
