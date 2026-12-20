@@ -4,9 +4,19 @@ A libretro core, with its own standalone app, for plug-and-play TV games on ARM 
 starts with Jakks Pacific's games on Sunplus's SPG2xx chips and goes on to the other plug-and-play chip
 families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
 
-**Early days.** SPG2xx and SPG110 games run, with picture, sound and saves. GPL16250 games that boot
-from ROM have started to run, and so have some that boot from NAND flash; the ones on SPI flash don't
-yet, and nor do the other chip families. The plan is in docs/PLAN.md, and what isn't known yet is in docs/OPEN.md.
+## What runs
+
+- **SPG2xx**: Jakks Pacific's TV games and most other units on these chips, with picture, sound and
+  saves. Sticks, wheels, pedals and touch pads work, and so do the units whose ROM is switched in banks.
+  Cartridges from MAME's software lists load too.
+- **SPG110**: runs, with picture, sound and saves.
+- **GPL16250**: partly. Boards that boot from ROM, or from NAND flash, mostly run, and so do the
+  handhelds. The light-gun games run, but the gun's camera is a stand-in that the left stick aims.
+  Boards on SPI flash don't load yet, and some NAND boards stop before their title screen.
+- **XaviX, Elan and VT1682**: not yet.
+
+Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The
+plan is in docs/PLAN.md.
 
 ## Games
 
@@ -27,7 +37,8 @@ archive isn't needed.
     cmake --build build --target arq_plug_libretro
 
 This makes `arq_plug_libretro.so`; `libretro/arq_plug_libretro.info` goes in RetroArch's info
-directory. The build is C only. `tools/mksets.py` makes the set table (`src/sets.inc`,
+directory. For the standalone app (SDL2), configure with `-DARQ_PLUG_APP=ON` and build the
+`arq_plug-app` target. The build is C only. `tools/mksets.py` makes the set table (`src/sets.inc`,
 `src/regions.h`) from a MAME source tree.
 
 ## Legal
