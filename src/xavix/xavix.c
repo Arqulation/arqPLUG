@@ -396,12 +396,16 @@ static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
 // ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
 
 // What the board puts on a port's pins: the set's resting levels, with each held button's bit flipped
-// The camera and motion boards' sensor lines, which MAME reads as noise: a hash of the clock, so a run
-// repeats
+// The camera and motion boards' sensor lines, which MAME reads as noise: a hash of the clock, mixed well
+// enough that a program waiting for several highs in a row sees them, and a run repeats
 static uint8_t sensorNoise(const struct Xavix* m) {
-	uint32_t h = (uint32_t) m->s.clock * 2654435761u;
-	h ^= h >> 15;
-	return (uint8_t) (h >> 8);
+	uint64_t h = m->s.clock;
+	h ^= h >> 33;
+	h *= 0xFF51AFD7ED558CCDull;
+	h ^= h >> 33;
+	h *= 0xC4CEB9FE1A85EC53ull;
+	h ^= h >> 33;
+	return (uint8_t) h;
 }
 
 static uint8_t portPins(const struct Xavix* m, unsigned port) {
