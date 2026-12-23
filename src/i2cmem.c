@@ -25,7 +25,11 @@ static void received(struct I2cMem* e) {
 			e->phase = IDLE;
 			return;
 		}
-		e->address = (uint16_t) (((select << 8) | (e->address & 0xFF)) & (e->size - 1));
+		// The block bits reach the address only ahead of an address byte: a read goes on from where the
+		// counter is, whatever block its command names
+		if (!(e->shift & 1)) {
+			e->address = (uint16_t) (((select << 8) | (e->address & 0xFF)) & (e->size - 1));
+		}
 		e->phase = (e->shift & 1) ? READY : ADDRESS;
 		break;
 	}
