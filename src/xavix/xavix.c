@@ -691,7 +691,7 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 		return (uint8_t) ((s->arena[2] & ~0x40u) | s->arenaToggle);
 	case 0x6FF0: case 0x6FF1: case 0x6FF2: return s->mix[a & 3];
 	case 0x6FF8: return s->display;
-	case 0x6FF9: return m->pal ? 0x10 : 0x00;
+	case 0x6FF9: return m->region;
 	case 0x6FFA: return s->rasterX;
 	case 0x6FFB: return s->rasterY;
 	case 0x6FFC: case 0x6FFD: case 0x6FFE: case 0x6FFF: return 0xFF;
@@ -1534,6 +1534,14 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	for (size_t n = 0; n < sizeof sensors / sizeof *sensors; n++) {
 		if (plugNameCrc(sensors[n], strlen(sensors[n])) == portsName) {
 			m->sensorBits = 6;
+		}
+	}
+	// 0x6FF9's PAL flag comes from the set's port list: all of it on these, bit 4 on the other PAL boards
+	m->region = m->pal ? 0x10 : 0x00;
+	static const char* const palAll[] = { "xavixp", "rad_bassp", "rad_mtrkp", "rad_opusp" };
+	for (size_t n = 0; n < sizeof palAll / sizeof *palAll; n++) {
+		if (plugNameCrc(palAll[n], strlen(palAll[n])) == portsName) {
+			m->region = 0xFF;
 		}
 	}
 	if (plugNameCrc("ban_gkr", 7) == portsName) {

@@ -114,6 +114,7 @@ struct Xavix {
 	uint32_t romMask;
 	unsigned eeprom;          // its EEPROM's bytes, 0 for none
 	uint8_t extraEeprom;      // its EEPROM on extra port 1, not port 1: 1 the one above, 2 a 24C64
+	uint8_t region;           // what 0x6FF9 reads: its port list's PAL flag
 	uint8_t sensorBits, sensorExtraBits; // port 1's and extra port 1's bits a sensor nobody models drives
 	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
 	bool openDrain;
