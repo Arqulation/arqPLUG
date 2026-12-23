@@ -423,6 +423,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = sizeof p->x2->s.ram;
 		return p->x2->s.ram;
 	}
+	if (p->s29 && which == PLUG_MEMORY_SAVE && p->s29->i2cBytes) {   // the light-gun units' EEPROM
+		*size = sizeof p->s29->s.eeprom.data;
+		return p->s29->s.eeprom.data;
+	}
 	if (p->s29 && which != PLUG_MEMORY_SAVE) {
 		*size = p->s29->ramSize;
 		return p->s29->ram;

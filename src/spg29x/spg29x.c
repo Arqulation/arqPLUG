@@ -329,7 +329,12 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 			uint8_t const en = g[p->enable + k];
 			uint8_t tied = i == 0 ? (uint8_t) (m->gpioLow >> (k * 8)) : i == 6 ? m->gpioLowG : 0;
 			if (i == 6 && m->i2cBytes && (m->buttons & PLUG_A)) tied |= 1u << 5;   // the gun's trigger
-			return (uint8_t) (((g[p->out + k] & en) | (g[p->up + k] & ~en)) & ~(tied & ~en));
+			// The EEPROM's data line is open drain: it reads low while the chip pulls it low, even with
+			// the pin's output on (the programs leave it on and write 1 to let go)
+			// the pin's output on (the programs leave it on and write 1 to let go). The board pulls it up.
+			bool const eeprom = i == 6 && m->i2cBytes;
+			uint8_t const pulled = eeprom && !m->s.eeprom.out ? 1 : 0, up = eeprom ? 1 : 0;
+			return (uint8_t) ((((g[p->out + k] & en) | ((g[p->up + k] | up) & ~en)) & ~(tied & ~en)) & ~pulled);
 		}
 	}
 	return o < sizeof m->s.gpio ? g[o] : 0;
@@ -774,6 +779,10 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 	if (a >= 0x08200000 && a < 0x08200150) {
 		for (unsigned k = 0; k < 4; k++) {
 			if (mask & (0xFFu << (k * 8))) s->gpio[(a & 0x1FF) + k] = (uint8_t) (v >> (k * 8));
+		}
+		if (m->i2cBytes && (a & 0x1FC) == 0x48) {   // an open-drain line: high unless driven low
+			uint8_t const out = s->gpio[0x48], en = s->gpio[0x49];
+			i2cMemLines(&s->eeprom, !(en & 2) || (out & 2), !(en & 1) || (out & 1));
 		}
 		return;
 	}
@@ -1275,6 +1284,13 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 		soundLines(m);
 	}
 	m->s.frame++;
+	if (m->debug && getenv("SPG29X_EEPROM")) {
+		FILE* const f = fopen(getenv("SPG29X_EEPROM"), "wb");
+		if (f) {
+			fwrite(m->s.eeprom.data, 1, sizeof m->s.eeprom.data, f);
+			fclose(f);
+		}
+	}
 	if (m->debug && getenv("SPG29X_DUMP") && m->s.frame == strtoul(getenv("SPG29X_DUMP_AT") ? getenv("SPG29X_DUMP_AT") : "100", NULL, 10)) {
 		FILE* const f = fopen(getenv("SPG29X_DUMP"), "wb");
 		if (f) {
@@ -1289,6 +1305,9 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 		for (unsigned i = 0; i < 0x100 / 4; i++) {
 			if (m->s.ppu[i]) fprintf(stderr, "s29: ppu %02x = %08x\n", i * 4, m->s.ppu[i]);
 		}
+		fprintf(stderr, "s29: eeprom");
+		for (unsigned i = 0; i < 32; i++) fprintf(stderr, " %02x", m->s.eeprom.data[i]);
+		fprintf(stderr, "\n");
 		for (unsigned i = 0; i < 32; i++) {
 			fprintf(stderr, "r%u=%08x%s", i, m->s.cpu.r[i], i % 8 == 7 ? "\n" : " ");
 		}
@@ -1308,12 +1327,15 @@ void s29Buttons(struct S29* m, unsigned buttons, const int16_t* stick) {
 }
 
 void s29Reset(struct S29* m) {
+	memcpy(m->eepromKept, m->s.eeprom.data, sizeof m->eepromKept);   // the EEPROM keeps what it holds
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->ram, 0, m->ramSize);
 	m->s.bufSelect = 3;
 	m->s.tve = 1u << 2;   // VGA until the program says
 	m->s.random = 1;
 	s29SoundReset(&m->s.sound);
+	i2cMemReset(&m->s.eeprom, 2048);
+	memcpy(m->s.eeprom.data, m->eepromKept, sizeof m->s.eeprom.data);
 	m->s.sd[5] = 0x0000000C;
 	m->s.sd[6] = 0x02000954;
 	screenSize(m);
@@ -1499,6 +1521,14 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 		m->load = load;
 		m->entry = entry;
 		m->copies = true;
+	}
+	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // a blank chip
+	if (m->debug && getenv("SPG29X_EEPROM")) {   // debug runs can keep it in a file
+		FILE* const f = fopen(getenv("SPG29X_EEPROM"), "rb");
+		if (f) {
+			if (fread(m->s.eeprom.data, 1, sizeof m->s.eeprom.data, f)) {}
+			fclose(f);
+		}
 	}
 	s29Reset(m);
 	return true;

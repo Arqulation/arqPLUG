@@ -5,6 +5,7 @@
 
 #include "score.h"
 #include "../spg2xx/spg2xx.h"
+#include "../i2cmem.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -62,6 +63,7 @@ struct S29State {
 	uint32_t soft[0x20];     // the soft channel's registers, 0x08051080 on
 	uint32_t softClock;      // 27 MHz ticks toward its next sample
 	int16_t softOut[2];      // its last sample, left and right
+	struct I2cMem eeprom;     // the light-gun units' records, on port I pins 0 (data) and 1 (clock)
 };
 
 struct S29 {
@@ -90,6 +92,7 @@ struct S29 {
 	uint8_t gpioLowG;   // and those of the port read at +0x78
 	bool copies;
 	bool pads;   // the CD console's two pads on the I2C bus
+	uint8_t eepromKept[I2CMEM_MAX];   // the EEPROM's contents across a reset
 	int16_t* sound;   // where this frame's samples go
 	unsigned soundFrames, soundMax;
 	unsigned buttons;
