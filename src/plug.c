@@ -345,7 +345,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->s29) {
-		s29Buttons(p->s29, p->buttons);
+		s29Buttons(p->s29, p->buttons, p->stick);
 		p->soundFrames = s29RunFrame(p->s29, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->s29->width;
 		p->height = p->s29->height;

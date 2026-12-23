@@ -1104,13 +1104,44 @@ static void render(struct S29* m) {
 	}
 }
 
+// What the gun's infrared camera sees: 128 x 96 brightness values of 16 bits (the programs' own code
+// clears its border and takes above 0x640 as lit; spots smaller than about 7 x 7 are passed over),
+// dark but for the two lamps beside the screen. They
+// sit in the middle of the view when the gun points at the middle of the screen and move against the
+// aim. How far, and how the lamps look, is a guess to be tuned against the programs' calibration.
+enum { CAM_W = 128, CAM_H = 96, CAM_LIT = 0x0FE0, CAM_REACH_X = 40, CAM_REACH_Y = 30, CAM_GAP = 12 };
+static void camFrame(struct S29* m) {
+	uint32_t const at = m->s.csi[0x20 / 4] & (m->ramSize - 1);
+	if (at + CAM_W * CAM_H * 2 > m->ramSize) return;
+	uint8_t* const p = m->ram + at;
+	memset(p, 0, CAM_W * CAM_H * 2);
+	int const cx = CAM_W / 2 - m->aim[0] * CAM_REACH_X / 32768, cy = CAM_H / 2 - m->aim[1] * CAM_REACH_Y / 32768;
+	static int lit = -1, rad = 3, lamps = 2;
+	if (lit < 0) {
+		lit = getenv("CAM_LIT") ? (int) strtol(getenv("CAM_LIT"), NULL, 0) : CAM_LIT;
+		if (getenv("CAM_R")) rad = atoi(getenv("CAM_R"));
+		if (getenv("CAM_N")) lamps = atoi(getenv("CAM_N"));
+	}
+	for (int lamp = 0; lamp < lamps; lamp++) {
+		int const lx = lamps == 1 ? cx : cx + (lamp * 2 - 1) * CAM_GAP;
+		for (int y = cy - rad; y <= cy + rad; y++) {
+			for (int x = lx - rad; x <= lx + rad; x++) {
+				if (x < 1 || y < 1 || x >= CAM_W - 1 || y >= CAM_H - 1) continue;
+				p[(y * CAM_W + x) * 2] = (uint8_t) lit;
+				p[(y * CAM_W + x) * 2 + 1] = (uint8_t) (lit >> 8);
+			}
+		}
+	}
+}
+
 unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned soundMax) {
 	unsigned const lines = frameLines(m), clocks = lineClocks(m);
 	for (unsigned line = 0; line < lines; line++) {
 		m->s.line = line;
 		if (line == 0) {
-			if (m->s.csiCapture) {   // the frame asked for has come in (an empty one, for now)
+			if (m->s.csiCapture) {   // the frame asked for has come in
 				m->s.csiCapture = false;
+				if (m->i2cBytes) camFrame(m);
 				m->s.csi[0x2C / 4] &= ~1u;
 				m->s.csi[0x7C / 4] |= 4;
 				if (m->s.csi[0x80 / 4] & 4) raise(m, IRQ_CSI_FRAME);
@@ -1167,8 +1198,10 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 	return n;
 }
 
-void s29Buttons(struct S29* m, unsigned buttons) {
+void s29Buttons(struct S29* m, unsigned buttons, const int16_t* stick) {
 	m->buttons = buttons;
+	m->aim[0] = stick[0];
+	m->aim[1] = stick[1];
 }
 
 void s29Reset(struct S29* m) {

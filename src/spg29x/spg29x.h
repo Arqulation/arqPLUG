@@ -84,6 +84,7 @@ struct S29 {
 	bool copies;
 	bool pads;   // the CD console's two pads on the I2C bus
 	unsigned buttons;
+	int aim[2];   // where the gun points: -32768 left or top to 32767 right or bottom
 	unsigned width, height;
 	uint32_t screen[S29_MAX_WIDTH * S29_MAX_HEIGHT];
 	bool debug;
@@ -94,7 +95,7 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
              const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize);
 void s29Free(struct S29* m);
 void s29Reset(struct S29* m);
-void s29Buttons(struct S29* m, unsigned buttons);
+void s29Buttons(struct S29* m, unsigned buttons, const int16_t* stick);
 // Runs a frame; gives the sound frames made
 unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned soundMax);
 // After a state is loaded
