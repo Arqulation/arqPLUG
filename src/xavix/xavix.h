@@ -93,6 +93,9 @@ struct XavState {
 	uint8_t crtc[0x28];
 	uint8_t bitmap[0x18];
 	uint8_t extBus[3];
+	uint8_t romBank;        // the PC-style boards: extra port 2 bit 2 turns 5-6 MB onto the ROM's 7-8 MB
+	uint8_t pltMode, pltHas, pltByte; // the plotter: pixels per write less one, and the byte it is filling
+	uint32_t pltAddress;    // the plotter's bit address
 	struct I2cMem64 eeprom64;     // a 24C64 on extra port 1
 	struct XavVoice voice[16];
 	uint32_t tempoCount[4];
@@ -131,6 +134,13 @@ struct Xavix {
 	unsigned width;             // the picture's width: 256, or SuperXaviX's 512
 	const uint8_t* extra;       // a board's second ROM, which only pixel fetches reach
 	uint32_t extraMask;
+	// The PC-style and drawing boards' RAM on the external bus (set from the board, kept beside the state):
+	// each window's bus address, length and offset into it
+	uint8_t* extRam;
+	uint32_t extRamSize;
+	struct { uint32_t at, length, offset; } ramWindow[2];
+	bool romWindow;             // 5-6 MB is a window extra port 2 can move
+	uint8_t mouseRest[4];       // what 0x7B00, 0x7B01, 0x7B10 and 0x7B11 read with the mouse still
 	uint32_t* picture;
 	int16_t* sound;
 	size_t soundFrames, soundMax;

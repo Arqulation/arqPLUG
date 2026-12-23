@@ -371,7 +371,7 @@ enum { STATE_VERSION = 3, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
 	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
-	       (p->xav ? sizeof p->xav->s : 0) + (p->vt ? sizeof p->vt->s : 0) +
+	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0);
 }
 
@@ -404,6 +404,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	}
 	if (p->xav) {
 		memcpy(data + STATE_SIZE, &p->xav->s, sizeof p->xav->s);
+		if (p->xav->extRam) {
+			memcpy(data + STATE_SIZE + sizeof p->xav->s, p->xav->extRam, p->xav->extRamSize);
+		}
 	}
 	if (p->vt) {
 		memcpy(data + STATE_SIZE, &p->vt->s, sizeof p->vt->s);
@@ -440,6 +443,9 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	}
 	if (p->xav) {
 		memcpy(&p->xav->s, data + STATE_SIZE, sizeof p->xav->s);
+		if (p->xav->extRam) {
+			memcpy(p->xav->extRam, data + STATE_SIZE + sizeof p->xav->s, p->xav->extRamSize);
+		}
 		xavLoaded(p->xav);
 	}
 	if (p->vt) {

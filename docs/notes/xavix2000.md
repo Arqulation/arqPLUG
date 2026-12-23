@@ -768,6 +768,14 @@ Count check: 2 + 1 + 3 + 1 + 10 + 3 + 8 + 1 + 2 + 11 + 1 + 1 + 4 + 1 + 1 = 50.
 
 A second 2 MB ROM is dumped but not mapped ("banked or extended video bus?") **(uncertain)**.
 
+**In arqPLUG:** every reader, the bitmap layer included, goes through the board's external bus,
+so it sees the external RAM and the ROM window. MAME's bitmap fetch still reads ROM directly even
+on these boards; the pictures come out the same. The mouse axes rest at `(0 ^ 0x7f) + 1 = 0x80`
+on the PC-style and hockey boards and `0x7f` on the resort board, from MAME's port read
+handlers. The PC-style desktops alternate between two pictures from frame to frame, so a check
+against MAME's run can land one frame out of phase. Frame N - 1 of ours then matches MAME's
+frame N, as with 1799 against 1800, to within the mouse pointer.
+
 **Hardware MAME lists but doesn't emulate:**
 
 - the 32 × 32 IR camera sensors on the bowling and boxing cartridges;

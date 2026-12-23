@@ -89,6 +89,30 @@ static void board(struct Xavix* m, uint32_t machine) {
 			m->eeprom = 0;
 		}
 		m->width = m->generation == 2 ? 512 : XAV_WIDTH;
+		// External RAM: the PC-style boards' 512 KB at 6 MB, with the movable ROM window; the drawing
+		// board's two 1 MB banks at 4 and 6 MB
+		if (!strcmp(name, "superxavix_super_tv_pc")) {
+			m->extRamSize = 0x80000;
+			m->ramWindow[0].at = 0x600000;
+			m->ramWindow[0].length = 0x80000;
+			m->romWindow = true;
+		} else if (!strcmp(name, "superxavix_doradraw")) {
+			m->extRamSize = 0x200000;
+			m->ramWindow[0].at = 0x400000;
+			m->ramWindow[0].length = 0x100000;
+			m->ramWindow[1].at = 0x600000;
+			m->ramWindow[1].length = 0x100000;
+			m->ramWindow[1].offset = 0x100000;
+		}
+		// The mouse boards' axes read centred at rest; the others' unwired ones read 0xFF
+		memset(m->mouseRest, 0xFF, sizeof m->mouseRest);
+		if (!strcmp(name, "superxavix_super_tv_pc") || !strcmp(name, "superxavix_piano_pc")) {
+			m->mouseRest[0] = m->mouseRest[1] = 0x80;
+		} else if (!strcmp(name, "xavix_tom_tvho")) {
+			memset(m->mouseRest, 0x80, sizeof m->mouseRest);
+		} else if (strstr(name, "_tam")) {
+			memset(m->mouseRest, 0x7F, sizeof m->mouseRest);
+		}
 		// SuperXaviX drives port 1's EEPROM lines open-drain
 		if (m->generation == 2) {
 			m->openDrain = true;
@@ -99,11 +123,39 @@ static void board(struct Xavix* m, uint32_t machine) {
 
 // The external bus: the ROM, mirrored through the 8 MB window; with a cartridge in, the cartridge below
 // 6 MB and the console's ROM above it, at the same offsets
+static inline uint8_t* extRamAt(const struct Xavix* m, uint32_t a) {
+	for (unsigned k = 0; k < 2; k++) {
+		if (a - m->ramWindow[k].at < m->ramWindow[k].length) {
+			return m->extRam + m->ramWindow[k].offset + (a - m->ramWindow[k].at);
+		}
+	}
+	return NULL;
+}
+
 static inline uint8_t extRead(const struct Xavix* m, uint32_t a) {
+	if (m->extRam) {
+		const uint8_t* const r = extRamAt(m, a);
+		if (r) {
+			return *r;
+		}
+		if (m->romWindow && m->s.romBank && a >= 0x500000 && a < 0x600000) {
+			a += 0x200000;
+		}
+	}
 	if (m->cart && a < 0x600000) {
 		return m->cart[a & m->cartMask];
 	}
 	return m->rom[a & m->romMask];
+}
+
+// Only the external RAM takes writes on the external bus
+static inline void extWrite(struct Xavix* m, uint32_t a, uint8_t v) {
+	if (m->extRam) {
+		uint8_t* const r = extRamAt(m, a);
+		if (r) {
+			*r = v;
+		}
+	}
 }
 
 static uint8_t lowRead(struct Xavix* m, uint16_t a);
@@ -139,6 +191,7 @@ static inline void bankWrite(struct Xavix* m, uint8_t b, uint16_t a, uint8_t v) 
 	// The cartridge sees writes: its EEPROM's lines at 0x3FFFFF (bit 0 SDA, bit 1 SCL) while its bus-control
 	// bit is set
 	uint32_t const at = ((uint32_t) b << 16 | a) & 0x7FFFFF;
+	extWrite(m, at, v);
 	uint16_t const control = (uint16_t) (m->s.busControl[0] | m->s.busControl[1] << 8);
 	if (m->cartEeprom && at == 0x3FFFFF && (control & m->cartWriteBit)) {
 		i2cMemLines(&m->s.cartEeprom, v >> 1 & 1, v & 1);
@@ -445,6 +498,9 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 }
 
 static void xioLines(struct Xavix* m) {
+	if (m->romWindow && (m->s.xioDir[2] & 4)) {
+		m->s.romBank = m->s.xioOut[2] >> 2 & 1;
+	}
 	if (!m->extraEeprom) {
 		return;
 	}
@@ -602,6 +658,27 @@ static bool superRead(struct Xavix* m, uint16_t a, uint8_t* v) {
 	return true;
 }
 
+// The plotter: each data write puts its low bits, one a pixel, at the bit address, read-modify-write a
+// byte at a time on the external bus
+static void plot(struct Xavix* m, uint8_t v) {
+	struct XavState* const s = &m->s;
+	for (unsigned n = (unsigned) s->pltMode + 1; n; n--) {
+		uint32_t const byte = s->pltAddress >> 3 & 0x7FFFFF;
+		if (!s->pltHas) {
+			s->pltByte = extRead(m, byte);
+			s->pltHas = 1;
+		}
+		unsigned const bit = s->pltAddress & 7;
+		s->pltByte = (uint8_t) ((s->pltByte & ~(1u << bit)) | (v & 1u) << bit);
+		v >>= 1;
+		s->pltAddress++;
+		if (!(s->pltAddress & 7)) {
+			extWrite(m, byte, s->pltByte);
+			s->pltHas = 0;
+		}
+	}
+}
+
 static bool superWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 	struct XavState* const s = &m->s;
 	if (a >= 0x6A40 && a < 0x6A80) {
@@ -609,8 +686,22 @@ static bool superWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 	} else if (a >= 0x6C00 && a < 0x6E00) {
 		s->bitPal[a - 0x6C00] = v;
 		xavBitmapPaletteEntry(m, a & 0xFF);
+	} else if (a == 0x6F60) {
+		// Flush the byte being filled, and set how many pixels each data write gives
+		if (s->pltHas) {
+			extWrite(m, s->pltAddress >> 3 & 0x7FFFFF, s->pltByte);
+		}
+		s->pltHas = 0;
+		s->pltByte = 0;
+		s->pltMode = v;
+	} else if (a == 0x6F62) {
+		plot(m, v);
 	} else if (a >= 0x6F60 && a < 0x6F68) {
-		s->plot[a - 0x6F60] = v; // the plotter writes to external RAM, which these boards don't have yet
+		s->plot[a - 0x6F60] = v;
+		if (a == 0x6F67) {
+			s->pltAddress = (uint32_t) s->plot[4] | (uint32_t) s->plot[5] << 8 | (uint32_t) s->plot[6] << 16 |
+			                (uint32_t) s->plot[7] << 24;
+		}
 	} else if (a >= 0x6F78 && a < 0x6F80) {
 		unsigned const which = a >= 0x6F7C, field = a & 3;
 		if (!field) {
@@ -720,7 +811,8 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	case 0x7A30: case 0x7A31: case 0x7A32: return m->generation == 2 ? xioRead(m, a & 3) : 0;
 	case 0x7A80: return s->eventEnable;
 	case 0x7A81: return s->eventStatus;
-	case 0x7B00: case 0x7B01: case 0x7B10: case 0x7B11: return 0xFF;
+	case 0x7B00: case 0x7B01: return m->mouseRest[a & 1];
+	case 0x7B10: case 0x7B11: return m->mouseRest[2 + (a & 1)];
 	case 0x7B80: return s->adc;
 	// Conversions finish at once, so bit 7, which programs wait on after starting one, reads done
 	case 0x7B81: return (uint8_t) (s->adcControl | 0x80);
@@ -1533,6 +1625,13 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	}
 	m->rom = own;
 	board(m, machine);
+	if (m->extRamSize) {
+		m->extRam = calloc(1, m->extRamSize);
+		if (!m->extRam) {
+			xavFree(m);
+			return false;
+		}
+	}
 	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2
 	static const char* const sensors[] = { "duelmast", "epo_hamc", "ttv_lotr", "xavix_bowl", "xavix_box", "ban_ult" };
 	for (size_t n = 0; n < sizeof sensors / sizeof *sensors; n++) {
@@ -1563,7 +1662,9 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 void xavFree(struct Xavix* m) {
 	free((void*) m->rom);
 	free((void*) m->cart);
+	free(m->extRam);
 	m->rom = m->cart = NULL;
+	m->extRam = NULL;
 }
 
 void xavReset(struct Xavix* m, bool power) {
