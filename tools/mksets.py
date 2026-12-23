@@ -562,6 +562,22 @@ KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
 # The MAME state classes whose boards have a sequence chip on port A (docs/notes/sequence-chip.md)
 SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
 
+# The boards that boot from SPI flash, whose inputs aren't in MAME: every pin rests high and a button pulls it low.
+# Each button's place (up, down, left, right, A, B, X, Y, L, R, Start, Select) and its port and pin, found by pressing
+# each pin in turn
+SPI_BUTTONS = {
+	"jspodred": {4: (2, 12)},
+	"wildking": {4: (2, 11)},
+	"bkrankp": {0: (0, 13), 1: (0, 12), 2: (0, 11), 3: (0, 10), 4: (1, 10), 5: (1, 11), 6: (0, 14), 7: (0, 15), 8: (1, 3)},
+	"pokegach": {3: (1, 11), 4: (1, 8)},
+	"pokegac2": {3: (1, 11), 4: (1, 8), 5: (1, 9)},
+	"pokegac2y": {3: (1, 11), 4: (1, 8), 5: (1, 9)},
+	"prailpls": {2: (1, 10), 3: (1, 11), 4: (2, 10), 5: (2, 11), 6: (2, 5)},
+	"anpaneng": {0: (2, 5), 1: (2, 6), 2: (0, 8), 3: (0, 9), 4: (2, 7), 5: (2, 8), 6: (2, 9), 7: (2, 10), 8: (2, 11), 9: (2, 12),
+	             10: (0, 10), 11: (0, 14)},
+	"vmastspi": {0: (2, 9), 1: (2, 10), 4: (2, 8), 5: (2, 7), 6: (2, 6)},
+}
+
 # Pins a set's board holds low where MAME's ports rest them high: the port (0-2) and pins. A wireless
 # receiver's data-ready line reads low with nothing to pass on; a USB cable's sense line reads low with
 # no cable (the program goes into its USB mode when it reads high).
@@ -664,6 +680,11 @@ def main():
 				port, pins = RESTING_LOW[name]
 				entry = (tuple(v & ~pins if i == port else v for i, v in enumerate(entry[0])),
 				         tuple(v | pins if i == port else v for i, v in enumerate(entry[1]))) + entry[2:]
+			if "_gpspispi" in machine:
+				buttons = [(0xFF, 0)] * 12
+				for b, (port, pin) in SPI_BUTTONS.get(name, {}).items():
+					buttons[b] = (port, 1 << pin)
+				entry = ((0xFFFF,) * 3, (0xFFFF,) * 3, tuple(buttons))
 			if name in GUN_BUTTONS:
 				buttons = list(entry[2])
 				buttons[4:7] = [(0, 0x0002), (0, 0x0001), (0, 0x0004)]

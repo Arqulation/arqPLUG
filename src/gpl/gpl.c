@@ -408,7 +408,7 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 // The CPU's clock from P_Clock_Ctrl (guide page 15): 12 MHz until FAST is set, then P_PLLN times 3 MHz
 // (page 17), divided by 2 to the CLKDIV; 32768 Hz with C32K. Kept as how many machine cycles each of the
 // CPU's takes.
-static void clockSet(struct GplState* s) {
+static void scaleSet(struct GplState* s) {
 	uint16_t const ctrl = s->sys[SYS_CLOCK];
 	uint32_t hz = 12000000;
 	if (ctrl & 0x4000) {
@@ -419,6 +419,10 @@ static void clockSet(struct GplState* s) {
 	}
 	hz >>= ctrl & 7;
 	s->cycleScale = (uint16_t) ((CLOCK + hz / 2) / hz);
+}
+
+static void clockSet(struct GplState* s) {
+	scaleSet(s);
 	timersSet(s);
 }
 
@@ -887,7 +891,7 @@ static uint16_t videoRead(struct Gpl* m, unsigned r) {
 	case V_FB_GO:
 		// Bit 15: ready for a picture to draw, which games wait for before asking for one. Bit 14: still drawing,
 		// for which they leave their next picture to a later vertical blank.
-		return s->tick[GPL_TICK_DRAW].period ? 0x4000 : s->drawAsked ? 0 : 0x8000;
+		return s->tick[GPL_TICK_DRAW].period ? 0x4000 : 0x8000;
 	case V_RANDOM:
 		s->video[V_RANDOM] = (uint16_t) (s->video[V_RANDOM] * 25173u + 13849u);
 		return s->video[V_RANDOM] & 0x7FFF;
@@ -895,22 +899,13 @@ static uint16_t videoRead(struct Gpl* m, unsigned r) {
 	return s->video[r];
 }
 
-// Frame-buffer mode: draws a picture. How long it takes isn't documented: 10 ms for 640x480 here, so one asked for
-// in one frame is ready for the next, and by size for 320x240. One that would still be going at the next vblank waits
-// until that has passed: a game that asks for the next as soon as one is done still finds the unit idle there
+// Frame-buffer mode: draws a picture. How long it takes isn't documented: 5 ms here, and games keep the same pace
+// from 2.5 to 10
 static void drawStart(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	bool const vga = s->video[V_PPU] & 0x10;
-	unsigned const hz = vga ? 100 : 400;
-	uint64_t vblank = s->frameStart + (uint64_t) CLOCK * m->height / (60u * (vga ? 525 : 262));
-	if (vblank <= s->clock) {
-		vblank += CLOCK / 60;
-	}
-	s->drawAsked = s->clock + CLOCK / hz > vblank;
-	if (!s->drawAsked) {
-		tickSet(s, GPL_TICK_DRAW, hz);
-		gplDrawFrameBuffer(m, vga ? 640 : 320, vga ? 480 : 240);
-	}
+	tickSet(s, GPL_TICK_DRAW, 200);
+	gplDrawFrameBuffer(m, vga ? 640 : 320, vga ? 480 : 240);
 }
 
 static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
@@ -1048,7 +1043,6 @@ static void ticked(struct Gpl* m, unsigned which) {
 		break;
 	case GPL_TICK_DRAW:
 		s->tick[which].period = 0;
-		s->videoIrq |= 0x800;
 		return;
 	case GPL_TICK_RTC:
 		rtcStep(s);
@@ -1208,10 +1202,6 @@ void gplReset(struct Gpl* m) {
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->aim, stick, sizeof m->aim);
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
-	if (m->flash) {
-		// The SPI flash boards' pins aren't known; what reads buttons there takes them as low when pressed
-		memset(m->pins, 0xFF, sizeof m->pins);
-	}
 	for (unsigned i = 0; i < 12; i++) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
@@ -1256,16 +1246,12 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	unsigned const lines = vga ? 525 : 262;
 	m->width = vga ? 640 : 320;
 	m->height = vga ? 480 : 240;
-	if (!(s->video[V_PPU] & 0x80)) {
-		s->drawAsked = false;
-	} else if (s->drawAsked) {
-		drawStart(m);
-	}
 	for (unsigned line = 0; line < lines; line++) {
 		s->line = (uint16_t) line;
 		if (line == m->height) {
-			// Vblank (bit 0) and the frame's end (bit 11), which games read with vblank's (MAME's lead)
-			s->videoIrq |= s->tick[GPL_TICK_DRAW].period ? 1 : 0x801;
+			// Vblank (bit 0) and the frame's end (bit 11), which games read with vblank's (MAME's lead). In
+			// frame-buffer mode some ask for their next picture at bit 11
+			s->videoIrq |= 0x801;
 			if (s->video[V_TG_CTRL1] & 1) {
 				sensorFrame(m);
 			}
@@ -1292,13 +1278,13 @@ void gplLoaded(struct Gpl* m) {
 	if (s->line >= 525) {
 		s->line = 0;
 	}
-	clockSet(s);
+	scaleSet(s);
 	for (unsigned i = 0; i < GPL_TICKS; i++) {
 		uint64_t const now = s->clock << 16;
 		if (s->tick[i].period && s->tick[i].period < (uint64_t) 16 << 16) {
 			s->tick[i].period = 0;
 		}
-		if (s->tick[i].period && s->tick[i].next + ((uint64_t) CLOCK << 16) < now) {
+		if (s->tick[i].period && (s->tick[i].next + ((uint64_t) CLOCK << 16) < now || s->tick[i].next > now + s->tick[i].period)) {
 			s->tick[i].next = now + s->tick[i].period;
 		}
 	}

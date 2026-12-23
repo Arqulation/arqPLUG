@@ -46,7 +46,6 @@ struct GplState {
 	// takes four address bytes and whether writes are enabled
 	uint8_t flashCmd, flashWide, flashWel;
 	uint32_t flashN, flashAt;
-	bool drawAsked; // Frame-buffer mode: a picture waits for vblank to pass
 	uint64_t clock;      // CPU cycles since power on
 	uint64_t frameStart; // the clock when the frame began
 	uint16_t cycleScale; // machine cycles to each of the CPU's

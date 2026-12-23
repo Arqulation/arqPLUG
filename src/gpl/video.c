@@ -126,6 +126,20 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 		unsigned a = attr, blend = ctrl & 0x100;
 		uint16_t e = gplBusRead(m, (uint16_t) ((ctrl & 4) ? r[5] : r[5] + at / 2));
 		e = (tx & 1) ? e >> 8 : e & 0xFF;
+		int const x = (int) (col * tileW) - (xscroll & (int) (tileW - 1));
+		if (ctrl & 0x80) {
+			// RGB565, all of it solid: the map has each tile's address, the attribute byte its top bits. Not in the
+			// guide, taken from a full-screen picture whose map steps by a tile's 256 words
+			uint32_t const from = graphics + (tile | (uint32_t) e << 16) + inTile * tileW;
+			for (unsigned i = 0; i < tileW; i++) {
+				unsigned const to = (unsigned) (x + (int) i) & (wide - 1);
+				if (to < m->width) {
+					uint16_t const rgb = graphicsWord(m, from + i);
+					m->lineBuffer[to] = (uint16_t) ((rgb >> 1 & 0x7FE0) | (rgb & 0x1F));
+				}
+			}
+			continue;
+		}
 		if (direct) {
 			// Direct addressing: the attribute byte is the tile number's top bits
 			tile |= (uint32_t) e << 16;
@@ -134,7 +148,6 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 			blend = e & 0x40;
 		}
 		unsigned const row = (a & 8) ? tileH - 1 - inTile : inTile;
-		int const x = (int) (col * tileW) - (xscroll & (int) (tileW - 1));
 		strip(m, x, tileW, graphics + wordsPerTile * tile + wordsPerRow * row, bpp, a & 4,
 		      upper | (((a & 0x0F00) >> 4) >> bpp << bpp), blend, blendLevel(s), wide - 1);
 	}
