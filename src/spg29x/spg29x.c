@@ -1029,35 +1029,42 @@ static void drawLayer(struct S29* m, unsigned n) {
 	}
 }
 
+// A sprite (layout from MAME's notes, with emu293's notes for what MAME lacks: direct colour, the
+// bitstream packing at every depth, the wrap points and the blend direction). Rotation and zoom
+// (word 0 bits 31..28) are not drawn yet.
 static void drawSprite(struct S29* m, unsigned i) {
 	uint32_t const w0 = m->s.spriteRam[i * 2], w1 = m->s.spriteRam[i * 2 + 1];
-	uint32_t const number = w0 & 0xFFFF;
-	if (!number) {
+	if (!w0) {
 		return;
 	}
-	unsigned const bpp = ((w1 & 3) + 1) * 2, sw = 8u << ((w1 >> 4) & 3), sh = 8u << ((w1 >> 6) & 3);
+	uint32_t const number = w0 & 0xFFFF;
+	bool const direct = w0 & (1u << 26), rgb565 = direct && (w0 & (1u << 27));
+	unsigned const bpp = direct ? 16 : ((w1 & 3) + 1) * 2, sw = 8u << ((w1 >> 4) & 3), sh = 8u << ((w1 >> 6) & 3);
 	unsigned const bank = ((w1 >> 8) & 31) * 16;
 	bool const fx = w1 & 4, fy = w1 & 8;
-	unsigned const l = w1 >> 26, blend = ((w1 & 0x8000) && l < 63) ? 63 - l : 0;
+	unsigned const blend = (w1 & 0x8000) ? w1 >> 26 : 0;   // the destination's weight
 	int x = (int) ((w0 >> 16) & 0x3FF), y = (int) ((w1 >> 16) & 0x3FF);
-	if (x >= (int) m->width) x -= 0x400;
-	if (y >= (int) m->height) y -= 0x400;
+	if (x >= 928) x -= 0x400;
+	if (y >= 896) y -= 0x400;
 	uint32_t const base = m->s.ppu[0xD0 / 4] + number * (sw * sh * bpp / 8);
-	unsigned const perByte = 8 / bpp ? 8 / bpp : 1;
 	for (unsigned py = 0; py < sh; py++) {
 		for (unsigned px = 0; px < sw; px++) {
 			uint32_t const bit = (py * sw + px) * bpp;
-			uint32_t const byte = vram32(m, base + bit / 8) >> (((base + bit / 8) & 3) * 8);
-			unsigned pen;
-			if (bpp >= 8) {
-				pen = byte & 0xFF;
-			} else {
-				unsigned const k = px % perByte;
-				pen = (byte >> (8 - bpp * (k + 1))) & ((1u << bpp) - 1);
+			uint32_t colour;
+			if (direct) {   // little-endian halfwords
+				uint32_t const a = base + bit / 8, word = vram32(m, a);
+				if (!layerColour(m, (a & 2) ? word >> 16 : word & 0xFFFF, rgb565, &colour)) continue;
+			} else {   // a bitstream, most significant bit of each byte first
+				unsigned pen = 0;
+				for (unsigned k = 0; k < bpp; k++) {
+					uint32_t const at = bit + k, a = base + at / 8;
+					pen = pen << 1 | ((vram32(m, a) >> ((a & 3) * 8 + 7 - at % 8)) & 1);
+				}
+				uint32_t const c = m->s.spritePalette[(bank + pen) & 0x1FF] & 0xFFFF;
+				if (c & 0x8000) continue;
+				colour = expand(c, false);
 			}
-			uint32_t const c = m->s.spritePalette[(bank + pen) & 0x1FF] & 0xFFFF;
-			if (c & 0x8000) continue;
-			plot(m, x + (int) (fx ? sw - 1 - px : px), y + (int) (fy ? sh - 1 - py : py), expand(c, false), blend);
+			plot(m, x + (int) (fx ? sw - 1 - px : px), y + (int) (fy ? sh - 1 - py : py), colour, blend);
 		}
 	}
 }
@@ -1085,8 +1092,8 @@ static void render(struct S29* m) {
 				}
 			}
 			if (m->s.ppu[1] & 1) {
-				unsigned const last = m->s.ppu[2] & 0x1FF;
-				for (unsigned i = 0; i <= last; i++) {
+				unsigned const count = m->s.ppu[2] & 0x1FF;   // sprites 0 to count - 1
+				for (unsigned i = 0; i < count; i++) {
 					if (((m->s.spriteRam[i * 2 + 1] >> 13) & 3) == depth) {
 						drawSprite(m, i);
 					}
@@ -1182,6 +1189,9 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 		fprintf(stderr, "s29: tve %08x buf %u fb %08x %08x %08x ppu0 %08x layers %08x %08x %08x sprites %08x\n", m->s.tve,
 		        m->s.bufSelect, m->s.fbStart[0], m->s.fbStart[1], m->s.fbStart[2], m->s.ppu[0], m->s.ppu[0x2C / 4],
 		        m->s.ppu[0x48 / 4], m->s.ppu[0x64 / 4], m->s.ppu[1]);
+		for (unsigned i = 0; i < 0x100 / 4; i++) {
+			if (m->s.ppu[i]) fprintf(stderr, "s29: ppu %02x = %08x\n", i * 4, m->s.ppu[i]);
+		}
 		for (unsigned i = 0; i < 32; i++) {
 			fprintf(stderr, "r%u=%08x%s", i, m->s.cpu.r[i], i % 8 == 7 ? "\n" : " ");
 		}
