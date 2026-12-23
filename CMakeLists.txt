@@ -31,6 +31,7 @@ set(CORE_SOURCES
 	src/xavix2/xavix2.c
 	src/spg29x/score.c
 	src/spg29x/spg29x.c
+	src/spg29x/sound.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")

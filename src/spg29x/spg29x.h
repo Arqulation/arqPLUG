@@ -4,6 +4,7 @@
 #pragma once
 
 #include "score.h"
+#include "../spg2xx/spg2xx.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -14,7 +15,8 @@
 // the CD console a CD servo. Programs come from a boot ROM, a NAND or SPI flash's boot header, or a
 // bare image.
 
-enum { S29_MAX_WIDTH = 640, S29_MAX_HEIGHT = 480, S29_SOUND_RATE = 48000, S29_RAM = 0x2000000 };   // the most RAM a board has
+#define S29_SOUND_RATE 70312.5   // 27 MHz / 384, as the SPG2xx's
+enum { S29_MAX_WIDTH = 640, S29_MAX_HEIGHT = 480, S29_RAM = 0x2000000 };   // the most RAM a board has
 
 struct S29Timer {
 	uint32_t ctrl1, ctrl2, preload, ccp, up;
@@ -55,6 +57,11 @@ struct S29State {
 	uint32_t dma[0x22];   // APB DMA's registers, by word
 	uint32_t line, frame;
 	uint32_t random;
+	struct SpgSound sound;   // the sound unit (sound.c)
+	uint32_t soundClock;     // 27 MHz ticks toward the next sample
+	uint32_t soft[0x20];     // the soft channel's registers, 0x08051080 on
+	uint32_t softClock;      // 27 MHz ticks toward its next sample
+	int16_t softOut[2];      // its last sample, left and right
 };
 
 struct S29 {
@@ -83,6 +90,8 @@ struct S29 {
 	uint8_t gpioLowG;   // and those of the port read at +0x78
 	bool copies;
 	bool pads;   // the CD console's two pads on the I2C bus
+	int16_t* sound;   // where this frame's samples go
+	unsigned soundFrames, soundMax;
 	unsigned buttons;
 	int aim[2];   // where the gun points: -32768 left or top to 32767 right or bottom
 	unsigned width, height;
@@ -95,6 +104,12 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
              const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize);
 void s29Free(struct S29* m);
 void s29Reset(struct S29* m);
+uint16_t s29SoundRead(struct S29* m, unsigned a);
+void s29SoundWrite(struct S29* m, unsigned a, uint16_t v);
+void s29SoundSample(struct S29* m);
+void s29SoundReset(struct SpgSound* s);
+bool s29SoundIrq(const struct SpgSound* s);
+bool s29SoundFiq(const struct SpgSound* s);
 void s29Buttons(struct S29* m, unsigned buttons, const int16_t* stick);
 // Runs a frame; gives the sound frames made
 unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned soundMax);

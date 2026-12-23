@@ -10,6 +10,8 @@
 //   SOUND_READ(m, a)     a word of its memory, as the sound block reads it
 //   SOUND_OUT(m, l, r)   takes a stereo sample
 //   SOUND_CHANNELS       16, or 32 for the GPL16250's
+//   SOUND_HIGH(s, c)     optional: channel c's address bits above the 22 the registers hold, for a
+//                        block with more memory (the SPG29x's); 0 if not defined
 // and SOUND_API as static if the public functions are only for that file.
 
 #ifndef SOUND_API
@@ -17,6 +19,10 @@
 #endif
 #ifndef SOUND_CHANNELS
 #define SOUND_CHANNELS 16
+#endif
+
+#ifndef SOUND_HIGH
+#define SOUND_HIGH(s, c) 0u
 #endif
 
 #include <string.h>
@@ -54,7 +60,7 @@ enum {
 #define BIT(c) ((uint16_t) (1u << ((c) & 15)))
 
 static uint32_t waveAddr(const struct SpgSound* s, unsigned c) {
-	return (uint32_t) (REG(s, c, R_MODE) & 0x3F) << 16 | REG(s, c, R_WAVE);
+	return (uint32_t) (SOUND_HIGH(s, c)) << 22 | (uint32_t) (REG(s, c, R_MODE) & 0x3F) << 16 | REG(s, c, R_WAVE);
 }
 
 static void setWaveAddr(struct SpgSound* s, unsigned c, uint32_t a) {
@@ -63,11 +69,11 @@ static void setWaveAddr(struct SpgSound* s, unsigned c, uint32_t a) {
 }
 
 static uint32_t loopAddr(const struct SpgSound* s, unsigned c) {
-	return (uint32_t) (REG(s, c, R_MODE) >> 6 & 0x3F) << 16 | REG(s, c, R_LOOP);
+	return (uint32_t) (SOUND_HIGH(s, c)) << 22 | (uint32_t) (REG(s, c, R_MODE) >> 6 & 0x3F) << 16 | REG(s, c, R_LOOP);
 }
 
 static uint32_t envelopeAddr(const struct SpgSound* s, unsigned c) {
-	return (uint32_t) (REG(s, c, R_ENVELOPE_HIGH) & 0x3F) << 16 | REG(s, c, R_ENVELOPE_ADDR);
+	return (uint32_t) (SOUND_HIGH(s, c)) << 22 | (uint32_t) (REG(s, c, R_ENVELOPE_HIGH) & 0x3F) << 16 | REG(s, c, R_ENVELOPE_ADDR);
 }
 
 static unsigned toneMode(const struct SpgSound* s, unsigned c) {

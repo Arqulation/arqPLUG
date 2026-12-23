@@ -15,7 +15,7 @@
 enum {
 	PIXEL_CLOCK = 27000000,
 	CPU_PER_PIXEL = 4,
-	IRQ_PPU_DMA = 16, IRQ_I2C = 39, IRQ_CSI_FRAME = 51, IRQ_PPU_VBLANK = 53, IRQ_TV_VBLANK = 55, IRQ_TIMER = 56, IRQ_CD = 60
+	IRQ_PPU_DMA = 16, IRQ_I2C = 39, IRQ_CSI_FRAME = 51, IRQ_PPU_VBLANK = 53, IRQ_TV_VBLANK = 55, IRQ_TIMER = 56, IRQ_CD = 60, IRQ_SPU_BEAT = 62, IRQ_SPU_FIQ = 63
 };
 
 // The boot ROM's services that programs call and that only return (a "br r3" each), from the
@@ -539,8 +539,92 @@ static uint32_t ioRead(struct S29* m, uint32_t a) {
 	if (IO_LOGGED(m, a)) fprintf(stderr, "s29: io read %08x = %08x at %08x frame %u\n", a, v, m->s.cpu.pc, m->s.frame);
 	return v;
 }
+// The sound unit's registers by their byte offset from 0x08050000, as the SPG2xx block's (sound.c)
+// numbers them: channel registers, phase registers, then the block's own, with the copies for
+// channels 16 and up 0x20 on. -1 where there is none.
+static int soundIndex(uint32_t o) {
+	if (o < 0x600) return (int) (o / 4);
+	if (o >= 0x800 && o < 0xE00) return (int) (0x200 + (o - 0x800) / 4);
+	if (o >= 0x1000 && o < 0x1080) return (int) (0x400 + (o - 0x1000) / 4);
+	if (o >= 0x1400 && o < 0x1480) return (int) (0x420 + (o - 0x1400) / 4);
+	return -1;
+}
+// The phase registers hold their 19 bits in one word, where the SPG2xx splits them into a high
+// register and a low one 4 on
+static bool soundWide(int i) {
+	return i >= 0x200 && i < 0x400 && (i & 15) < 3;
+}
+// The soft channel: a ring of offset-binary 16-bit samples (left and right pairs when stereo) that software
+// refills a half at a time, at one sample every +0x1064 27 MHz ticks while control (+0x1034) bit 12
+// is set. Its own registers: +0x1080/+0x1084 the ring's address, +0x1088 its control (size in bits
+// 1-0 and 3, stereo in bit 2, interrupt enable bit 14, status bit 15), +0x10B0 where it is.
+enum { SOFT_BASE_LOW = 0, SOFT_BASE_HIGH = 1, SOFT_CONTROL = 2, SOFT_AT = 0x0C, SOFT_ON = 1u << 12 };
+static unsigned softSize(const struct S29* m) {
+	uint32_t const c = m->s.soft[SOFT_CONTROL];
+	return 256u << ((c & 3) | (c >> 3 & 1) << 2);
+}
+static void softStep(struct S29* m) {
+	uint32_t* const r = m->s.soft;
+	uint32_t const base = (r[SOFT_BASE_HIGH] << 16 | (r[SOFT_BASE_LOW] & 0xFFFF)) & (m->ramSize - 1);
+	bool const stereo = r[SOFT_CONTROL] & 4;
+	unsigned const size = softSize(m), at = r[SOFT_AT] % size;
+	for (unsigned k = 0; k < 2; k++) {
+		uint32_t const a = (base + at * (stereo ? 4 : 2) + (stereo ? k * 2 : 0)) & (m->ramSize - 1);
+		m->s.softOut[k] = (int16_t) ((m->ram[a] | m->ram[(a + 1) & (m->ramSize - 1)] << 8) ^ 0x8000);   // offset binary
+	}
+	unsigned const next = (at + 1) % size;
+	r[SOFT_AT] = next;
+	if ((next == 0 || next == size / 2) && (r[SOFT_CONTROL] & 0x4000)) r[SOFT_CONTROL] |= 0x8000;
+}
+static void soundTick(struct S29* m) {
+	if (s29SoundRead(m, 0x400 + 0x0D) & SOFT_ON) {
+		uint32_t const period = s29SoundRead(m, 0x400 + 0x19);
+		for (m->s.softClock += 384; period && m->s.softClock >= period; m->s.softClock -= period) {
+			softStep(m);
+		}
+	} else {
+		m->s.softOut[0] = m->s.softOut[1] = 0;
+	}
+	s29SoundSample(m);
+}
+
+static uint32_t soundGet(struct S29* m, uint32_t o) {
+	if (o >= 0x1080 && o < 0x1100) return m->s.soft[(o - 0x1080) / 4];
+	int const i = soundIndex(o);
+	if (i < 0) return 0;
+	if (soundWide(i)) return (uint32_t) (s29SoundRead(m, (unsigned) i) & 7) << 16 | s29SoundRead(m, (unsigned) i + 4);
+	return s29SoundRead(m, (unsigned) i);
+}
+static void soundPut(struct S29* m, uint32_t o, uint32_t v) {
+	if (o >= 0x1080 && o < 0x1100) {
+		unsigned const r = (o - 0x1080) / 4;
+		if (r == SOFT_CONTROL) v = (v & 0x7FFF) | (m->s.soft[r] & ~v & 0x8000);   // 1 clears the status
+		m->s.soft[r] = v & 0xFFFF;
+		return;
+	}
+	if (o == 0x1034 && (v & SOFT_ON) && !(s29SoundRead(m, 0x400 + 0x0D) & SOFT_ON)) {
+		m->s.soft[SOFT_AT] = 0;
+		m->s.softClock = 0;
+	}
+	int const i = soundIndex(o);
+	if (i < 0) return;
+	if (soundWide(i)) {
+		s29SoundWrite(m, (unsigned) i, (uint16_t) (v >> 16 & 7));
+		s29SoundWrite(m, (unsigned) i + 4, (uint16_t) v);
+	} else {
+		s29SoundWrite(m, (unsigned) i, (uint16_t) v);
+	}
+}
+static void soundLines(struct S29* m) {
+	bool const irq = s29SoundIrq(&m->s.sound);
+	bool const fiq = s29SoundFiq(&m->s.sound) || (m->s.soft[SOFT_CONTROL] & 0xC000) == 0xC000;
+	if (irq != ((m->s.intPending >> IRQ_SPU_BEAT) & 1)) irq ? raise(m, IRQ_SPU_BEAT) : lower(m, IRQ_SPU_BEAT);
+	if (fiq != ((m->s.intPending >> IRQ_SPU_FIQ) & 1)) fiq ? raise(m, IRQ_SPU_FIQ) : lower(m, IRQ_SPU_FIQ);
+}
+
 static uint32_t ioReadInner(struct S29* m, uint32_t a) {
 	struct S29State* const s = &m->s;
+	if (a >= 0x08050000 && a < 0x08052000) return soundGet(m, a & 0x1FFF);
 	if (a >= 0x08010000 && a < 0x08020000) {
 		uint32_t const o = a & 0xFFFF;
 		if (o < 0x100) {
@@ -646,6 +730,12 @@ static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 	ioWriteInner(m, a, v, mask);
 }
 static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
+	if (a >= 0x08050000 && a < 0x08052000) {
+		uint32_t const o = a & 0x1FFC;
+		soundPut(m, o, (soundGet(m, o) & ~mask) | (v & mask));
+		soundLines(m);
+		return;
+	}
 	struct S29State* const s = &m->s;
 	if (a >= 0x08010000 && a < 0x08020000) {
 		uint32_t const o = a & 0xFFFF;
@@ -1142,6 +1232,9 @@ static void camFrame(struct S29* m) {
 }
 
 unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned soundMax) {
+	m->sound = sound;
+	m->soundFrames = 0;
+	m->soundMax = soundMax;
 	unsigned const lines = frameLines(m), clocks = lineClocks(m);
 	for (unsigned line = 0; line < lines; line++) {
 		m->s.line = line;
@@ -1176,6 +1269,10 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 		scoreRun(&m->s.cpu, m, (int) (clocks * CPU_PER_PIXEL));
 		timersRun(m, clocks);
 		i2cRun(m, clocks);
+		for (m->s.soundClock += clocks; m->s.soundClock >= 384; m->s.soundClock -= 384) {
+			soundTick(m);
+		}
+		soundLines(m);
 	}
 	m->s.frame++;
 	if (m->debug && getenv("SPG29X_DUMP") && m->s.frame == strtoul(getenv("SPG29X_DUMP_AT") ? getenv("SPG29X_DUMP_AT") : "100", NULL, 10)) {
@@ -1201,11 +1298,7 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 		}
 	}
 	memcpy(picture, m->screen, (size_t) m->width * m->height * sizeof *picture);
-	// No sound: nothing is known of the sound unit
-	unsigned const frames = (unsigned) (S29_SOUND_RATE * 1001 / 60000);
-	unsigned const n = frames < soundMax ? frames : soundMax;
-	memset(sound, 0, n * 2 * sizeof *sound);
-	return n;
+	return m->soundFrames;
 }
 
 void s29Buttons(struct S29* m, unsigned buttons, const int16_t* stick) {
@@ -1220,6 +1313,7 @@ void s29Reset(struct S29* m) {
 	m->s.bufSelect = 3;
 	m->s.tve = 1u << 2;   // VGA until the program says
 	m->s.random = 1;
+	s29SoundReset(&m->s.sound);
 	m->s.sd[5] = 0x0000000C;
 	m->s.sd[6] = 0x02000954;
 	screenSize(m);
