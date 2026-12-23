@@ -119,6 +119,33 @@ static void enter(struct Run* x, unsigned cause) {
 	c->cr[SCORE_CR] = (c->cr[SCORE_CR] & ~0x3FFu) | ((c->cr[SCORE_CR] & 31) << 5);
 	c->cr[SCORE_EPC] = x->ia & ~1u;
 }
+// sdbbp with a call number in r8 is the programs' way to reach a debugger on the host (their C
+// library's write, read and open). The host here takes what is written and has nothing to read, so
+// programs that report through it carry on as they would with one attached. scoreSemihostOut, if set,
+// is given what is written.
+void (*scoreSemihostOut)(const char* text, uint32_t length);
+static void semihost(struct Score* c, void* bus) {
+	uint32_t* const r = c->r;
+	switch (r[8]) {
+	case 2:   // write(file, buffer, length)
+		if (scoreSemihostOut) {
+			char text[256];
+			uint32_t const n = r[6] < sizeof text ? r[6] : sizeof text;
+			for (uint32_t i = 0; i < n; i++) text[i] = (char) scoreRead8(bus, r[5] + i);
+			scoreSemihostOut(text, n);
+		}
+		r[4] = r[6];
+		r[6] = 0;
+		break;
+	case 1:   // read: nothing
+		r[4] = 0;
+		r[6] = 0;
+		break;
+	default:
+		break;
+	}
+}
+
 static void exception(struct Run* x, unsigned cause) {
 	enter(x, cause);
 	if (cause == CAUSE_PARITY) {
@@ -197,7 +224,7 @@ static void special(struct Run* x, uint32_t ins) {
 	case 0x02:
 		if (cond(c, rB, false)) exception(x, CAUSE_TRAP);
 		break;
-	case 0x03: break;   // sdbbp: no debugger
+	case 0x03: semihost(c, x->bus); break;   // sdbbp
 	case 0x04:   // br{cc}[l]
 		if (cond(c, rB, true)) {
 			if (cu) r[3] = x->ia + 4;
@@ -485,7 +512,7 @@ static void exec16(struct Run* x, uint32_t op) {
 			setNZ(c, r[rD]);
 			break;
 		case 1: r[rD] = shiftOp(c, 0, r[rD], n, true); break;
-		case 2: break;   // sdbbp!
+		case 2: semihost(c, x->bus); break;   // sdbbp!
 		case 3: r[rD] = shiftOp(c, 2, r[rD], n, true); break;
 		case 4: r[rD] &= ~(1u << n); setNZ(c, r[rD]); break;
 		case 5: r[rD] |= 1u << n; setNZ(c, r[rD]); break;

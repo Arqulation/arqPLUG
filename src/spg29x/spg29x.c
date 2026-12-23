@@ -276,17 +276,98 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 		if (o >= p->in && o < p->in + p->bytes) {
 			unsigned const k = o - p->in;
 			uint8_t const en = g[p->enable + k];
-			return (uint8_t) ((g[p->out + k] & en) | (g[p->up + k] & ~en));
+			static int low78 = -1;
+			if (low78 < 0) low78 = getenv("SPG29X_LOW78") != NULL;
+			uint8_t const tied = i == 0 ? (uint8_t) (m->gpioLow >> (k * 8)) : i == 6 && low78 ? 0x0D : 0;
+			return (uint8_t) (((g[p->out + k] & en) | (g[p->up + k] & ~en)) & ~(tied & ~en));
 		}
 	}
 	return o < sizeof m->s.gpio ? g[o] : 0;
 }
 
-// The NAND controller (worked out from the boot loaders: no model has one) and its chip. A command
-// byte goes to +0x04, an address to +0x08 (column in the low half, page above), data comes four bytes
-// at a time from +0x10, and +0x18 reads ready (bit 7), idle (bit 6 clear) and data waiting (bit 1).
+// The NAND controller (worked out from the boot loaders and save code: no model has one) and its
+// chip. A command byte goes to +0x04, an address to +0x08 (column in the low half, page above), data
+// comes four bytes at a time from +0x10 and goes in at +0x0C, and +0x18 reads ready (bit 7), idle (bit 6 clear), data
+// waiting (bit 1) and the last command or address cycle sent (bit 0). Written and erased blocks are
+// kept apart from the dump.
+static uint8_t nandRaw(struct S29* m, uint32_t at);
+static uint8_t* nandBlock(struct S29* m, uint32_t at) {
+	if (!m->nandBlockBytes) {
+		uint32_t const unit = m->page + (m->spare ? m->spare : 16);
+		m->nandBlockBytes = unit * (m->page == 512 ? 32 : 64);
+		uint64_t const total = m->spare ? m->nandSize : (uint64_t) m->nandSize / m->page * unit;
+		m->nandBlockCount = (uint32_t) ((total + m->nandBlockBytes - 1) / m->nandBlockBytes);
+		m->nandBlocks = calloc(m->nandBlockCount, sizeof *m->nandBlocks);
+		if (!m->nandBlocks) {
+			m->nandBlockCount = 0;
+		}
+	}
+	uint32_t const b = at / m->nandBlockBytes;
+	if (b >= m->nandBlockCount) {
+		return NULL;
+	}
+	if (!m->nandBlocks[b]) {
+		uint8_t* const d = malloc(m->nandBlockBytes);
+		if (!d) return NULL;
+		uint32_t const base = b * m->nandBlockBytes;
+		for (uint32_t i = 0; i < m->nandBlockBytes; i++) d[i] = nandRaw(m, base + i);
+		m->nandBlocks[b] = d;
+	}
+	return m->nandBlocks[b];
+}
 static uint8_t nandByte(struct S29* m, uint32_t at) {
+	if (m->nandBlocks && at / m->nandBlockBytes < m->nandBlockCount && m->nandBlocks[at / m->nandBlockBytes]) {
+		return m->nandBlocks[at / m->nandBlockBytes][at % m->nandBlockBytes];
+	}
+	return nandRaw(m, at);
+}
+// A dump whose file area was saved in logical order, with the flash translation layer's own blocks
+// and every spare byte lost. The programs' layer (read from their code) splits the chip into zones of
+// 1024 blocks, keeps one head block per zone at the start of the file area (marked 0x55 in spare byte
+// 1; page 0 a header, pages 1-4 the zone's map: 16-bit physical block numbers, 0xFFFF unused), and
+// holds 8 blocks per zone back for wear. The chip is shown as that layer left it, with each logical
+// block in the block its map names.
+enum { FTL_ZONE = 1024, FTL_SPARE_BLOCKS = 8 };
+static uint32_t ftlZones(const struct S29* m) {
+	return (uint32_t) (m->nandSize / (m->page + m->spare) / 32 / FTL_ZONE);
+}
+static uint32_t ftlFirst(const struct S29* m, uint32_t z) {   // a zone's first data block
+	uint32_t const area = m->ftlStart / 32;
+	return z ? z * FTL_ZONE : area + ftlZones(m);
+}
+static uint32_t ftlCount(const struct S29* m, uint32_t z) {   // and its logical blocks
+	return (z + 1) * FTL_ZONE - ftlFirst(m, z) - FTL_SPARE_BLOCKS;
+}
+static uint32_t ftlRaw(struct S29* m, uint32_t at) {
+	uint32_t const unit = m->page + m->spare, page = at / unit, col = at % unit;
+	uint32_t const block = page / 32, pg = page % 32, area = m->ftlStart / 32, zones = ftlZones(m);
+	if (block < area) {
+		return 0x100 | m->nand[at];
+	}
+	if (block < area + zones) {   // a zone's head block
+		uint32_t const z = block - area;
+		if (pg > 4) return 0xFF;
+		if (col >= m->page) return col - m->page == 1 ? 0x55 : 0xFF;
+		if (pg == 0) return 0;
+		uint32_t const e = (pg - 1) * (m->page / 2) + col / 2;
+		uint32_t v = 0xFFFF;
+		if (e < ftlCount(m, z)) v = ftlFirst(m, z) + e - (m->ftlOrder ? z * FTL_ZONE : 0);
+		return (col & 1 ? v >> 8 : v) & 0xFF;
+	}
+	uint32_t const z = block / FTL_ZONE;
+	if (z >= zones || block < ftlFirst(m, z) || block - ftlFirst(m, z) >= ftlCount(m, z) || col >= m->page) {
+		return 0xFF;
+	}
+	uint32_t logical = block - ftlFirst(m, z);
+	for (uint32_t k = 0; k < z; k++) logical += ftlCount(m, k);
+	size_t const o = ((size_t) (area + logical) * 32 + pg) * unit + col;
+	return o < m->nandSize ? m->nand[o] : 0xFF;
+}
+static uint8_t nandRaw(struct S29* m, uint32_t at) {
 	if (m->spare) {
+		if (m->ftlStart) {
+			return at < m->nandSize ? (uint8_t) ftlRaw(m, at) : 0xFF;
+		}
 		return at < m->nandSize ? m->nand[at] : 0xFF;
 	}
 	// A dump without spares: the spare bytes the commands reach read as erased
@@ -299,6 +380,19 @@ static uint8_t nandByte(struct S29* m, uint32_t at) {
 }
 static uint32_t nandUnit(const struct S29* m) {
 	return m->page + (m->spare ? m->spare : 16);
+}
+static void nandWriteData(struct S29* m, uint32_t v) {
+	struct S29State* const s = &m->s;
+	if (s->nfCommand != 0x80) {
+		return;
+	}
+	if (m->debug) {
+		fprintf(stderr, "s29: nand program %08x (page %x col %x) = %08x\n", s->nfAt, s->nfAt / nandUnit(m), s->nfAt % nandUnit(m), v);
+	}
+	for (unsigned k = 0; k < 4; k++, s->nfAt++) {
+		uint8_t* const d = nandBlock(m, s->nfAt);
+		if (d) d[s->nfAt % m->nandBlockBytes] &= (uint8_t) (v >> (k * 8));   // programming only clears bits
+	}
 }
 static uint32_t nandData(struct S29* m) {
 	struct S29State* const s = &m->s;
@@ -317,7 +411,7 @@ static uint32_t nandData(struct S29* m) {
 static void nandCommand(struct S29* m, uint8_t c) {
 	struct S29State* const s = &m->s;
 	if (m->debug) {
-		fprintf(stderr, "s29: nand command %02x\n", c);
+		fprintf(stderr, "s29: nand command %02x at %08x r3 %08x\n", c, s->cpu.pc, s->cpu.r[3]);
 	}
 	switch (c) {
 	case 0x00: case 0x01: case 0x50: case 0x70: case 0x90: case 0xFF:
@@ -325,7 +419,14 @@ static void nandCommand(struct S29* m, uint8_t c) {
 		s->nfIdAt = 0;
 		break;
 	case 0x30:   // large pages: the read goes ahead at the address given
+	case 0x10:   // the page program goes ahead
 		break;
+	case 0xD0: {   // the block erase goes ahead
+		uint8_t* const d = s->nfCommand == 0x60 ? nandBlock(m, s->nfAt) : NULL;
+		if (d) memset(d, 0xFF, m->nandBlockBytes);
+		s->nfCommand = 0x70;
+		break;
+	}
 	default:
 		s->nfCommand = c;
 		break;
@@ -336,7 +437,11 @@ static void nandAddress(struct S29* m, uint32_t v) {
 	uint32_t const unit = nandUnit(m);
 	uint32_t const mode = s->nf[0] & 0xC0;
 	if (m->debug) {
-		fprintf(stderr, "s29: nand address %08x mode %02x command %02x\n", v, mode, s->nfCommand);
+		fprintf(stderr, "s29: nand address %08x mode %02x command %02x at %08x r3 %08x\n", v, mode, s->nfCommand, s->cpu.pc, s->cpu.r[3]);
+	}
+	if (s->nfCommand == 0x60) {   // an erase: the page alone
+		s->nfAt = (mode == 0x80 || m->page > 512 ? v : v >> 8) * unit;
+		return;
 	}
 	if (m->page > 512) {   // two column bytes, then the page
 		uint32_t col = s->nfAt % unit, row = s->nfAt / unit;
@@ -400,13 +505,20 @@ static uint32_t ioRead(struct S29* m, uint32_t a) {
 	if (a >= 0x08150000 && a < 0x08150020) {   // the UART: always ready to send
 		return (a & 0x1F) == 0x10 ? 0x80 : 0;
 	}
+	if (a >= 0x08110000 && a < 0x08110040) {   // SPI: each byte goes at once and nothing answers
+		switch (a & 0x3F) {
+		case 0x0C: return 0xFF;
+		case 0x14: return 7;   // sent, received, idle (bits 0 and 2 are what the programs wait on)
+		}
+		return s->spi[(a & 0x3F) / 4];
+	}
 	if (a >= 0x08180000 && a < 0x08180020) {
 		return s->sd[(a & 0x1F) / 4];
 	}
 	if (a >= 0x08190000 && a < 0x08190040) {
 		switch (a & 0x3F) {
 		case 0x10: return m->nand ? nandData(m) : 0;
-		case 0x18: return 0x82;
+		case 0x18: return 0x83;
 		case 0x2C: return 0;   // the ECC found nothing to correct
 		}
 		return s->nf[(a & 0x3F) / 4];
@@ -508,8 +620,15 @@ static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 		return;
 	}
 	if (a >= 0x08150000 && a < 0x08150020) {
-		if ((a & 0x1F) == 0 && m->debug) {
-			fputc((int) (v & 0xFF), stderr);
+		if ((a & 0x1F) == 0 && m->debug) {   // debug runs print what is sent, a line at a time
+			static char line[256];
+			static unsigned used;
+			char const c = (char) (v & 0xFF);
+			if (c == '\n' || c == '\r' || used == sizeof line - 1) {
+				if (used) fprintf(stderr, "s29: uart: %.*s\n", (int) used, line);
+				used = 0;
+			}
+			if (c != '\n' && c != '\r') line[used++] = c;
 		}
 		return;
 	}
@@ -518,6 +637,11 @@ static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 		merge(&s->nf[i], v, mask);
 		if (m->nand && i == 1) nandCommand(m, (uint8_t) s->nf[1]);
 		else if (m->nand && i == 2) nandAddress(m, s->nf[2]);
+		else if (m->nand && i == 3) nandWriteData(m, v);   // data to program goes in at +0x0C
+		return;
+	}
+	if (a >= 0x08110000 && a < 0x08110040) {
+		merge(&s->spi[(a & 0x3F) / 4], v, mask);
 		return;
 	}
 	if (a >= 0x08180000 && a < 0x08180020) {   // SD with no card: every command times out
@@ -1050,11 +1174,16 @@ static bool nandBoot(struct S29* m) {
 	return false;
 }
 
+static void semihostPrint(const char* text, uint32_t length) {
+	fprintf(stderr, "s29: host: %.*s\n", (int) length, text);
+}
+
 bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t* nand, size_t nandSize,
              const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize) {
 	memset(m, 0, sizeof *m);
 	m->debug = getenv("SPG29X_DEBUG") != NULL;
 	scoreTrace = getenv("SPG29X_DUMP") != NULL;
+	if (m->debug) scoreSemihostOut = semihostPrint;
 	m->ram = malloc(S29_RAM);
 	m->ramSize = 0x1000000;
 	if (!m->ram) {
@@ -1098,6 +1227,18 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 			memcpy(m->image + i * page, nand + i * (page + spare), page);
 		}
 		size_t const size = pages * page, body = page == 0x200 ? 0x10000 : 0x80000;
+		// A dump with every spare byte erased lost them: the small-page sets' file areas start at 4 MB
+		bool blank = true;
+		for (size_t i = 0; i < pages && blank; i++) {
+			for (size_t k = 0; k < spare; k++) blank = blank && nand[i * (page + spare) + page + k] == 0xFF;
+		}
+		if (blank && page == 0x200 && !getenv("SPG29X_NOFTL")) {
+			// These are the light-gun units: built without the radio board, whose sense pins (port A
+			// pins 8 and 9) read low then
+			m->gpioLow = 0x300;
+			m->ftlStart = 0x2000;
+			m->ftlOrder = getenv("SPG29X_FTL_REL") != NULL;
+		}
 		if (bootHeader(m->image, size, 0x0C, &load, &end, &entry) || bootHeader(m->image, size, 0x08, &load, &end, &entry)) {
 			m->program = m->image + body;
 			m->length = end - load + 1;
@@ -1134,6 +1275,10 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 }
 
 void s29Free(struct S29* m) {
+	for (uint32_t i = 0; i < m->nandBlockCount; i++) free(m->nandBlocks[i]);
+	free(m->nandBlocks);
+	m->nandBlocks = NULL;
+	m->nandBlockCount = m->nandBlockBytes = 0;
 	free(m->ram);
 	free(m->image);
 	m->ram = NULL;

@@ -38,6 +38,7 @@ struct S29State {
 	uint8_t gpio[0x150];   // the GPIO block at 0x08200000, as written
 	uint32_t ppuDma[4];    // PPU+0x250-0x25C
 	uint32_t sd[8];        // the SD controller's registers
+	uint32_t spi[0x10];    // the SPI controller's registers
 	uint32_t nf[0x10];     // the NAND controller's registers, by word
 	uint32_t nfAt;         // the chip's read pointer, a byte in its raw image (pages with their spares)
 	uint8_t nfCommand, nfIdAt;
@@ -70,6 +71,11 @@ struct S29 {
 	size_t nandSize;
 	uint32_t page, spare;
 	uint8_t nandId[5];
+	uint8_t** nandBlocks;   // owned: the blocks the program has written or erased, as they now read
+	uint32_t nandBlockCount, nandBlockBytes;
+	uint32_t ftlStart;   // a dump saved in logical order: the first page of its file area (0 = none)
+	unsigned ftlOrder;   // its maps' block numbers: 0 whole-chip, 1 from the zone's start
+	uint32_t gpioLow;   // port A pins tied low on the board
 	bool copies;
 	bool pads;   // the CD console's two pads on the I2C bus
 	unsigned buttons;

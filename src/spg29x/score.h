@@ -37,6 +37,7 @@ void scoreReset(struct Score* c, uint32_t pc);
 void scoreIrq(struct Score* c, unsigned line);
 // Debugging: when set, the last 64 jumps (from, to) are kept in scoreJumps, newest at scoreJumpAt - 1
 extern int scoreTrace;
+extern void (*scoreSemihostOut)(const char* text, uint32_t length);
 extern uint32_t scoreJumps[64][2];
 extern unsigned scoreJumpAt;
 // Runs steps until at least cycles have gone, and gives how many went
