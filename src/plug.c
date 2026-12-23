@@ -96,7 +96,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 	} else if (p->family == PLUG_FAMILY_GPL16250) {
 		struct PlugRegionData* const rom = &p->game.region[PLUG_R_MAINCPU];
 		bool const nand = (plugBoards[p->game.set->board].flags & PLUG_BOARD_NAND) != 0;
-		if (nand && !(plugBoards[p->game.set->board].flags & PLUG_BOARD_GPL_B)) {
+		bool const spi = (plugBoards[p->game.set->board].flags & PLUG_BOARD_SPI) != 0;
+		if (spi || (nand && !(plugBoards[p->game.set->board].flags & PLUG_BOARD_GPL_B))) {
 			// The GPL16250VA's boot ROM, which loads the program from the flash: MAME's device archive
 			free(p->bootRom);
 			p->bootRom = plugBesideFile(path, "gpl16250va", 0xFC4D0E32, 0x20000);
@@ -134,6 +135,9 @@ bool plugLoad(struct Plug* p, const char* path) {
 		if (nand) {
 			gplNand(p->gpl, p->game.region[PLUG_R_NANDROM].data, p->game.region[PLUG_R_NANDROM].size,
 			        (const uint16_t*) p->bootRom);
+		}
+		if (spi) {
+			gplSpi(p->gpl, rom->data, rom->size, (const uint16_t*) p->bootRom);
 		}
 	} else if (p->family == PLUG_FAMILY_XAVIX) {
 		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_BIOS];

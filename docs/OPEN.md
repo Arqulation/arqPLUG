@@ -91,7 +91,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
       table and shows stripes where MAME shows black.
     - `0x78fb` bit 8 turns over on each read, as in MAME. The guide doesn't have this register.
     - RTC flags set only when their interrupt is enabled. The guide doesn't say either way.
-    - The SPI bus has nothing on it, so reads give `0xff`. Some boards have an accelerometer there,
+    - The SPI bus has nothing on it except on the SPI flash boards, so reads give `0xff`. Some boards have an accelerometer there,
       which MAME feeds with random values.
     - Sprite blend levels use their 6-bit value out of 63; MAME halves it to 5 bits. The 2.5D sprite
       mode draws sprites flat, as MAME does.
@@ -114,13 +114,30 @@ evidence (Arqulators' docs/STRUCTURE.md).
       slower one; the guide doesn't say.
     - Frame-buffer mode isn't in the guide or MAME; it's built from what the games do. With P_PPU_Ctrl
       bit 7 set, writing 1 to `0x707c` draws the layers and sprites into the buffer at `0x707a` in one
-      go, reading `0x707c` gives `0x8000` (done), and the TV shows the buffer at `0x7078`.
+      go, and the TV shows the buffer at `0x7078`. `0x707c` then reads bit 14 (still drawing) for 10 ms at
+      640x480 or 2.5 ms at 320x240 and bit 15 (ready) after, when video interrupt status bit 11 is set.
+      The times are guesses: games need a picture asked for in one frame to be done by the next.
+    - A picture that would still be going at the next vblank waits until that has passed, and `0x707c` reads 0
+      until then. That's a guess too: one game asks for the next picture whenever one is done, and only
+      carries on at a vblank that finds nothing being drawn.
+    - Vblank sets bit 11 as well unless a picture is being drawn. One game in this mode waits for the bit
+      without ever asking for a picture.
     - The light-gun games read a small camera on the sensor port (`0x7090` on). Their code only accepts
       small bright spots, so the camera here sees two, side by side, which the stick moves. Each pixel
       is a word with its brightness in the top byte. The spot size and spacing are guesses.
     - Those games read three buttons on port A bits 1, 0 and 2, high when pressed. MAME gives them
       another board's inputs; the bits come from the games' input code.
-    - The SPI flash boards don't load yet. One NAND game still stops on a black screen, and the
+    - SPI flash boards: the flash answers with Macronix's ID whatever its maker, because the boot ROM
+      takes only `0xc2` and `0xd2`. "No NAND" is a ready bit (`0x7850` bit 15) that never sets. The RAM
+      sizes come from the chip selects in the flash's header. Their ports read high with nothing pressed;
+      which pins the buttons are on isn't known, so they can't be played yet.
+    - Two SPI flash games stop on a black screen. When the game has no new picture at a vertical blank,
+      their interrupt handler waits for the end-of-drawing interrupt, which can't come inside a handler.
+      A longer drawing time only puts it off. A third runs its frame loop but draws black.
+    - `0x78a3` (P_INT_Status3) isn't in the guide. It reads bit 2 for the sound block, the bit that sends
+      it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
+    - One game now draws, but only vertical stripes, where it used to stay black.
+    - One NAND game still stops on a black screen, and the
       GPL16258VB games stop on the start-up screen or before.
 
 ## Decided

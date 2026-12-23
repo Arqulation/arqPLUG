@@ -695,6 +695,11 @@ def main():
 					flags += ("PLUG_BOARD_NAND_2048",) if "_2048" in machine else ()
 					flags += ("PLUG_BOARD_GPL_B",) if "gpl16258vb" in machine else ()
 					ram_words = 0x1000000 if init == "nand_init_32mb" else 0x400000
+				# Booted from SPI flash, with the same two RAMs: the flash's boot header gives chip select 1 32 MB on
+				# most of these boards and 8 MB on the ones with a cartridge slot
+				if family_of(path) == "PLUG_FAMILY_GPL16250" and "_gpspispi" in machine:
+					flags += ("PLUG_BOARD_SPI",)
+					ram_words = 0x400000 if machine.endswith("_bkrankp") else 0x1000000
 				# A handheld whose port D picks the quarter-megaword bank of ROM in a megaword window (MAME's lead)
 				# with a 160x128 LCD, which shows the picture's top left
 				if cls == "gameu_handheld_game_state":

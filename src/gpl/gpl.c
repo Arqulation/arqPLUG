@@ -18,11 +18,11 @@ enum {
 	SYS_BANK = 0x10,                                            // P_BankSwitch_Ctrl (MAME's lead)
 	SYS_MCS0 = 0x20,                                            // P_MCS0_Ctrl to P_MCS4_Ctrl
 	SYS_IOA = 0x60, SYS_IOB = 0x68, SYS_IOC = 0x70, SYS_IOD = 0x78, SYS_IOE = 0x80, // data, buffer, dir, attrib
-	SYS_INT1 = 0xA0, SYS_INT2 = 0xA1,                           // P_INT_Status1, 2
+	SYS_INT1 = 0xA0, SYS_INT2 = 0xA1, SYS_INT3 = 0xA3,          // P_INT_Status1-3
 	SYS_TB_A = 0xB0, SYS_TB_B = 0xB1, SYS_TB_C = 0xB2, SYS_TB_RESET = 0xB8,
 	SYS_TIMER_A = 0xC0, // TimerA-D: control, CCP control, preload, CCP, up-count, each 8 words on (chapter 7)
 	SYS_INT_PRIORITY2 = 0xA5,
-	SYS_DMA = 0x280, SYS_DMA_INT = 0x2BF,                       // four channels of eight, P_DMA_INT
+	SYS_DMA = 0x280, SYS_DMA_SEL = 0x2BE, SYS_DMA_INT = 0x2BF,                       // four channels of eight, P_DMA_INT
 	SYS_SEC = 0x120, SYS_MIN = 0x121, SYS_HOUR = 0x122,        // the RTC (guide chapter 9)
 	SYS_ALARM_SEC = 0x124, SYS_ALARM_MIN = 0x125, SYS_ALARM_HOUR = 0x126,
 	SYS_RTC_CTRL = 0x134, SYS_RTC_STS = 0x135, SYS_RTC_INT = 0x136, SYS_RTC_BUSY = 0x137,
@@ -185,14 +185,62 @@ static void rtcStep(struct GplState* s) {
 	}
 }
 
+// The SPI flash's chip select, port B's pin 4 (the boot ROM's): low while the port drives it low
+static bool flashSelected(const struct Gpl* m) {
+	return m->flash && (m->s.sys[SYS_IOB + 2] & 0x10) && !(m->s.sys[SYS_IOB + 1] & 0x10);
+}
+
+// A byte into the SPI flash and the one it gives back: the usual 25-series commands. It answers with
+// Macronix's ID and its size, whatever the maker, as the boot ROM takes only 0xC2 or 0xD2.
+static uint8_t flashByte(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
+	uint32_t const n = s->flashN++;
+	if (!n) {
+		s->flashCmd = v;
+		s->flashAt = 0;
+		switch (v) {
+		case 0x06: s->flashWel = 2; break;
+		case 0x04: s->flashWel = 0; break;
+		case 0xB7: s->flashWide = 1; break;
+		case 0xE9: s->flashWide = 0; break;
+		}
+		return 0xFF;
+	}
+	switch (s->flashCmd) {
+	case 0x05:
+		return s->flashWel;
+	case 0x9F: {
+		uint8_t bits = 0;
+		while ((2u << bits) <= m->flashSize) {
+			bits++;
+		}
+		uint8_t const id[3] = {0xC2, 0x20, bits};
+		return id[(n - 1) % 3];
+	}
+	case 0x03: case 0x0B: case 0x13: case 0x0C: {
+		uint32_t const address = s->flashWide || s->flashCmd == 0x13 || s->flashCmd == 0x0C ? 4 : 3;
+		if (n <= address) {
+			s->flashAt = s->flashAt << 8 | v;
+			return 0xFF;
+		}
+		if ((s->flashCmd == 0x0B || s->flashCmd == 0x0C) && n == address + 1) {
+			return 0xFF;
+		}
+		return m->flash[s->flashAt++ % m->flashSize];
+	}
+	}
+	return 0xFF;
+}
+
 // The SPI controller as master: a byte written goes out at once and the one read back joins the receive
-// FIFO. Nothing is on the bus, so that's 0xFF (the guide doesn't say), or the byte sent in loop-back mode.
-static void spiSend(struct GplState* s, uint8_t v) {
+// FIFO. With nothing selected that's 0xFF (the guide doesn't say), or the byte sent in loop-back mode.
+static void spiSend(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
 	uint16_t const ctrl = s->sys[SYS_SPI_CTRL];
 	if (!(ctrl & 0x8000) || (ctrl & 0x100)) {
 		return;
 	}
-	uint8_t const in = (ctrl & 0x2000) ? v : 0xFF;
+	uint8_t const out = flashSelected(m) ? flashByte(m, v) : 0xFF, in = (ctrl & 0x2000) ? v : out;
 	if (s->spiRxCount == 8) {
 		s->sys[SYS_SPI_RX_STS] |= 0x100;
 		if (!(s->sys[SYS_SPI_MISC] & 0x200)) {
@@ -217,6 +265,15 @@ static void spiFlags(struct GplState* s, bool sent) {
 	} else if (rx) {
 		s->sys[SYS_SPI_RX_STS] |= 0x8000;
 	}
+}
+
+// The oldest byte of the receive FIFO
+static uint8_t spiTake(struct GplState* s) {
+	uint8_t const v = s->spiRx[s->spiRxAt];
+	s->spiRxAt = (s->spiRxAt + 1) & 7;
+	s->spiRxCount--;
+	spiFlags(s, false);
+	return v;
 }
 
 static bool gplSoundIrq(const struct SpgSound* s);
@@ -285,7 +342,7 @@ static bool gplFiq(struct Gpl* m) {
 static uint16_t* csRamAt(const struct Gpl* m, uint32_t a, bool* rom) {
 	uint32_t const cs0 = ((uint32_t) (m->s.sys[SYS_MCS0] >> 8) + 1) << 16;
 	uint32_t const cs1 = ((uint32_t) (m->s.sys[SYS_MCS0 + 1] >> 8) + 1) << 16;
-	bool const nand = (m->board->flags & PLUG_BOARD_NAND) != 0;
+	bool const nand = (m->board->flags & (PLUG_BOARD_NAND | PLUG_BOARD_SPI)) != 0;
 	*rom = !nand && a < cs0;
 	if (*rom || (a >= cs0 && a - cs0 >= cs1)) {
 		return NULL;
@@ -494,10 +551,7 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 		if (!s->spiRxCount) {
 			return 0;
 		}
-		uint8_t const v = s->spiRx[s->spiRxAt];
-		s->spiRxAt = (s->spiRxAt + 1) & 7;
-		s->spiRxCount--;
-		spiFlags(s, false);
+		uint8_t const v = spiTake(s);
 		return v;
 	}
 	case SYS_SPI_MISC:
@@ -508,8 +562,8 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 		// path that never boots
 		return 0x0300;
 	case SYS_NF_CTRL:
-		// NFBF: the flash is never busy here
-		return s->sys[r] | 0x8000;
+		// NFBF: the flash is never busy here, and never ready where there's none
+		return m->flash ? s->sys[r] & 0x7FFF : s->sys[r] | 0x8000;
 	case SYS_NF_DATA:
 		return nandRead(m);
 	case SYS_ECC_ERR0:
@@ -532,6 +586,10 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 		}
 		return v;
 	}
+	case SYS_INT3:
+		// Not in the guide: the sound block at the bit that sends it to FIQ in P_INT_Priority3. A handler that
+		// finds bits 2-0 clear returns without clearing anything.
+		return (gplSoundIrq(&s->sound) || gplSoundFiq(&s->sound)) ? 4 : 0;
 	}
 	return s->sys[r];
 }
@@ -608,6 +666,73 @@ static void dmaRun(struct Gpl* m, unsigned ch) {
 	s->sys[SYS_DMA_INT] |= (uint16_t) (1u << ch);
 }
 
+// The channel running on the SPI controller's requests (external mode, P_DMA_SEL's four bits a channel: 9
+// to send, 10 to receive, as the boot ROM sets them), or -1
+static int spiChannel(const struct GplState* s, unsigned request) {
+	for (int ch = 0; ch < 4; ch++) {
+		uint16_t const* const d = &s->sys[SYS_DMA + ch * 8];
+		if ((d[0] & 5) == 5 && (d[3] | (d[6] & 0x3FF)) && (s->sys[SYS_DMA_SEL] >> (4 * ch) & 0xF) == request) {
+			return ch;
+		}
+	}
+	return -1;
+}
+
+// One word of such a channel, or a byte where its port side isn't byte wide
+static void spiDmaStep(struct Gpl* m, unsigned ch, bool send) {
+	struct GplState* const s = &m->s;
+	uint16_t* const d = &s->sys[SYS_DMA + ch * 8];
+	bool const pair = d[0] & (send ? 0x2000 : 0x1000);
+	unsigned const mem = send ? 1 : 2;
+	uint32_t at = d[mem] | (uint32_t) (d[mem + 3] & 0x3FF) << 16;
+	if (send) {
+		uint16_t const v = dmaRead(m, at);
+		spiSend(m, (uint8_t) v);
+		if (pair) {
+			spiSend(m, (uint8_t) (v >> 8));
+		}
+		spiFlags(s, true);
+	} else {
+		uint16_t v = spiTake(s);
+		if (pair) {
+			v |= (uint16_t) (spiTake(s) << 8);
+		}
+		dmaWrite(m, at, v);
+	}
+	if (!(d[0] & (send ? 0x80 : 0x40))) {
+		at += (d[0] & (send ? 0x20 : 0x10)) ? 0xFFFFFFFFu : 1u;
+		d[mem] = (uint16_t) at;
+		d[mem + 3] = (uint16_t) (at >> 16 & 0x3FF);
+	}
+	uint32_t count = d[3] | (uint32_t) (d[6] & 0x3FF) << 16;
+	count -= count < 2 || !pair ? 1 : 2;
+	d[3] = (uint16_t) count;
+	d[6] = (uint16_t) (count >> 16);
+	if (!count) {
+		s->sys[SYS_DMA_INT] |= (uint16_t) (1u << ch);
+	}
+}
+
+// Both directions as far as they go, at once. Where a channel is set to receive, even one that starts later,
+// sending waits for room in the receive FIFO.
+static void spiDma(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	bool paired = false;
+	for (unsigned ch = 0; ch < 4; ch++) {
+		paired |= (s->sys[SYS_DMA_SEL] >> (4 * ch) & 0xF) == 10;
+	}
+	for (;;) {
+		int const in = spiChannel(s, 10), out = spiChannel(s, 9);
+		if (in >= 0 && s->spiRxCount >= ((s->sys[SYS_DMA + in * 8] & 0x1000) ? 2 : 1)) {
+			spiDmaStep(m, (unsigned) in, false);
+		} else if (out >= 0 && (s->sys[SYS_SPI_CTRL] & 0x8000) && (!paired || s->spiRxCount <= 6)) {
+			spiDmaStep(m, (unsigned) out, true);
+		} else {
+			return;
+		}
+	}
+}
+
 static void dmaWriteReg(struct Gpl* m, unsigned r, uint16_t v) {
 	struct GplState* const s = &m->s;
 	unsigned const ch = (r - SYS_DMA) >> 3, k = r & 7;
@@ -620,6 +745,7 @@ static void dmaWriteReg(struct Gpl* m, unsigned r, uint16_t v) {
 	s->sys[r] = k == 0 ? (uint16_t) (v & ~0xA) : v;
 	if (k == 0 || k == 3 || k == 6) {
 		dmaRun(m, ch);
+		spiDma(m);
 	}
 }
 
@@ -677,8 +803,9 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		spiFlags(s, false);
 		return;
 	case SYS_SPI_TX:
-		spiSend(s, (uint8_t) v);
+		spiSend(m, (uint8_t) v);
 		spiFlags(s, true);
+		spiDma(m);
 		return;
 	case SYS_SPI_MISC:
 		s->sys[r] = v & 0x300;
@@ -738,6 +865,14 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		return;
 	}
 	s->sys[r] = v;
+	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && !(r & 7)) {
+		// A write to a port's data goes to its buffer, as on the SPG2xx
+		s->sys[r + 1] = v;
+	}
+	if (r >= SYS_IOB && r < SYS_IOB + 5 && !flashSelected(m)) {
+		// The SPI flash's command ends as its chip select rises
+		s->flashN = 0;
+	}
 }
 
 static uint16_t videoRead(struct Gpl* m, unsigned r) {
@@ -750,12 +885,32 @@ static uint16_t videoRead(struct Gpl* m, unsigned r) {
 	case V_DMA_SIZE:
 		return 0;
 	case V_FB_GO:
-		return 0x8000;
+		// Bit 15: ready for a picture to draw, which games wait for before asking for one. Bit 14: still drawing,
+		// for which they leave their next picture to a later vertical blank.
+		return s->tick[GPL_TICK_DRAW].period ? 0x4000 : s->drawAsked ? 0 : 0x8000;
 	case V_RANDOM:
 		s->video[V_RANDOM] = (uint16_t) (s->video[V_RANDOM] * 25173u + 13849u);
 		return s->video[V_RANDOM] & 0x7FFF;
 	}
 	return s->video[r];
+}
+
+// Frame-buffer mode: draws a picture. How long it takes isn't documented: 10 ms for 640x480 here, so one asked for
+// in one frame is ready for the next, and by size for 320x240. One that would still be going at the next vblank waits
+// until that has passed: a game that asks for the next as soon as one is done still finds the unit idle there
+static void drawStart(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	bool const vga = s->video[V_PPU] & 0x10;
+	unsigned const hz = vga ? 100 : 400;
+	uint64_t vblank = s->frameStart + (uint64_t) CLOCK * m->height / (60u * (vga ? 525 : 262));
+	if (vblank <= s->clock) {
+		vblank += CLOCK / 60;
+	}
+	s->drawAsked = s->clock + CLOCK / hz > vblank;
+	if (!s->drawAsked) {
+		tickSet(s, GPL_TICK_DRAW, hz);
+		gplDrawFrameBuffer(m, vga ? 640 : 320, vga ? 480 : 240);
+	}
 }
 
 static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
@@ -767,9 +922,8 @@ static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	case V_FB_GO:
 		// With frame buffer mode on (P_PPU_Ctrl bit 7), 1 draws the picture into the buffer at FBO
 		s->video[r] = v;
-		if ((v & 1) && (s->video[V_PPU] & 0x80)) {
-			bool const vga = s->video[V_PPU] & 0x10;
-			gplDrawFrameBuffer(m, vga ? 640 : 320, vga ? 480 : 240);
+		if ((v & 1) && (s->video[V_PPU] & 0x80) && !s->tick[GPL_TICK_DRAW].period) {
+			drawStart(m);
 		}
 		return;
 	case V_DMA_SIZE: {
@@ -892,6 +1046,10 @@ static void ticked(struct Gpl* m, unsigned which) {
 	case GPL_TICK_SOUND:
 		gplSoundSample(m);
 		break;
+	case GPL_TICK_DRAW:
+		s->tick[which].period = 0;
+		s->videoIrq |= 0x800;
+		return;
 	case GPL_TICK_RTC:
 		rtcStep(s);
 		break;
@@ -942,8 +1100,8 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
 	memcpy(m->pins, ports->idle, sizeof m->pins);
 	m->width = 320;
 	m->height = 240;
-	if (board->flags & (PLUG_BOARD_CS1_RAM | PLUG_BOARD_NAND)) {
-		m->csRamWords = board->ramWords + (board->flags & PLUG_BOARD_NAND ? 0x10000 : 0);
+	if (board->flags & (PLUG_BOARD_CS1_RAM | PLUG_BOARD_NAND | PLUG_BOARD_SPI)) {
+		m->csRamWords = board->ramWords + (board->flags & PLUG_BOARD_CS1_RAM ? 0 : 0x10000);
 		m->csRam = calloc(m->csRamWords, sizeof *m->csRam);
 		if (!m->csRam) {
 			return false;
@@ -961,6 +1119,12 @@ void gplNand(struct Gpl* m, const uint8_t* nand, uint32_t size, const uint16_t* 
 		m->ownBootRom = calloc(0x10000, sizeof *m->ownBootRom);
 		m->bootRom = m->ownBootRom;
 	}
+}
+
+void gplSpi(struct Gpl* m, const uint8_t* flash, uint32_t size, const uint16_t* bootRom) {
+	m->flash = flash;
+	m->flashSize = size;
+	m->bootRom = bootRom;
 }
 
 // What the GPL16250VA's boot ROM is seen to do, for a chip whose boot ROM isn't to hand: the clock set as
@@ -1044,6 +1208,10 @@ void gplReset(struct Gpl* m) {
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->aim, stick, sizeof m->aim);
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
+	if (m->flash) {
+		// The SPI flash boards' pins aren't known; what reads buttons there takes them as low when pressed
+		memset(m->pins, 0xFF, sizeof m->pins);
+	}
 	for (unsigned i = 0; i < 12; i++) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
@@ -1088,11 +1256,16 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	unsigned const lines = vga ? 525 : 262;
 	m->width = vga ? 640 : 320;
 	m->height = vga ? 480 : 240;
+	if (!(s->video[V_PPU] & 0x80)) {
+		s->drawAsked = false;
+	} else if (s->drawAsked) {
+		drawStart(m);
+	}
 	for (unsigned line = 0; line < lines; line++) {
 		s->line = (uint16_t) line;
 		if (line == m->height) {
 			// Vblank (bit 0) and the frame's end (bit 11), which games read with vblank's (MAME's lead)
-			s->videoIrq |= 0x801;
+			s->videoIrq |= s->tick[GPL_TICK_DRAW].period ? 1 : 0x801;
 			if (s->video[V_TG_CTRL1] & 1) {
 				sensorFrame(m);
 			}

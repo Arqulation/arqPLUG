@@ -12,7 +12,8 @@ families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
 - **SPG110**: runs, with picture, sound and saves.
 - **GPL16250**: partly. Boards that boot from ROM, or from NAND flash, mostly run, and so do the
   handhelds. The light-gun games run, but the gun's camera is a stand-in that the left stick aims.
-  Boards on SPI flash don't load yet, and some NAND boards stop before their title screen.
+  Boards that boot from SPI flash load, and most reach a title screen or menu, but their buttons aren't
+  mapped yet. Some NAND boards stop before their title screen.
 - **XaviX, Elan and VT1682**: not yet.
 
 Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The
@@ -23,7 +24,7 @@ plan is in docs/PLAN.md.
 arqPLUG plays MAME 0.289's sets: a set's .zip or .7z, split, merged or non-merged. A clone's archive
 finds its parent's in the same folder. Files are matched by their CRC, so a renamed archive still loads.
 
-GPL16250 boards that boot from NAND flash need the chip's boot ROM, MAME's `gpl16250va.zip`, in the same
+GPL16250 boards that boot from NAND or SPI flash need the chip's boot ROM, MAME's `gpl16250va.zip`, in the same
 folder as the set.
 
 Cartridges from MAME's software lists (Jakks GameKeys and the other SPG2xx units' cartridges) load the

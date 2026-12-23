@@ -23,7 +23,7 @@ struct GplTick {
 	uint64_t next, period; // period 0: stopped
 };
 
-enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICK_TIMER_A, GPL_TICKS = GPL_TICK_TIMER_A + 4 };
+enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICK_TIMER_A, GPL_TICK_DRAW = GPL_TICK_TIMER_A + 4, GPL_TICKS };
 
 // Everything a save state keeps
 struct GplState {
@@ -42,6 +42,11 @@ struct GplState {
 	// The NAND flash: the command it's doing, the address cycles sent and the byte it gives next
 	uint8_t nandCmd, nandAddr[5], nandAddrN, nandOut;
 	uint32_t nandAt;
+	// The SPI flash: the bytes since its chip select fell, the command and address they gave, whether it
+	// takes four address bytes and whether writes are enabled
+	uint8_t flashCmd, flashWide, flashWel;
+	uint32_t flashN, flashAt;
+	bool drawAsked; // Frame-buffer mode: a picture waits for vblank to pass
 	uint64_t clock;      // CPU cycles since power on
 	uint64_t frameStart; // the clock when the frame began
 	uint16_t cycleScale; // machine cycles to each of the CPU's
@@ -63,6 +68,8 @@ struct Gpl {
 	uint16_t* ownBootRom;    // a GPL16258VB's, which has only the vectors (gplNand)
 	const uint8_t* nand;     // the NAND flash's pages, each with its spare bytes after
 	uint32_t nandSize;
+	const uint8_t* flash; // the SPI flash
+	uint32_t flashSize;
 	uint16_t lineBuffer[GPL_MAX_WIDTH];
 	uint32_t* picture; // width by height
 	unsigned width, height;
@@ -74,6 +81,8 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
              const struct PlugPorts* ports);
 // A NAND board's flash and boot ROM (64K words; NULL where it hasn't been read out), before the reset
 void gplNand(struct Gpl* m, const uint8_t* nand, uint32_t size, const uint16_t* bootRom);
+// An SPI flash board's flash and boot ROM, before the reset
+void gplSpi(struct Gpl* m, const uint8_t* flash, uint32_t size, const uint16_t* bootRom);
 void gplFree(struct Gpl* m);
 void gplReset(struct Gpl* m);
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]);

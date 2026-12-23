@@ -94,6 +94,7 @@ enum {
 	PLUG_BOARD_GPL_B = 1 << 9,       // a GPL16258VB, whose boot ROM nobody has read out
 	PLUG_BOARD_PORTD_BANK = 1 << 10, // GPL16250: port D's top six bits bank the ROM in 256K words, in a 1M window
 	PLUG_BOARD_LCD_160 = 1 << 11,    // GPL16250: a 160x128 screen, the picture's top left
+	PLUG_BOARD_SPI = 1 << 12,        // GPL16250: the program is in SPI flash, RAM as on a NAND board
 };
 
 // A set's board, from its machine configuration: the ROM's window from address 0 (words), whether the
