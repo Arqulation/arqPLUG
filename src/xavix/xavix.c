@@ -36,7 +36,14 @@ static void board(struct Xavix* m, uint32_t machine) {
 			continue;
 		}
 		m->pal = !strncmp(name, "xavixp", 6);
+		// Battery-kept RAM: the _nv boards and these cartridge consoles
+		static const char* const kept[] = { "xavix_i2c_jpopira", "xavix_cart_evio", "xavix_cart_daig", "xavix_cart_gcslottv",
+			"xavix_cart_popira", "xavix_cart_popira2", "xavix_cart_popirak" };
 		m->nvram = strstr(name, "_nv") != NULL;
+		for (size_t k = 0; k < sizeof kept / sizeof *kept; k++) {
+			m->nvram |= !strcmp(name, kept[k]);
+		}
+		m->nvramZero = !strcmp(name, "xavix_i2c_jpopira");
 		m->doubleClock = strstr(name, "43mhz") != NULL || !strcmp(name, "xavix_cart_popira2");
 		m->eeprom = strstr(name, "24c02") || strstr(name, "24lc02") || strstr(name, "taiko") || strstr(name, "jpopira") ? 256
 		          : strstr(name, "24lc04") ? 512
@@ -49,6 +56,9 @@ static void board(struct Xavix* m, uint32_t machine) {
 		if (!strcmp(name, "xavix_cart_evio")) {
 			m->sdaBit = 4;
 			m->sclBit = 5;
+		}
+		if (!strcmp(name, "xavix_cart_popira2")) {
+			m->cartPort = true;
 		}
 		if (strstr(name, "_mj")) {
 			m->sdaBit = 1;
@@ -1158,6 +1168,10 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	}
 	m->rom = own;
 	board(m, machine);
+	// The battery-kept RAM's and the EEPROMs' factory contents, which the power-on reset keeps
+	memset(m->s.ram, m->nvramZero ? 0x00 : 0xFF, sizeof m->s.ram);
+	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
+	memset(m->s.cartEeprom.data, 0xFF, sizeof m->s.cartEeprom.data);
 	xavReset(m, true);
 	return true;
 }
@@ -1178,8 +1192,6 @@ void xavReset(struct Xavix* m, bool power) {
 	memset(s, 0, sizeof *s);
 	if (power) {
 		memset(s->ram, 0xFF, sizeof s->ram);
-		memset(eeprom, 0xFF, sizeof eeprom);
-		memset(cartEeprom, 0xFF, sizeof cartEeprom);
 		if (m->nvram) {
 			memcpy(s->ram + 0x3000, keep + 0x3000, 0x1000);
 		}

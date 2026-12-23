@@ -150,6 +150,11 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->xav = NULL;
 			return loadFail(p, "out of memory");
 		}
+		// An EEPROM the set gives first contents for, as the board leaves the factory
+		struct PlugRegionData const* const i2c = &p->game.region[PLUG_R_I2CMEM];
+		if (i2c->size) {
+			memcpy(p->xav->s.eeprom.data, i2c->data, i2c->size < I2CMEM_MAX ? i2c->size : I2CMEM_MAX);
+		}
 		p->fps = p->xav->pal ? 50.0 : 60.0;
 	}
 	plugReset(p);

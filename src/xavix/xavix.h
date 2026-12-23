@@ -102,6 +102,7 @@ struct Xavix {
 	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
 	bool openDrain;
 	bool pal, nvram, doubleClock;
+	bool nvramZero; // its battery-kept RAM leaves the factory cleared, not filled
 	uint16_t buttons;
 	int16_t stick[2];
 	uint32_t palette[256];    // the palette's colours as 0RGB8888, kept up to date
