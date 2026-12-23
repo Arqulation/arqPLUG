@@ -14,7 +14,7 @@
 // the CD console a CD servo. Programs come from a boot ROM, a NAND or SPI flash's boot header, or a
 // bare image.
 
-enum { S29_MAX_WIDTH = 640, S29_MAX_HEIGHT = 480, S29_SOUND_RATE = 48000, S29_RAM = 0x1000000 };
+enum { S29_MAX_WIDTH = 640, S29_MAX_HEIGHT = 480, S29_SOUND_RATE = 48000, S29_RAM = 0x2000000 };   // the most RAM a board has
 
 struct S29Timer {
 	uint32_t ctrl1, ctrl2, preload, ccp, up;
@@ -30,6 +30,7 @@ struct S29State {
 	uint32_t ppu[0x40];
 	uint32_t charPalette[512], spritePalette[512], hOffset[512], vOffset[512], spriteRam[1024];
 	uint32_t tve, fade, fbStart[3], bufSelect;
+	uint32_t miu[0x40];   // the memory controller's other registers, as written
 	struct S29Timer timer[6];
 	uint32_t timerClock;
 	uint32_t i2c[8];   // config, irq, clock, id, port, write data, read data, (unused)
@@ -54,6 +55,7 @@ struct S29State {
 struct S29 {
 	struct S29State s;
 	uint8_t* ram;
+	uint32_t ramSize;   // 16 MB, mirrored over the SDRAM window, or 32 MB
 	const uint8_t* bios;   // the CD console's boot ROM, mapped at 0x10000000
 	size_t biosSize;
 	const uint8_t* internal;   // the chip's boot ROM, if dumped

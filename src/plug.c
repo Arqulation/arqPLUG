@@ -424,7 +424,7 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		return p->x2->s.ram;
 	}
 	if (p->s29 && which != PLUG_MEMORY_SAVE) {
-		*size = S29_RAM;
+		*size = p->s29->ramSize;
 		return p->s29->ram;
 	}
 	if (p->elan && which != PLUG_MEMORY_SAVE) {
@@ -448,7 +448,7 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
-	       (p->s29 ? sizeof p->s29->s + S29_RAM : 0);
+	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -495,7 +495,7 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	}
 	if (p->s29) {
 		memcpy(data + STATE_SIZE, &p->s29->s, sizeof p->s29->s);
-		memcpy(data + STATE_SIZE + sizeof p->s29->s, p->s29->ram, S29_RAM);
+		memcpy(data + STATE_SIZE + sizeof p->s29->s, p->s29->ram, p->s29->ramSize);
 	}
 }
 
@@ -545,7 +545,7 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	}
 	if (p->s29) {
 		memcpy(&p->s29->s, data + STATE_SIZE, sizeof p->s29->s);
-		memcpy(p->s29->ram, data + STATE_SIZE + sizeof p->s29->s, S29_RAM);
+		memcpy(p->s29->ram, data + STATE_SIZE + sizeof p->s29->s, p->s29->ramSize);
 		s29Loaded(p->s29);
 	}
 	return true;

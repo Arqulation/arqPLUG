@@ -435,6 +435,9 @@ static uint32_t ioRead(struct S29* m, uint32_t a) {
 	case 0x08030044: return s->tveIrq[1];
 	case 0x08070000: case 0x08070004: case 0x08070008: return s->fbStart[(a & 15) / 4];
 	case 0x0807006C: return 1;
+	default:
+		if (a >= 0x08070000 && a < 0x08070100) return s->miu[(a & 0xFF) / 4];
+		break;
 	case 0x082100E4: return s->timerClock;
 	}
 	if (a >= 0x08060000 && a < 0x08060080) {
@@ -578,6 +581,12 @@ static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 	case 0x0803000C: merge(&s->fade, v, mask & 0xFF); return;
 	case 0x08070000: case 0x08070004: case 0x08070008: merge(&s->fbStart[(a & 15) / 4], v, mask); return;
 	case 0x08090020: merge(&s->bufSelect, v, mask & 3); return;
+	default:
+		if (a >= 0x08070000 && a < 0x08070100) {
+			merge(&s->miu[(a & 0xFF) / 4], v, mask);
+			return;
+		}
+		break;
 	case 0x082100E4: merge(&s->timerClock, v, mask & 0xFFFF); return;
 	}
 	if (a >= 0x0821006C && a <= 0x08210080) {
@@ -650,7 +659,7 @@ static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 // The bus
 static inline uint8_t* memAt(struct S29* m, uint32_t a, bool write) {
 	if (a < 0x08000000) {
-		return m->ram + (a & (S29_RAM - 1));
+		return m->ram + (a & (m->ramSize - 1));
 	}
 	if (a >= 0x0A000000 && a < 0x0A004000) {
 		return m->s.sram + (a & 0x3FFF);
@@ -925,11 +934,14 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 	if (m->debug && getenv("SPG29X_DUMP") && m->s.frame == strtoul(getenv("SPG29X_DUMP_AT") ? getenv("SPG29X_DUMP_AT") : "100", NULL, 10)) {
 		FILE* const f = fopen(getenv("SPG29X_DUMP"), "wb");
 		if (f) {
-			fwrite(m->ram, 1, S29_RAM, f);
+			fwrite(m->ram, 1, m->ramSize, f);
 			fclose(f);
 		}
 		fprintf(stderr, "s29: pc %08x psr %08x cr %08x cr3 %08x pending %016llx mask %016llx\n", m->s.cpu.pc, m->s.cpu.cr[0],
 		        m->s.cpu.cr[1], m->s.cpu.cr[3], (unsigned long long) m->s.cpu.pending, (unsigned long long) m->s.intMask);
+		fprintf(stderr, "s29: tve %08x buf %u fb %08x %08x %08x ppu0 %08x layers %08x %08x %08x sprites %08x\n", m->s.tve,
+		        m->s.bufSelect, m->s.fbStart[0], m->s.fbStart[1], m->s.fbStart[2], m->s.ppu[0], m->s.ppu[0x2C / 4],
+		        m->s.ppu[0x48 / 4], m->s.ppu[0x64 / 4], m->s.ppu[1]);
 		for (unsigned i = 0; i < 32; i++) {
 			fprintf(stderr, "r%u=%08x%s", i, m->s.cpu.r[i], i % 8 == 7 ? "\n" : " ");
 		}
@@ -952,7 +964,7 @@ void s29Buttons(struct S29* m, unsigned buttons) {
 
 void s29Reset(struct S29* m) {
 	memset(&m->s, 0, sizeof m->s);
-	memset(m->ram, 0, S29_RAM);
+	memset(m->ram, 0, m->ramSize);
 	m->s.bufSelect = 3;
 	m->s.tve = 1u << 2;   // VGA until the program says
 	m->s.random = 1;
@@ -962,8 +974,8 @@ void s29Reset(struct S29* m) {
 	scoreReset(&m->s.cpu, 0x9F000000);
 	m->s.cpu.cr[29] = 0x20000000;
 	if (m->copies) {
-		uint32_t const at = m->load & (S29_RAM - 1);
-		uint32_t const n = m->length < S29_RAM - at ? m->length : S29_RAM - at;
+		uint32_t const at = m->load & (m->ramSize - 1);
+		uint32_t const n = m->length < m->ramSize - at ? m->length : m->ramSize - at;
 		memcpy(m->ram + at, m->program, n);
 		m->s.cpu.pc = m->entry;
 		m->s.cpu.r[0] = m->stack;
@@ -983,24 +995,82 @@ static bool bootHeader(const uint8_t* p, size_t size, size_t at, uint32_t* load,
 	return (*load >> 24) == 0xA0 && *end > *load && *end - *load <= S29_RAM && (*entry >> 24) == 0xA0;
 }
 
+// A NAND's page data, as its own loader reads it
+static const uint8_t* nandPage(const struct S29* m, uint32_t page) {
+	size_t const o = (size_t) page * (m->page + m->spare);
+	return o + m->page <= m->nandSize ? m->nand + o : NULL;
+}
+static bool nandBad(const struct S29* m, uint32_t block, uint32_t pages) {
+	if (!m->spare) {
+		return false;
+	}
+	const uint8_t* const p = nandPage(m, block * pages);
+	return !p || (p[m->page] != 0xFF && p[m->page + 5] != 0xFF);
+}
+// The second stage the boot loaders find: a header page (load, end, entry, then the program's first
+// block and its length in blocks, at offsets that differ between loaders) and the program from the
+// start of its block, its blocks in order with bad ones passed over. Found by the jump table that
+// starts every program.
+static bool nandBoot(struct S29* m) {
+	uint32_t const pages = m->page == 512 ? 32 : 64, blockBytes = pages * m->page;
+	for (uint32_t pg = 0; pg < 0x100; pg++) {
+		const uint8_t* const h = nandPage(m, pg);
+		if (!h) break;
+		uint32_t const load = rd32le(h), end = rd32le(h + 4), entry = rd32le(h + 8);
+		if ((load & 0xFF0001FF) != 0xA00001FC || end <= load || end - load > S29_RAM || (entry >> 24) != 0xA0) {
+			continue;
+		}
+		for (unsigned f = 0x0C; f <= 0x18; f += 4) {
+			uint32_t const first = rd32le(h + f);
+			if (!first || first >= 0x1000 || first * pages <= pg) continue;
+			const uint8_t* const p = nandPage(m, first * pages);
+			if (!p || rd32le(p) != rd32le(p + 4) || rd32le(p) == 0 || rd32le(p) == 0xFFFFFFFF) continue;
+			uint32_t const length = end - load + 1;
+			free(m->image);
+			m->image = malloc(length + blockBytes);
+			if (!m->image) return false;
+			uint32_t done = 0;
+			for (uint32_t b = first; done < length && b < 0x10000; b++) {
+				if (nandBad(m, b, pages)) continue;
+				for (uint32_t i = 0; i < pages && done < length; i++) {
+					const uint8_t* const d = nandPage(m, b * pages + i);
+					if (!d) break;
+					memcpy(m->image + done, d, m->page);
+					done += m->page;
+				}
+			}
+			m->program = m->image;
+			m->length = length < done ? length : done;
+			m->load = load;
+			m->entry = entry;
+			m->copies = true;
+			return true;
+		}
+	}
+	return false;
+}
+
 bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t* nand, size_t nandSize,
              const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize) {
 	memset(m, 0, sizeof *m);
 	m->debug = getenv("SPG29X_DEBUG") != NULL;
 	scoreTrace = getenv("SPG29X_DUMP") != NULL;
 	m->ram = malloc(S29_RAM);
+	m->ramSize = 0x1000000;
 	if (!m->ram) {
 		return false;
 	}
 	m->internal = internal && internalSize ? internal : NULL;
 	m->internalSize = internalSize;
 	uint32_t load = 0, end = 0, entry = 0;
+	bool firstStage = false;
 	if (bios && biosSize <= 0x100000) {   // the CD console: a boot ROM at the reset address
 		m->bios = bios;
 		m->biosSize = biosSize;
 		m->pads = true;
 	} else if (bios) {   // a bare program image, laid out as the boot headers place theirs
 		m->program = bios;
+		m->ramSize = S29_RAM;   // its program keeps buffers in the second 16 MB
 		m->nand = bios;   // it is also what its loader reads through the NAND controller
 		m->nandSize = biosSize;
 		m->page = 512;
@@ -1010,6 +1080,7 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 		m->length = (uint32_t) (biosSize < S29_RAM - 0x1FC ? biosSize : S29_RAM - 0x1FC);
 		m->entry = 0xA0001000;
 		m->copies = true;
+		firstStage = true;
 	} else if (nand) {   // NAND with a spare area after each page
 		size_t const page = nandSize == 0x4200000 ? 0x200 : 0x800, spare = page / 32, pages = nandSize / (page + spare);
 		m->nand = nand;
@@ -1035,6 +1106,7 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 			entry = 0xA0001000;
 			m->program = m->image;
 			m->length = 0x100000;
+			firstStage = true;
 		}
 		if (m->program + m->length > m->image + size) {
 			m->length = (uint32_t) (m->image + size - m->program);
@@ -1042,7 +1114,11 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 		m->load = load;
 		m->entry = entry;
 		m->copies = true;
-	} else if (extrom && bootHeader(extrom, extromSize, 0x0C, &load, &end, &entry)) {   // SPI or parallel flash
+	}
+	if (firstStage) {   // the loader at the start of the flash: start its second stage straight away
+		nandBoot(m);
+	}
+	if (extrom && !m->copies && bootHeader(extrom, extromSize, 0x0C, &load, &end, &entry)) {   // SPI or parallel flash
 		m->program = extrom + 0x20;
 		m->length = end - load;
 		m->stack = end;   // the header's end is also the program's first stack pointer
