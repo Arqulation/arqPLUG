@@ -396,6 +396,14 @@ static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
 // ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
 
 // What the board puts on a port's pins: the set's resting levels, with each held button's bit flipped
+// The camera and motion boards' sensor lines, which MAME reads as noise: a hash of the clock, so a run
+// repeats
+static uint8_t sensorNoise(const struct Xavix* m) {
+	uint32_t h = (uint32_t) m->s.clock * 2654435761u;
+	h ^= h >> 15;
+	return (uint8_t) (h >> 8);
+}
+
 static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	const struct PlugPorts* const p = m->ports;
 	uint8_t v = (uint8_t) p->idle[port];
@@ -406,6 +414,9 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	}
 	if (port == 1 && m->eeprom) {
 		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
+	}
+	if (port == 1 && m->sensorBits) {
+		v = (uint8_t) ((v & ~m->sensorBits) | (sensorNoise(m) & m->sensorBits));
 	}
 	return v;
 }
@@ -422,6 +433,9 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 	if (m->extraEeprom) {
 		bool const sda = m->extraEeprom == 2 ? m->s.eeprom64.out : m->s.eeprom.out;
 		input = n == 1 ? (uint8_t) (sda << 3) : 0;
+	}
+	if (n == 1 && m->sensorExtraBits) {
+		input = (uint8_t) ((input & ~m->sensorExtraBits) | (sensorNoise(m) & m->sensorExtraBits));
 	}
 	return (uint8_t) ((m->s.xioOut[n] & m->s.xioDir[n]) | (input & ~m->s.xioDir[n]));
 }
@@ -1505,7 +1519,8 @@ bool xavCart(struct Xavix* m, const uint8_t* rom, uint32_t size, unsigned eeprom
 	return true;
 }
 
-bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, const struct PlugPorts* ports) {
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, uint32_t portsName,
+             const struct PlugPorts* ports) {
 	memset(m, 0, sizeof *m);
 	m->ports = ports;
 	uint8_t* const own = padded(rom, size, &m->romMask);
@@ -1514,6 +1529,16 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	}
 	m->rom = own;
 	board(m, machine);
+	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2
+	static const char* const sensors[] = { "duelmast", "epo_hamc", "ttv_lotr", "xavix_bowl", "xavix_box", "ban_ult" };
+	for (size_t n = 0; n < sizeof sensors / sizeof *sensors; n++) {
+		if (plugNameCrc(sensors[n], strlen(sensors[n])) == portsName) {
+			m->sensorBits = 6;
+		}
+	}
+	if (plugNameCrc("ban_gkr", 7) == portsName) {
+		m->sensorExtraBits = 4;
+	}
 	// The battery-kept RAM's and the EEPROMs' factory contents, which the power-on reset keeps
 	memset(m->s.ram, m->nvramZero ? 0x00 : 0xFF, sizeof m->s.ram);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);

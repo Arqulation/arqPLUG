@@ -114,6 +114,7 @@ struct Xavix {
 	uint32_t romMask;
 	unsigned eeprom;          // its EEPROM's bytes, 0 for none
 	uint8_t extraEeprom;      // its EEPROM on extra port 1, not port 1: 1 the one above, 2 a 24C64
+	uint8_t sensorBits, sensorExtraBits; // port 1's and extra port 1's bits a sensor nobody models drives
 	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
 	bool openDrain;
 	bool pal, nvram, doubleClock;
@@ -135,7 +136,8 @@ struct Xavix {
 };
 
 // Takes the set's ROM and board (from its machine configuration's name CRC)
-bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, const struct PlugPorts* ports);
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, uint32_t portsName,
+             const struct PlugPorts* ports);
 // A cartridge, before the reset, with the EEPROM it carries (bytes, 0 for none)
 // A board's second ROM (its "extra" region)
 void xavExtra(struct Xavix* m, const uint8_t* rom, uint32_t size);
