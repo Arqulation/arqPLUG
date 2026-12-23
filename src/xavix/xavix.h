@@ -84,6 +84,15 @@ struct XavState {
 	struct I2cMem eeprom;
 	struct I2cMem cartEeprom; // a cartridge's own, on the cartridge bus
 	uint8_t xioDir[3], xioOut[3]; // SuperXaviX's extra ports
+	// SuperXaviX's other additions: the extended segments, the bitmap layer's palette, the two palette
+	// ports' indexes, the plotter's registers, the CRTC block, the bitmap layer and the bus registers
+	uint8_t extSegments[64];
+	uint8_t bitPal[0x200];
+	uint8_t palIndex[2];
+	uint8_t plot[8];
+	uint8_t crtc[0x28];
+	uint8_t bitmap[0x18];
+	uint8_t extBus[3];
 	struct I2cMem64 eeprom64;     // a 24C64 on extra port 1
 	struct XavVoice voice[16];
 	uint32_t tempoCount[4];
@@ -114,6 +123,12 @@ struct Xavix {
 	int16_t stick[2];
 	uint32_t palette[256];    // the palette's colours as 0RGB8888, kept up to date
 	uint8_t prio[XAV_WIDTH];
+	bool drawn[XAV_WIDTH];      // a layer or sprite drew the pixel, over the back colour
+	uint32_t line256[XAV_WIDTH]; // SuperXaviX: the tiles' and sprites' line, before it is doubled
+	uint32_t bitPalette[256];   // SuperXaviX: the bitmap layer's colours
+	unsigned width;             // the picture's width: 256, or SuperXaviX's 512
+	const uint8_t* extra;       // a board's second ROM, which only pixel fetches reach
+	uint32_t extraMask;
 	uint32_t* picture;
 	int16_t* sound;
 	size_t soundFrames, soundMax;
@@ -122,6 +137,12 @@ struct Xavix {
 // Takes the set's ROM and board (from its machine configuration's name CRC)
 bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, const struct PlugPorts* ports);
 // A cartridge, before the reset, with the EEPROM it carries (bytes, 0 for none)
+// A board's second ROM (its "extra" region)
+void xavExtra(struct Xavix* m, const uint8_t* rom, uint32_t size);
+// A bitmap-palette entry's colour, after it changes
+void xavBitmapPaletteEntry(struct Xavix* m, unsigned n);
+// What a pixel fetch reads at a full address: SuperXaviX's can pass 24 bits
+uint8_t xavPixelRead(const struct Xavix* m, uint32_t address);
 bool xavCart(struct Xavix* m, const uint8_t* rom, uint32_t size, unsigned eeprom);
 void xavFree(struct Xavix* m);
 void xavReset(struct Xavix* m, bool power);

@@ -151,6 +151,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->xav = NULL;
 			return loadFail(p, "out of memory");
 		}
+		struct PlugRegionData const* const extra = &p->game.region[PLUG_R_EXTRA];
+		xavExtra(p->xav, extra->data, extra->size);
 		// An EEPROM the set gives first contents for, as the board leaves the factory
 		struct PlugRegionData const* const i2c = &p->game.region[PLUG_R_I2CMEM];
 		if (i2c->size && p->xav->extraEeprom == 2) {
@@ -243,6 +245,7 @@ void plugRunFrame(struct Plug* p) {
 	if (p->xav) {
 		xavButtons(p->xav, p->buttons, p->stick);
 		p->soundFrames = xavRunFrame(p->xav, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->width = p->xav->width;
 		p->frame++;
 		return;
 	}

@@ -9,8 +9,7 @@
 
 // A palette entry's colour: its hue around a wheel of 24 (red through yellow, green, cyan, blue and
 // magenta, a quarter step each), saturation scaling the chroma and lightness giving the luma
-void xavPaletteEntry(struct Xavix* m, unsigned n) {
-	uint8_t const lo = m->s.palette[n], hi = m->s.palette[0x100 | n];
+static uint32_t colourOf(uint8_t lo, uint8_t hi) {
 	unsigned const hue = lo & 31, sat = lo >> 5 & 7, light = hi & 31;
 	double rgb[3] = { 0, 0, 0 };
 	if (hue < 24) {
@@ -38,7 +37,16 @@ void xavPaletteEntry(struct Xavix* m, unsigned n) {
 		v = v < 0 ? 0 : v > 1 ? 1 : v;
 		out = out << 8 | (uint32_t) (v * 255 + 0.5);
 	}
-	m->palette[n] = out;
+	return out;
+}
+
+void xavPaletteEntry(struct Xavix* m, unsigned n) {
+	m->palette[n] = colourOf(m->s.palette[n], m->s.palette[0x100 | n]);
+}
+
+// The same for the bitmap layer's palette
+void xavBitmapPaletteEntry(struct Xavix* m, unsigned n) {
+	m->bitPalette[n] = colourOf(m->s.bitPal[n], m->s.bitPal[0x100 | n]);
 }
 
 static inline bool transparent(const struct Xavix* m, unsigned colour) {
@@ -49,14 +57,19 @@ static inline uint32_t segment(const struct Xavix* m, unsigned n) {
 	return (uint32_t) m->s.segments[2 * n + 1] << 16 | (uint32_t) m->s.segments[2 * n] << 8;
 }
 
+static inline uint32_t extSegment(const struct Xavix* m, unsigned n) {
+	const uint8_t* const e = m->s.extSegments + 4 * n;
+	return (uint32_t) e[0] | (uint32_t) e[1] << 8 | (uint32_t) e[2] << 16 | (uint32_t) e[3] << 24;
+}
+
 // bpp bits from the bitstream at address, starting bit bits into it, low bit first
 static inline unsigned pixelBits(const struct Xavix* m, uint32_t address, uint32_t bit, unsigned bpp) {
 	uint32_t at = address + (bit >> 3);
 	unsigned const shift = bit & 7;
-	unsigned v = xavVideoRead(m, at & 0xFFFFFF) >> shift;
+	unsigned v = xavPixelRead(m, at) >> shift;
 	unsigned got = 8 - shift;
 	while (got < bpp) {
-		v |= (unsigned) xavVideoRead(m, ++at & 0xFFFFFF) << got;
+		v |= (unsigned) xavPixelRead(m, ++at) << got;
 		got += 8;
 	}
 	return v & ((1u << bpp) - 1);
@@ -81,6 +94,7 @@ static void drawRow(struct Xavix* m, uint32_t* row, int x, uint32_t address, uns
 		}
 		row[sx] = m->palette[colour];
 		m->prio[sx] = (uint8_t) prio;
+		m->drawn[sx] = true;
 	}
 }
 
@@ -131,6 +145,9 @@ static void drawLayer(struct Xavix* m, uint32_t* row, unsigned which, unsigned l
 			address = tile;
 		} else if (mode & 2) {
 			address = mode & 1 ? segment(m, tile >> 12 & 15) + (tile & 0xFFF) : segment(m, tile >> 13 & 7) + (tile & 0x1FFF) * 8;
+		} else if (mode == 0x0D && m->generation == 2) {
+			// SuperXaviX's tile mode from extended segment 0
+			address = extSegment(m, 0) + tile * (tw * th / 8) * bpp;
 		} else {
 			address = segment(m, 0) + tile * (tw * th / 8) * bpp;
 		}
@@ -179,15 +196,59 @@ static void drawSprites(struct Xavix* m, uint32_t* row, unsigned line, int clipL
 		case 0x02: address = segment(m, tile >> 13 & 7) + (tile & 0x1FFF) * 8; break;
 		case 0x04: address = tile; break;
 		case 0x07: address = tile * 8; break;
-		default: address = segment(m, 0) + tile * (w * h / 8) * bpp; break;
+		default:
+			address = segment(m, 0) + tile * (w * h / 8) * bpp;
+			// SuperXaviX adds extended segment 0 in these modes, as MAME has it for one board
+			if (m->generation == 2 && (mode == 0x00 || mode == 0x01 || mode == 0x05)) {
+				address += extSegment(m, 0);
+			}
+			break;
 		}
 		unsigned const y = line - (unsigned) top;
 		drawRow(m, row, left, address, a1 & 2 ? h - 1 - y : y, w, bpp, a0 >> 4, a1 >> 4, a1 & 1, clipLo, clipHi);
 	}
 }
 
+// SuperXaviX's bitmap layer on a 512-wide line: each pixel's colour, or transparent
+static bool drawBitmap(struct Xavix* m, unsigned line, uint32_t* out, bool* on, unsigned* prio) {
+	const uint8_t* const b = m->s.bitmap;
+	uint8_t const mode = b[0x14];
+	if (!(mode & 1)) {
+		return false;
+	}
+	int const top = (b[0] | b[1] << 8) + 6, bottom = (b[2] | b[3] << 8) + 6;
+	int const l = (int) line - top;
+	if (l <= 0 || (int) line >= bottom) {
+		return false;
+	}
+	unsigned const bpp = (mode >> 1 & 7) + 1;
+	*prio = mode >> 4;
+	bool const low = (b[0x13] >> 4 & 7) == 7;
+	int const h = low ? 0x46 : 0x90;
+	int const left = (b[4] | b[5] << 8) - h, right = (b[6] | b[7] << 8) - h;
+	uint32_t const base = (uint32_t) (b[0x10] | b[0x11] << 8) * 0x800 + (uint32_t) (b[8] | b[9] << 8) * 8 +
+	                      (uint32_t) l * b[0x12] * 8;
+	bool any = false;
+	for (int x = left; x < right; x++) {
+		unsigned const p = pixelBits(m, base, (uint32_t) (x - left) * bpp, bpp);
+		if ((m->s.bitPal[p] & 31) >= 24) {
+			continue;
+		}
+		for (int k = 0; k < (low ? 2 : 1); k++) {
+			int const c = low ? 2 * x + k : x;
+			if (c >= 0 && c < 512) {
+				out[c] = m->bitPalette[p];
+				on[c] = true;
+				any = true;
+			}
+		}
+	}
+	return any;
+}
+
 void xavDrawLine(struct Xavix* m, unsigned line) {
-	uint32_t* const row = m->picture + (line - XAV_FIRST_LINE) * XAV_WIDTH;
+	bool const super = m->width == 512;
+	uint32_t* const row = super ? m->line256 : m->picture + (line - XAV_FIRST_LINE) * XAV_WIDTH;
 	int clipLo = 0, clipHi = XAV_WIDTH - 1;
 	const uint8_t* const arena = m->s.arena;
 	if ((arena[2] & 1) && arena[0] != 0x00 && arena[0] != 0xFF && arena[1] != 0x00 && arena[1] != 0xFF) {
@@ -199,16 +260,31 @@ void xavDrawLine(struct Xavix* m, unsigned line) {
 		row[x] = x >= clipLo && x <= clipHi ? back : 0;
 	}
 	memset(m->prio, 0, sizeof m->prio);
+	memset(m->drawn, 0, sizeof m->drawn);
 	if (clipLo < 0) {
 		clipLo = 0;
 	}
 	if (clipHi > XAV_WIDTH - 1) {
 		clipHi = XAV_WIDTH - 1;
 	}
-	if (clipLo > clipHi) {
+	if (clipLo <= clipHi) {
+		drawLayer(m, row, 0, line, clipLo, clipHi);
+		drawLayer(m, row, 1, line, clipLo, clipHi);
+		drawSprites(m, row, line, clipLo, clipHi);
+	}
+	if (!super) {
 		return;
 	}
-	drawLayer(m, row, 0, line, clipLo, clipHi);
-	drawLayer(m, row, 1, line, clipLo, clipHi);
-	drawSprites(m, row, line, clipLo, clipHi);
+	// SuperXaviX: the line doubled, under or over the bitmap by priority. A pixel only replaces one of
+	// lower or equal priority, so the bitmap drawn first shows wherever the line's own winner is below it.
+	uint32_t* const out = m->picture + (line - XAV_FIRST_LINE) * 512;
+	uint32_t bitmap[512];
+	bool on[512] = { false };
+	unsigned bprio = 0;
+	bool const any = drawBitmap(m, line, bitmap, on, &bprio);
+	for (int x = 0; x < 512; x++) {
+		int const p = x >> 1;
+		bool const inside = p >= clipLo && p <= clipHi;
+		out[x] = any && on[x] && inside && (!m->drawn[p] || m->prio[p] < bprio) ? bitmap[x] : row[p];
+	}
 }

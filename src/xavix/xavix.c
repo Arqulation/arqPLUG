@@ -35,6 +35,7 @@ static const char* const boardNames[] = {
 };
 
 static void board(struct Xavix* m, uint32_t machine) {
+	m->width = XAV_WIDTH;
 	m->sdaBit = 3;
 	m->sclBit = 4;
 	for (size_t n = 0; n < sizeof boardNames / sizeof *boardNames; n++) {
@@ -87,6 +88,7 @@ static void board(struct Xavix* m, uint32_t machine) {
 			m->extraEeprom = 2;
 			m->eeprom = 0;
 		}
+		m->width = m->generation == 2 ? 512 : XAV_WIDTH;
 		// SuperXaviX drives port 1's EEPROM lines open-drain
 		if (m->generation == 2) {
 			m->openDrain = true;
@@ -521,8 +523,129 @@ static void shift(struct Xavix* m) {
 
 // ---- The low bus ----
 
+
+// ---- SuperXaviX's additions on the low bus (docs/notes/xavix2000.md, section 4) ----
+
+// A palette port's field, as its wide form: hue 6 bits, saturation 4, lightness 6, each a field of the
+// 16-bit entry with the entry's extension bit as its low bit
+static uint8_t palPortRead(const uint8_t* pal, unsigned n, unsigned field) {
+	uint16_t const e = (uint16_t) (pal[n] | pal[0x100 | n] << 8);
+	switch (field) {
+	case 1: return (uint8_t) (((e & 31) << 1 | (e >> 13 & 1)) << 2);
+	case 2: return (uint8_t) (((e >> 5 & 7) << 1 | (e >> 14 & 1)) << 4);
+	default: return (uint8_t) (((e >> 8 & 31) << 1 | (e >> 15 & 1)) << 2);
+	}
+}
+
+static void palPortWrite(uint8_t* pal, unsigned n, unsigned field, uint8_t v) {
+	uint16_t e = (uint16_t) (pal[n] | pal[0x100 | n] << 8);
+	switch (field) {
+	case 1: {
+		unsigned const w = v >> 2;
+		e = (uint16_t) ((e & ~0x201F) | (w >> 1) | (w & 1) << 13);
+		break;
+	}
+	case 2: {
+		unsigned const w = v >> 4;
+		e = (uint16_t) ((e & ~0x40E0) | (w >> 1) << 5 | (w & 1) << 14);
+		break;
+	}
+	default: {
+		unsigned const w = v >> 2;
+		e = (uint16_t) ((e & ~0x9F00) | (w >> 1) << 8 | (w & 1) << 15);
+		break;
+	}
+	}
+	pal[n] = (uint8_t) e;
+	pal[0x100 | n] = (uint8_t) (e >> 8);
+}
+
+static bool superRead(struct Xavix* m, uint16_t a, uint8_t* v) {
+	struct XavState* const s = &m->s;
+	if (a >= 0x6A40 && a < 0x6A80) {
+		*v = s->extSegments[a - 0x6A40];
+	} else if (a >= 0x6C00 && a < 0x6E00) {
+		*v = s->bitPal[a - 0x6C00];
+	} else if (a >= 0x6F64 && a < 0x6F68) {
+		*v = s->plot[a - 0x6F60];
+	} else if (a == 0x6F63) {
+		*v = 0;
+	} else if (a >= 0x6F78 && a < 0x6F80) {
+		unsigned const which = a >= 0x6F7C, field = a & 3;
+		uint8_t const* const pal = which ? s->bitPal : s->palette;
+		*v = field ? palPortRead(pal, s->palIndex[which], field) : s->palIndex[which];
+	} else if (a >= 0x6F80 && a < 0x6FA8) {
+		*v = s->crtc[a - 0x6F80];
+	} else if (a >= 0x6FB0 && a < 0x6FC8) {
+		*v = s->bitmap[a - 0x6FB0];
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static bool superWrite(struct Xavix* m, uint16_t a, uint8_t v) {
+	struct XavState* const s = &m->s;
+	if (a >= 0x6A40 && a < 0x6A80) {
+		s->extSegments[a - 0x6A40] = v;
+	} else if (a >= 0x6C00 && a < 0x6E00) {
+		s->bitPal[a - 0x6C00] = v;
+		xavBitmapPaletteEntry(m, a & 0xFF);
+	} else if (a >= 0x6F60 && a < 0x6F68) {
+		s->plot[a - 0x6F60] = v; // the plotter writes to external RAM, which these boards don't have yet
+	} else if (a >= 0x6F78 && a < 0x6F80) {
+		unsigned const which = a >= 0x6F7C, field = a & 3;
+		if (!field) {
+			s->palIndex[which] = v;
+		} else if (which) {
+			palPortWrite(s->bitPal, s->palIndex[1], field, v);
+			xavBitmapPaletteEntry(m, s->palIndex[1]);
+		} else {
+			palPortWrite(s->palette, s->palIndex[0], field, v);
+			xavPaletteEntry(m, s->palIndex[0]);
+		}
+	} else if (a >= 0x6F80 && a < 0x6FA8) {
+		s->crtc[a - 0x6F80] = v;
+	} else if (a >= 0x6FB0 && a < 0x6FC8) {
+		s->bitmap[a - 0x6FB0] = v;
+	} else if (a == 0x7909 || a == 0x790B || a == 0x790D) {
+		s->extBus[(a - 0x7909) / 2] = v;
+	} else if (a == 0x7FFD) {
+		// The watchdog, which nothing here lets bite
+	} else {
+		return false;
+	}
+	return true;
+}
+
+uint8_t xavPixelRead(const struct Xavix* m, uint32_t address) {
+	if (m->generation == 2) {
+		// Above 25 bits MAME's fit for one mat board's title scroller: the bits cleared and the address
+		// turned about 0x600000
+		if (address >> 25) {
+			address = (address & 0x1FFFFFF) ^ 0x600000;
+		}
+		if ((address & 0x1000000) && m->extra) {
+			uint32_t const at = address & 0x7FFFFF;
+			return at < m->extraMask ? m->extra[at] : 0;
+		}
+	}
+	return xavVideoRead(m, address & 0xFFFFFF);
+}
+
+void xavExtra(struct Xavix* m, const uint8_t* rom, uint32_t size) {
+	m->extra = size ? rom : NULL;
+	m->extraMask = size; // its size: reads past it give 0
+}
+
 static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	struct XavState* const s = &m->s;
+	if (m->generation == 2 && a >= 0x6A40) {
+		uint8_t v;
+		if (superRead(m, a, &v)) {
+			return v;
+		}
+	}
 	if (a < 0x4000) {
 		if (a == 0xFE) {
 			return s->cpu.codeBank;
@@ -603,6 +726,9 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 
 static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 	struct XavState* const s = &m->s;
+	if (m->generation == 2 && a >= 0x6A40 && superWrite(m, a, v)) {
+		return;
+	}
 	if (a < 0x4000) {
 		if (a == 0xFE) {
 			s->cpu.codeBank = v;
@@ -1433,6 +1559,7 @@ void xavReset(struct Xavix* m, bool power) {
 	s->adc = 0xFF;
 	for (unsigned n = 0; n < 256; n++) {
 		xavPaletteEntry(m, n);
+		xavBitmapPaletteEntry(m, n);
 	}
 	struct XavCpu* const c = &s->cpu;
 	c->s = 0xFD;
@@ -1525,5 +1652,6 @@ void xavLoaded(struct Xavix* m) {
 	}
 	for (unsigned n = 0; n < 256; n++) {
 		xavPaletteEntry(m, n);
+		xavBitmapPaletteEntry(m, n);
 	}
 }
