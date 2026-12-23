@@ -8,6 +8,7 @@
 #include "spg2xx/spg2xx.h"
 #include "xavix/xavix.h"
 #include "elan/elan.h"
+#include "spg29x/spg29x.h"
 #include "xavix2/xavix2.h"
 #include "vt1682/vt1682.h"
 
@@ -24,7 +25,7 @@ static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_XAVIX] = { "XaviX", XAV_WIDTH, XAV_HEIGHT, 60.0, 21477272.0 / 512 },
 	[PLUG_FAMILY_ELAN] = { "Elan", ELAN_WIDTH, ELAN_HEIGHT, 60.0, ELAN_SOUND_RATE },
 	[PLUG_FAMILY_VT1682] = { "VT1682", VT_WIDTH, VT_HEIGHT, 60.0, 48000 },
-	[PLUG_FAMILY_SPG29X] = { "SPG29x", 320, 240, 60.0, 48000 },
+	[PLUG_FAMILY_SPG29X] = { "SPG29x", S29_MAX_WIDTH, S29_MAX_HEIGHT, 60000.0 / 1001, S29_SOUND_RATE },
 	[PLUG_FAMILY_XAVIX2] = { "XaviX 2", X2_WIDTH, X2_HEIGHT, 60.0, X2_SOUND_RATE },
 	[PLUG_FAMILY_GPARM] = { "GeneralPlus ARM", 320, 240, 60.0, 48000 },
 	[PLUG_FAMILY_OTHER] = { "plug-and-play", 320, 240, 60.0, 48000 },
@@ -211,6 +212,22 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = 60.0;
+	} else if (p->family == PLUG_FAMILY_SPG29X) {
+		struct PlugRegionData const* const bios = &p->game.region[PLUG_R_BIOS];
+		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
+		struct PlugRegionData const* const ext = &p->game.region[PLUG_R_EXTROM];
+		struct PlugRegionData const* const in = &p->game.region[PLUG_R_SPG290];
+		if (!bios->size && !nand->size && !ext->size) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		p->s29 = malloc(sizeof *p->s29);
+		if (!p->s29 || !s29Init(p->s29, bios->size ? bios->data : NULL, bios->size, nand->size ? nand->data : NULL,
+		                        nand->size, ext->size ? ext->data : NULL, ext->size, in->size ? in->data : NULL, in->size)) {
+			free(p->s29);
+			p->s29 = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = 60000.0 / 1001;
 	}
 	plugReset(p);
 	return true;
@@ -247,6 +264,11 @@ void plugUnload(struct Plug* p) {
 	}
 	free(p->x2);
 	p->x2 = NULL;
+	if (p->s29) {
+		s29Free(p->s29);
+	}
+	free(p->s29);
+	p->s29 = NULL;
 	free(p->bootRom);
 	p->bootRom = NULL;
 	plugGameFree(&p->game);
@@ -273,6 +295,9 @@ void plugReset(struct Plug* p) {
 	}
 	if (p->elan) {
 		elanReset(p->elan);
+	}
+	if (p->s29) {
+		s29Reset(p->s29);
 	}
 	if (p->x2) {
 		x2Reset(p->x2);
@@ -316,6 +341,14 @@ void plugRunFrame(struct Plug* p) {
 	if (p->x2) {
 		x2Buttons(p->x2, p->buttons);
 		p->soundFrames = x2RunFrame(p->x2, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->frame++;
+		return;
+	}
+	if (p->s29) {
+		s29Buttons(p->s29, p->buttons);
+		p->soundFrames = s29RunFrame(p->s29, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->width = p->s29->width;
+		p->height = p->s29->height;
 		p->frame++;
 		return;
 	}
@@ -390,6 +423,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = sizeof p->x2->s.ram;
 		return p->x2->s.ram;
 	}
+	if (p->s29 && which != PLUG_MEMORY_SAVE) {
+		*size = S29_RAM;
+		return p->s29->ram;
+	}
 	if (p->elan && which != PLUG_MEMORY_SAVE) {
 		*size = sizeof p->elan->s.ram;
 		return p->elan->s.ram;
@@ -410,7 +447,8 @@ size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
 	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
-	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0);
+	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
+	       (p->s29 ? sizeof p->s29->s + S29_RAM : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -454,6 +492,10 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	}
 	if (p->x2) {
 		memcpy(data + STATE_SIZE, &p->x2->s, sizeof p->x2->s);
+	}
+	if (p->s29) {
+		memcpy(data + STATE_SIZE, &p->s29->s, sizeof p->s29->s);
+		memcpy(data + STATE_SIZE + sizeof p->s29->s, p->s29->ram, S29_RAM);
 	}
 }
 
@@ -500,6 +542,11 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	if (p->x2) {
 		memcpy(&p->x2->s, data + STATE_SIZE, sizeof p->x2->s);
 		x2Loaded(p->x2);
+	}
+	if (p->s29) {
+		memcpy(&p->s29->s, data + STATE_SIZE, sizeof p->s29->s);
+		memcpy(p->s29->ram, data + STATE_SIZE + sizeof p->s29->s, S29_RAM);
+		s29Loaded(p->s29);
 	}
 	return true;
 }

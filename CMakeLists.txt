@@ -29,6 +29,8 @@ set(CORE_SOURCES
 	src/elan/elan.c
 	src/elan/video.c
 	src/xavix2/xavix2.c
+	src/spg29x/score.c
+	src/spg29x/spg29x.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -95,6 +97,8 @@ foreach(isa 10 11 12 20)
 endforeach()
 
 # The I2C EEPROM driven like a game drives it
+add_executable(scoretest tests/scoretest.c src/spg29x/score.c)
+target_include_directories(scoretest PRIVATE src)
 add_executable(i2ctest tests/i2ctest.c src/i2cmem.c)
 target_include_directories(i2ctest PRIVATE src)
 add_executable(i2c64test tests/i2c64test.c src/i2cmem64.c)

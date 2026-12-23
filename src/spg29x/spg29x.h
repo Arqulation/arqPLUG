@@ -1,0 +1,88 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "score.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Sunplus's SPG29x chips (docs/notes/spg29x.md): an S+core 7 at 108 MHz with 16 MB of SDRAM, a
+// picture unit of three tile or bitmap layers and 512 sprites, six timers, an I2C master, and on
+// the CD console a CD servo. Programs come from a boot ROM, a NAND or SPI flash's boot header, or a
+// bare image.
+
+enum { S29_MAX_WIDTH = 640, S29_MAX_HEIGHT = 480, S29_SOUND_RATE = 48000, S29_RAM = 0x1000000 };
+
+struct S29Timer {
+	uint32_t ctrl1, ctrl2, preload, ccp, up;
+	uint32_t counter;
+	uint32_t rest;   // 27 MHz ticks (or 32.768 kHz fractions) not yet counted
+	uint8_t run;
+};
+
+// What a save state holds, besides the RAM
+struct S29State {
+	struct Score cpu;
+	uint8_t sram[0x4000];
+	uint32_t ppu[0x40];
+	uint32_t charPalette[512], spritePalette[512], hOffset[512], vOffset[512], spriteRam[1024];
+	uint32_t tve, fade, fbStart[3], bufSelect;
+	struct S29Timer timer[6];
+	uint32_t timerClock;
+	uint32_t i2c[8];   // config, irq, clock, id, port, write data, read data, (unused)
+	int32_t i2cWait;   // 27 MHz ticks to the transfer's end, 0 for none
+	uint8_t gpio[0x150];   // the GPIO block at 0x08200000, as written
+	uint32_t ppuDma[4];    // PPU+0x250-0x25C
+	uint32_t sd[8];        // the SD controller's registers
+	uint32_t nf[0x10];     // the NAND controller's registers, by word
+	uint32_t nfAt;         // the chip's read pointer, a byte in its raw image (pages with their spares)
+	uint8_t nfCommand, nfIdAt;
+	uint16_t padLatch[2][4];
+	uint32_t cd[0x20];   // the CD servo's registers, by word
+	uint8_t dspReg[16];
+	uint16_t dspResult;
+	uint64_t intPending, intMask, intDelivered;   // the interrupt controller's, by vector
+	uint32_t tveIrq[2];   // vblank interrupt enables and status
+	uint32_t dma[0x22];   // APB DMA's registers, by word
+	uint32_t line, frame;
+	uint32_t random;
+};
+
+struct S29 {
+	struct S29State s;
+	uint8_t* ram;
+	const uint8_t* bios;   // the CD console's boot ROM, mapped at 0x10000000
+	size_t biosSize;
+	const uint8_t* internal;   // the chip's boot ROM, if dumped
+	size_t internalSize;
+	// A program copied to RAM at reset: length bytes from image to load, then a start at entry
+	uint8_t* image;   // owned: the flash with its spare areas taken out, or the set's file
+	const uint8_t* program;
+	uint32_t load, length, entry, stack;
+	// The NAND chip behind the controller: pages of page bytes, each with spare bytes after it (none
+	// in a dump without them, read as erased)
+	const uint8_t* nand;
+	size_t nandSize;
+	uint32_t page, spare;
+	uint8_t nandId[5];
+	bool copies;
+	bool pads;   // the CD console's two pads on the I2C bus
+	unsigned buttons;
+	unsigned width, height;
+	uint32_t screen[S29_MAX_WIDTH * S29_MAX_HEIGHT];
+	bool debug;
+};
+
+// Loads from the set's regions; any may be NULL
+bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t* nand, size_t nandSize,
+             const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize);
+void s29Free(struct S29* m);
+void s29Reset(struct S29* m);
+void s29Buttons(struct S29* m, unsigned buttons);
+// Runs a frame; gives the sound frames made
+unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned soundMax);
+// After a state is loaded
+void s29Loaded(struct S29* m);

@@ -1,0 +1,1069 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "spg29x.h"
+
+#include "../plug.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The SPG29x machine (docs/notes/spg29x.md). One frame is 525 lines of 858 pixel clocks at 27 MHz
+// (625 of 864 on PAL); the CPU runs four clocks to each.
+
+enum {
+	PIXEL_CLOCK = 27000000,
+	CPU_PER_PIXEL = 4,
+	IRQ_PPU_DMA = 16, IRQ_I2C = 39, IRQ_PPU_VBLANK = 53, IRQ_TV_VBLANK = 55, IRQ_TIMER = 56, IRQ_CD = 60
+};
+
+// The boot ROM's services that programs call and that only return (a "br r3" each), from the
+// internal ROM's window at 0x1F000000 when no boot ROM is mapped
+static const uint32_t stubs[] = { 0x024, 0x038, 0x800, 0xD40 };
+enum { RETURN_STUB = 0x8003BC08 };
+
+static inline uint32_t rd32le(const uint8_t* p) {
+	return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
+}
+static inline void wr32le(uint8_t* p, uint32_t v) {
+	p[0] = (uint8_t) v;
+	p[1] = (uint8_t) (v >> 8);
+	p[2] = (uint8_t) (v >> 16);
+	p[3] = (uint8_t) (v >> 24);
+}
+// A register written under a byte mask
+static inline void merge(uint32_t* r, uint32_t v, uint32_t mask) {
+	*r = (*r & ~mask) | (v & mask);
+}
+
+static void screenSize(struct S29* m) {
+	static const unsigned w[4] = { 320, 640, 640, 640 }, h[4] = { 240, 480, 240, 480 };
+	unsigned const mode = (m->s.tve >> 2) & 3;
+	m->width = w[mode];
+	m->height = h[mode];
+}
+static unsigned frameLines(const struct S29* m) {
+	return (m->s.tve & 2) ? 625 : 525;
+}
+static unsigned lineClocks(const struct S29* m) {
+	return (m->s.tve & 2) ? 864 : 858;
+}
+
+// The interrupt controller passes each raised line to the CPU once, unless masked, and keeps it
+// pending for software to read until the source is acknowledged
+static void intScan(struct S29* m) {
+	uint64_t const due = m->s.intPending & ~m->s.intMask & ~m->s.intDelivered;
+	for (unsigned v = 63; v >= 1; v--) {
+		if (due & (1ull << v)) {
+			m->s.intDelivered |= 1ull << v;
+			scoreIrq(&m->s.cpu, v);
+		}
+	}
+}
+static void raise(struct S29* m, unsigned v) {
+	m->s.intPending |= 1ull << v;
+	m->s.intDelivered &= ~(1ull << v);   // each raise is a new request
+	intScan(m);
+}
+static void lower(struct S29* m, unsigned v) {
+	m->s.intPending &= ~(1ull << v);
+	m->s.intDelivered &= ~(1ull << v);
+}
+// The pending and mask words hold vectors 63-32 and 31-0, the highest vector in bit 0
+static uint32_t intWord(uint64_t bits, bool high) {
+	uint32_t w = 0;
+	for (unsigned k = 0; k < 32; k++) {
+		unsigned const v = (high ? 31 : 63) - k;
+		if (bits & (1ull << v)) w |= 1u << k;
+	}
+	return w;
+}
+static uint64_t intBits(uint64_t bits, uint32_t w, bool high) {
+	for (unsigned k = 0; k < 32; k++) {
+		unsigned const v = (high ? 31 : 63) - k;
+		bits = (w >> k) & 1 ? bits | (1ull << v) : bits & ~(1ull << v);
+	}
+	return bits;
+}
+
+// APB DMA: a whole transfer at once, between memory and a peripheral register
+static void dmaStart(struct S29* m, unsigned n) {
+	static const uint8_t vector[4] = { 37, 36, 33, 32 };
+	uint32_t* const r = m->s.dma;
+	uint32_t const set = r[(0x6C / 4) + n];
+	if (!(set & 0x80) || (set & 8)) {
+		return;
+	}
+	unsigned const unit = ((set >> 4) & 3) == 0 ? 1 : ((set >> 4) & 3) == 1 ? 2 : 4;
+	uint32_t a = r[(0x08 / 4) + n], p = r[(0x28 / 4) + n];
+	uint32_t const end = r[(0x18 / 4) + n];
+	for (unsigned guard = 0; a <= end && guard < 0x1000000; guard++) {
+		uint32_t v;
+		if (set & 1) {
+			v = unit == 1 ? scoreRead8(m, p) : unit == 2 ? scoreRead16(m, p) : scoreRead32(m, p);
+			if (unit == 1) scoreWrite8(m, a, (uint8_t) v);
+			else if (unit == 2) scoreWrite16(m, a, (uint16_t) v);
+			else scoreWrite32(m, a, v);
+		} else {
+			v = unit == 1 ? scoreRead8(m, a) : unit == 2 ? scoreRead16(m, a) : scoreRead32(m, a);
+			if (unit == 1) scoreWrite8(m, p, (uint8_t) v);
+			else if (unit == 2) scoreWrite16(m, p, (uint16_t) v);
+			else scoreWrite32(m, p, v);
+		}
+		a += unit;
+		if (!(set & 4)) p += unit;
+	}
+	r[0] &= ~(1u << n);
+	r[1] |= 1u << n;
+	if (set & 0x40) {
+		raise(m, vector[n]);
+	}
+}
+
+// Timers. Each counts at 27 MHz / (D + 1), or at 32.768 kHz, from its preload to 0xFFFF, then
+// reloads and may raise the shared timer interrupt.
+static void timerCount(struct S29* m, struct S29Timer* t, uint32_t ticks) {
+	uint32_t const preload = t->preload & 0xFFFF, period = 0x10000 - preload;
+	while (ticks) {
+		uint32_t const left = 0xFFFF - (t->counter & 0xFFFF);
+		if (ticks <= left) {
+			t->counter += ticks;
+			return;
+		}
+		ticks -= left + 1;
+		t->counter = preload;
+		if (t->ctrl1 & (1u << 27)) {
+			t->ctrl1 |= 1u << 26;
+			raise(m, IRQ_TIMER);
+		}
+		if (ticks >= period) {
+			ticks %= period;   // further wraps raise nothing more than one latched interrupt
+		}
+	}
+}
+static void timersRun(struct S29* m, uint32_t clocks) {
+	for (unsigned i = 0; i < 6; i++) {
+		struct S29Timer* const t = &m->s.timer[i];
+		if (!(t->run & 1) || !(t->ctrl1 & (1u << 31))) {
+			continue;
+		}
+		uint32_t ticks;
+		if (m->s.timerClock & (1u << (8 + i))) {
+			uint64_t const r = (uint64_t) t->rest + (uint64_t) clocks * 32768;
+			ticks = (uint32_t) (r / PIXEL_CLOCK);
+			t->rest = (uint32_t) (r % PIXEL_CLOCK);
+		} else {
+			uint32_t const div = (m->s.timerClock & 0xFF) + 1, r = t->rest + clocks;
+			ticks = r / div;
+			t->rest = r % div;
+		}
+		timerCount(m, t, ticks);
+	}
+}
+
+// The CD console's pads: register 0 and 1 buttons, 2 and 3 the stick, then a check value
+static uint16_t padRead(struct S29* m, uint32_t port) {
+	unsigned const pad = (port >> 4) & 15, reg = port & 15;
+	if (pad > 1 || !m->pads) {
+		return 0xFFFF;
+	}
+	unsigned const b = pad == 0 ? m->buttons : 0;
+	uint16_t* const latch = m->s.padLatch[pad];
+	switch (reg) {
+	case 0:
+		latch[0] = (uint16_t) (((b & PLUG_Y) ? 1 : 0) | ((b & PLUG_START) ? 2 : 0) | ((b & PLUG_SELECT) ? 4 : 0) |
+		                       ((b & PLUG_L) ? 8 : 0) | ((b & PLUG_R) ? 16 : 0));
+		return latch[0];
+	case 1:
+		latch[1] = (uint16_t) (((b & PLUG_X) ? 0x20 : 0) | ((b & PLUG_A) ? 0x40 : 0) | ((b & PLUG_B) ? 0x80 : 0));
+		return latch[1];
+	case 2:
+		latch[2] = (b & PLUG_UP) ? 0xFF : (b & PLUG_DOWN) ? 0x00 : 0x7F;
+		return latch[2];
+	case 3:
+		latch[3] = (b & PLUG_LEFT) ? 0xFF : (b & PLUG_RIGHT) ? 0x00 : 0x7F;
+		return latch[3];
+	default:
+		return (uint16_t) (((latch[0] + latch[1] + latch[2] + latch[3]) << 2) | pad);
+	}
+}
+
+static void i2cRun(struct S29* m, uint32_t clocks) {
+	if (m->s.i2cWait <= 0) {
+		return;
+	}
+	m->s.i2cWait -= (int32_t) clocks;
+	if (m->s.i2cWait > 0) {
+		return;
+	}
+	uint32_t* const r = m->s.i2c;
+	if (r[0] & 0x40) {
+		r[6] = padRead(m, r[4]);
+	}
+	r[0] |= (r[0] & 7) << 3;
+	if (r[1] & 2) {
+		r[1] |= 1;
+		raise(m, IRQ_I2C);
+	}
+	if ((r[0] & 7) && !(r[0] & 3)) {   // repeated transfers go on until stopped
+		m->s.i2cWait += (int32_t) (152 * ((r[2] & 0x3FF) + 1));
+	} else {
+		m->s.i2cWait = 0;
+	}
+}
+static void i2cConfig(struct S29* m) {
+	uint32_t const c = m->s.i2c[0], unit = (m->s.i2c[2] & 0x3FF) + 1;
+	if (c & 1) {
+		m->s.i2cWait = (int32_t) (152 * unit);
+	} else if (c & 2) {
+		m->s.i2cWait = (int32_t) (188 * unit);
+	} else if (c & 4) {
+		m->s.i2cWait = (int32_t) (152 * unit);
+	} else if (c & 0x100) {
+		m->s.i2cWait = 0;
+	}
+}
+
+// The CD servo with no disc: the DSP answers what the boot ROM asks of it
+static uint8_t dspRead(struct S29* m, uint32_t a) {
+	switch (a) {
+	case 0x079: return 0xE3;
+	case 0x07B: return 0x06;
+	case 0x07C: return (uint8_t) (m->s.dspResult >> 8);
+	case 0x07D: return (uint8_t) m->s.dspResult;
+	case 0x082: return 0x04;
+	case 0x083:
+		m->s.random = m->s.random * 1103515245u + 12345u;
+		return (uint8_t) (m->s.random >> 16);
+	case 0x34C: return 0x40;
+	case 0x41F: return 0xFF;
+	case 0x506: return 0x04;
+	default:
+		if (a >= 0x500 && a <= 0x509) {
+			return m->s.dspReg[a & 15];
+		}
+		return 0;
+	}
+}
+static void dspWrite(struct S29* m, uint32_t a, uint8_t v) {
+	switch (a) {
+	case 0x030: m->s.dspResult = v == 0x13 ? 8 : 0; break;
+	case 0x032: m->s.dspResult = 0x0102; break;
+	default:
+		if (a >= 0x500 && a <= 0x509) {
+			m->s.dspReg[a & 15] = v;
+		}
+		break;
+	}
+}
+
+// GPIO: each port's output, output enable, pull-up and pull-down bytes, and an input byte that reads
+// a driven pin as driven and an open one by its pulls (no device is on any pin yet)
+struct GpioPort {
+	uint16_t out, enable, up, down, in;
+	uint8_t bytes;
+};
+static const struct GpioPort ports[] = {
+	{ 0x14, 0x18, 0x1C, 0x20, 0x64, 4 }, { 0x2C, 0x2E, 0x30, 0x32, 0x6C, 2 }, { 0x34, 0x35, 0x36, 0x37, 0x70, 1 },
+	{ 0x38, 0x39, 0x3A, 0x3B, 0x74, 1 }, { 0x3C, 0x3D, 0x3E, 0x3F, 0x75, 1 }, { 0x40, 0x41, 0x42, 0x43, 0x76, 1 },
+	{ 0x48, 0x49, 0x4A, 0x4B, 0x78, 1 },
+};
+static uint8_t gpioByte(struct S29* m, uint32_t o) {
+	uint8_t const* const g = m->s.gpio;
+	for (unsigned i = 0; i < sizeof ports / sizeof *ports; i++) {
+		struct GpioPort const* const p = &ports[i];
+		if (o >= p->in && o < p->in + p->bytes) {
+			unsigned const k = o - p->in;
+			uint8_t const en = g[p->enable + k];
+			return (uint8_t) ((g[p->out + k] & en) | (g[p->up + k] & ~en));
+		}
+	}
+	return o < sizeof m->s.gpio ? g[o] : 0;
+}
+
+// The NAND controller (worked out from the boot loaders: no model has one) and its chip. A command
+// byte goes to +0x04, an address to +0x08 (column in the low half, page above), data comes four bytes
+// at a time from +0x10, and +0x18 reads ready (bit 7), idle (bit 6 clear) and data waiting (bit 1).
+static uint8_t nandByte(struct S29* m, uint32_t at) {
+	if (m->spare) {
+		return at < m->nandSize ? m->nand[at] : 0xFF;
+	}
+	// A dump without spares: the spare bytes the commands reach read as erased
+	uint32_t const page = at / (m->page + 16), col = at % (m->page + 16);
+	if (col >= m->page) {
+		return 0xFF;
+	}
+	size_t const o = (size_t) page * m->page + col;
+	return o < m->nandSize ? m->nand[o] : 0xFF;
+}
+static uint32_t nandUnit(const struct S29* m) {
+	return m->page + (m->spare ? m->spare : 16);
+}
+static uint32_t nandData(struct S29* m) {
+	struct S29State* const s = &m->s;
+	uint32_t v = 0;
+	for (unsigned k = 0; k < 4; k++) {
+		uint8_t b;
+		switch (s->nfCommand) {
+		case 0x70: b = 0xC0; break;   // ready, not write-protected
+		case 0x90: b = s->nfIdAt < 5 ? m->nandId[s->nfIdAt] : 0; s->nfIdAt++; break;
+		default: b = nandByte(m, s->nfAt++); break;
+		}
+		v |= (uint32_t) b << (k * 8);
+	}
+	return v;
+}
+static void nandCommand(struct S29* m, uint8_t c) {
+	struct S29State* const s = &m->s;
+	if (m->debug) {
+		fprintf(stderr, "s29: nand command %02x\n", c);
+	}
+	switch (c) {
+	case 0x00: case 0x01: case 0x50: case 0x70: case 0x90: case 0xFF:
+		s->nfCommand = c;
+		s->nfIdAt = 0;
+		break;
+	case 0x30:   // large pages: the read goes ahead at the address given
+		break;
+	default:
+		s->nfCommand = c;
+		break;
+	}
+}
+static void nandAddress(struct S29* m, uint32_t v) {
+	struct S29State* const s = &m->s;
+	uint32_t const unit = nandUnit(m);
+	uint32_t const mode = s->nf[0] & 0xC0;
+	if (m->debug) {
+		fprintf(stderr, "s29: nand address %08x mode %02x command %02x\n", v, mode, s->nfCommand);
+	}
+	if (m->page > 512) {   // two column bytes, then the page
+		uint32_t col = s->nfAt % unit, row = s->nfAt / unit;
+		if (mode == 0x40) col = v & 0xFFFF;
+		else if (mode == 0x80) row = v;
+		else {
+			col = v & 0xFFFF;
+			row = v >> 16;
+		}
+		s->nfAt = row * unit + col;
+	} else {   // one column byte, then the page; 0x01 and 0x50 start in the second half and the spare
+		uint32_t const col = (v & 0xFF) + (s->nfCommand == 0x01 ? 256 : s->nfCommand == 0x50 ? m->page : 0);
+		s->nfAt = (v >> 8) * unit + col;
+	}
+}
+
+// PPU DMA: words between RAM and the picture unit's own memory, all at once
+static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask);
+static uint32_t ioRead(struct S29* m, uint32_t a);
+static void ppuDma(struct S29* m) {
+	uint32_t* const d = m->s.ppuDma;
+	uint32_t const ppu = 0x08010000 + (d[1] & 0xFFFF), ram = d[2] & 0x03FFFFFF, words = (d[3] & 0xFFFF) + 1;
+	for (uint32_t i = 0; i < words; i++) {
+		if (d[0] & 2) {
+			scoreWrite32(m, ram + i * 4, ioRead(m, ppu + i * 4));
+		} else {
+			ioWrite(m, ppu + i * 4, scoreRead32(m, ram + i * 4), 0xFFFFFFFF);
+		}
+	}
+	d[0] &= ~1u;
+	m->s.ppu[0x84 / 4] |= 8;
+	if (m->s.ppu[0x80 / 4] & 8) {
+		raise(m, IRQ_PPU_DMA);
+	}
+}
+
+// Registers, as 32-bit words at aligned addresses (after the 0x1FFFFFFF mask)
+static uint32_t ioRead(struct S29* m, uint32_t a) {
+	struct S29State* const s = &m->s;
+	if (a >= 0x08010000 && a < 0x08020000) {
+		uint32_t const o = a & 0xFFFF;
+		if (o < 0x100) {
+			if (o == 0x94) {
+				return s->ppu[0x90 / 4] + s->line;
+			}
+			return s->ppu[o / 4];
+		}
+		if (o >= 0x1000 && o < 0x1800) return s->charPalette[(o - 0x1000) / 4];
+		if (o >= 0x1800 && o < 0x2000) return s->spritePalette[(o - 0x1800) / 4];
+		if (o >= 0x2000 && o < 0x2800) return s->hOffset[(o - 0x2000) / 4];
+		if (o >= 0x3000 && o < 0x3800) return s->vOffset[(o - 0x3000) / 4];
+		if (o >= 0x4000 && o < 0x5000) return s->spriteRam[(o - 0x4000) / 4];
+		if (o >= 0x250 && o < 0x260) return s->ppuDma[(o - 0x250) / 4];
+		return 0;
+	}
+	if (a >= 0x08200000 && a < 0x08200150) {
+		uint32_t const o = a & 0x1FF;
+		return (uint32_t) gpioByte(m, o) | (uint32_t) gpioByte(m, o + 1) << 8 | (uint32_t) gpioByte(m, o + 2) << 16 |
+		       (uint32_t) gpioByte(m, o + 3) << 24;
+	}
+	if (a >= 0x08150000 && a < 0x08150020) {   // the UART: always ready to send
+		return (a & 0x1F) == 0x10 ? 0x80 : 0;
+	}
+	if (a >= 0x08180000 && a < 0x08180020) {
+		return s->sd[(a & 0x1F) / 4];
+	}
+	if (a >= 0x08190000 && a < 0x08190040) {
+		switch (a & 0x3F) {
+		case 0x10: return m->nand ? nandData(m) : 0;
+		case 0x18: return 0x82;
+		case 0x2C: return 0;   // the ECC found nothing to correct
+		}
+		return s->nf[(a & 0x3F) / 4];
+	}
+	if (a >= 0x1F000000 && a < 0x1F001000) {
+		for (unsigned i = 0; i < sizeof stubs / sizeof *stubs; i++) {
+			if ((a & 0xFFF) == stubs[i]) return RETURN_STUB;
+		}
+		return 0;
+	}
+	if (a >= 0x080A0000 && a < 0x080A0028) {
+		switch (a & 0x3F) {
+		case 0x00: return intWord(s->intPending, false);
+		case 0x04: return intWord(s->intPending, true);
+		case 0x20: return intWord(s->intMask, false);
+		case 0x24: return intWord(s->intMask, true);
+		}
+		return 0;
+	}
+	if (a >= 0x08080000 && a < 0x08080088) {
+		return s->dma[(a & 0xFF) / 4];
+	}
+	switch (a) {
+	case 0x08030000: return s->tve;
+	case 0x08030040: return s->tveIrq[0];
+	case 0x08030044: return s->tveIrq[1];
+	case 0x08070000: case 0x08070004: case 0x08070008: return s->fbStart[(a & 15) / 4];
+	case 0x0807006C: return 1;
+	case 0x082100E4: return s->timerClock;
+	}
+	if (a >= 0x08060000 && a < 0x08060080) {
+		uint32_t const o = a & 0x7F;
+		if (o == 0x08) return s->cd[2];
+		if (o == 0x0C || o == 0x54) return 0;
+		return s->cd[o / 4];
+	}
+	if (a >= 0x08130020 && a < 0x0813003C) {
+		return s->i2c[(a - 0x08130020) / 4];
+	}
+	if (a >= 0x08160000 && a < 0x08166000) {
+		struct S29Timer* const t = &s->timer[(a >> 12) & 7];
+		switch (a & 0xFFF) {
+		case 0x00: return t->ctrl1;
+		case 0x04: return t->ctrl2;
+		case 0x08: return t->preload;
+		case 0x0C: return t->ccp;
+		case 0x10: return t->counter & 0xFFFF;
+		}
+	}
+	if (m->debug) {
+		fprintf(stderr, "s29: read %08x at %08x\n", a, s->cpu.pc);
+	}
+	return 0;
+}
+
+static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
+	struct S29State* const s = &m->s;
+	if (a >= 0x08010000 && a < 0x08020000) {
+		uint32_t const o = a & 0xFFFF;
+		if (o < 0x100) {
+			if (o == 0x84) {
+				if (mask & 0xFF) {
+					s->ppu[0x84 / 4] &= ~v;
+					if (!(s->ppu[0x84 / 4] & s->ppu[0x80 / 4] & 7)) lower(m, IRQ_PPU_VBLANK);
+				}
+				return;
+			}
+			merge(&s->ppu[o / 4], v, mask);
+			if (o == 0x80) {
+				s->ppu[0x84 / 4] &= s->ppu[0x80 / 4];
+			}
+			return;
+		}
+		if (o >= 0x1000 && o < 0x1800) merge(&s->charPalette[(o - 0x1000) / 4], v, mask);
+		else if (o >= 0x1800 && o < 0x2000) merge(&s->spritePalette[(o - 0x1800) / 4], v, mask);
+		else if (o >= 0x2000 && o < 0x2800) merge(&s->hOffset[(o - 0x2000) / 4], v, mask);
+		else if (o >= 0x3000 && o < 0x3800) merge(&s->vOffset[(o - 0x3000) / 4], v, mask);
+		else if (o >= 0x4000 && o < 0x5000) merge(&s->spriteRam[(o - 0x4000) / 4], v, mask);
+		else if (o >= 0x250 && o < 0x260) {
+			merge(&s->ppuDma[(o - 0x250) / 4], v, mask);
+			if (o == 0x250 && (mask & 1)) {
+				if (v & 1) {
+					ppuDma(m);
+				} else {
+					s->ppu[0x84 / 4] &= ~8u;
+					lower(m, IRQ_PPU_DMA);
+				}
+			}
+		}
+		return;
+	}
+	if (a >= 0x08200000 && a < 0x08200150) {
+		for (unsigned k = 0; k < 4; k++) {
+			if (mask & (0xFFu << (k * 8))) s->gpio[(a & 0x1FF) + k] = (uint8_t) (v >> (k * 8));
+		}
+		return;
+	}
+	if (a >= 0x08150000 && a < 0x08150020) {
+		if ((a & 0x1F) == 0 && m->debug) {
+			fputc((int) (v & 0xFF), stderr);
+		}
+		return;
+	}
+	if (a >= 0x08190000 && a < 0x08190040) {
+		unsigned const i = (a & 0x3F) / 4;
+		merge(&s->nf[i], v, mask);
+		if (m->nand && i == 1) nandCommand(m, (uint8_t) s->nf[1]);
+		else if (m->nand && i == 2) nandAddress(m, s->nf[2]);
+		return;
+	}
+	if (a >= 0x08180000 && a < 0x08180020) {   // SD with no card: every command times out
+		unsigned const i = (a & 0x1F) / 4;
+		if (i == 5) return;
+		merge(&s->sd[i], v, mask);
+		if (i == 2 && (s->sd[2] & 0x80)) {
+			s->sd[5] |= (1u << 2) | (1u << 9);
+		}
+		return;
+	}
+	if (a >= 0x080A0000 && a < 0x080A0028) {
+		switch (a & 0x3F) {
+		case 0x00: s->intPending = intBits(s->intPending, (intWord(s->intPending, false) & ~mask) | (v & mask), false); break;
+		case 0x04: s->intPending = intBits(s->intPending, (intWord(s->intPending, true) & ~mask) | (v & mask), true); break;
+		case 0x20: s->intMask = intBits(s->intMask, (intWord(s->intMask, false) & ~mask) | (v & mask), false); intScan(m); break;
+		case 0x24: s->intMask = intBits(s->intMask, (intWord(s->intMask, true) & ~mask) | (v & mask), true); intScan(m); break;
+		}
+		return;
+	}
+	if (a >= 0x08080000 && a < 0x08080088) {
+		unsigned const i = (a & 0xFF) / 4;
+		static const uint8_t vector[4] = { 37, 36, 33, 32 };
+		if (i == 1) {   // done bits: a 1 clears
+			for (unsigned n = 0; n < 4; n++) {
+				if (v & mask & (1u << n)) {
+					s->dma[1] &= ~(1u << n);
+					lower(m, vector[n]);
+				}
+			}
+		} else if (i == 0x7C / 4) {
+			for (unsigned n = 0; n < 4; n++) {
+				if (v & mask & (1u << n)) {
+					s->dma[0] &= ~(1u << n);
+					s->dma[1] &= ~(1u << n);
+					lower(m, vector[n]);
+					for (unsigned r = 0x08; r <= 0x6C; r += 0x10) s->dma[r / 4 + n] = 0;
+				}
+			}
+		} else {
+			merge(&s->dma[i], v, mask);
+			if (i >= 0x6C / 4 && i < 0x7C / 4 && (s->dma[i] & 0x80) && !(s->dma[0] & (1u << (i - 0x6C / 4)))) {
+				s->dma[0] |= 1u << (i - 0x6C / 4);
+				dmaStart(m, i - 0x6C / 4);
+			}
+		}
+		return;
+	}
+	switch (a) {
+	case 0x08030040: merge(&s->tveIrq[0], v, mask & 3); return;
+	case 0x08030044:
+		if (v & mask & 1) {
+			s->tveIrq[1] &= ~1u;
+			lower(m, IRQ_TV_VBLANK);
+		}
+		return;
+	case 0x08030000:
+		merge(&s->tve, v, mask & 0xFFFF);
+		screenSize(m);
+		return;
+	case 0x0803000C: merge(&s->fade, v, mask & 0xFF); return;
+	case 0x08070000: case 0x08070004: case 0x08070008: merge(&s->fbStart[(a & 15) / 4], v, mask); return;
+	case 0x08090020: merge(&s->bufSelect, v, mask & 3); return;
+	case 0x082100E4: merge(&s->timerClock, v, mask & 0xFFFF); return;
+	}
+	if (a >= 0x0821006C && a <= 0x08210080) {
+		struct S29Timer* const t = &s->timer[(a - 0x0821006C) / 4];
+		t->run = (uint8_t) (v & 1);
+		if (v & 2) {
+			t->counter = t->preload & 0xFFFF;
+		}
+		return;
+	}
+	if (a >= 0x08060000 && a < 0x08060080) {
+		uint32_t const o = a & 0x7F;
+		if (o == 0x0C) {
+			if (mask & 0xFF) {
+				uint32_t const at = s->cd[1] & 0xFFFF;
+				if (v & 1) {
+					s->cd[2] = dspRead(m, at);
+				} else {
+					dspWrite(m, at, (uint8_t) s->cd[2]);
+				}
+			}
+			return;
+		}
+		merge(&s->cd[o / 4], v, mask);
+		return;
+	}
+	if (a >= 0x08130020 && a < 0x0813003C) {
+		unsigned const i = (a - 0x08130020) / 4;
+		if (i == 1) {
+			merge(&s->i2c[1], v, mask & 2);
+			if (mask & 0xFF) {
+				s->i2c[1] &= ~1u;
+				lower(m, IRQ_I2C);
+			}
+			return;
+		}
+		merge(&s->i2c[i], v, mask);
+		if (i == 0) {
+			i2cConfig(m);
+		}
+		return;
+	}
+	if (a >= 0x08160000 && a < 0x08166000) {
+		struct S29Timer* const t = &s->timer[(a >> 12) & 7];
+		switch (a & 0xFFF) {
+		case 0x00:
+			merge(&t->ctrl1, v, mask);
+			if (mask & 0xFF000000) {
+				t->ctrl1 &= ~(1u << 26);
+				lower(m, IRQ_TIMER);
+			}
+			return;
+		case 0x04: merge(&t->ctrl2, v, mask); return;
+		case 0x08:
+			merge(&t->preload, v, mask);
+			t->counter = t->preload & 0xFFFF;
+			return;
+		case 0x0C: merge(&t->ccp, v, mask); return;
+		case 0x10:
+			merge(&t->up, v, mask);
+			t->counter = t->up & 0xFFFF;
+			return;
+		}
+	}
+	if (m->debug) {
+		fprintf(stderr, "s29: write %08x = %08x/%08x at %08x\n", a, v, mask, s->cpu.pc);
+	}
+}
+
+// The bus
+static inline uint8_t* memAt(struct S29* m, uint32_t a, bool write) {
+	if (a < 0x08000000) {
+		return m->ram + (a & (S29_RAM - 1));
+	}
+	if (a >= 0x0A000000 && a < 0x0A004000) {
+		return m->s.sram + (a & 0x3FFF);
+	}
+	if (write) {
+		return NULL;
+	}
+	if (a >= 0x0B000000 && a < 0x0B008000 && m->internal) {
+		return (uint8_t*) m->internal + ((a & 0x7FFF) % m->internalSize);
+	}
+	if (a >= 0x10000000 && m->bios) {
+		return (uint8_t*) m->bios + ((a & 0xFFFFF) % m->biosSize);
+	}
+	return NULL;
+}
+
+uint32_t scoreRead32(void* bus, uint32_t a) {
+	struct S29* const m = bus;
+	a &= 0x1FFFFFFF;
+	uint8_t const* const p = memAt(m, a, false);
+	return p ? rd32le(p) : ioRead(m, a);
+}
+uint16_t scoreRead16(void* bus, uint32_t a) {
+	struct S29* const m = bus;
+	a &= 0x1FFFFFFF;
+	uint8_t const* const p = memAt(m, a, false);
+	return p ? (uint16_t) (p[0] | p[1] << 8) : (uint16_t) (ioRead(m, a & ~3u) >> ((a & 2) * 8));
+}
+uint8_t scoreRead8(void* bus, uint32_t a) {
+	struct S29* const m = bus;
+	a &= 0x1FFFFFFF;
+	uint8_t const* const p = memAt(m, a, false);
+	return p ? *p : (uint8_t) (ioRead(m, a & ~3u) >> ((a & 3) * 8));
+}
+void scoreWrite32(void* bus, uint32_t a, uint32_t v) {
+	struct S29* const m = bus;
+	a &= 0x1FFFFFFF;
+	uint8_t* const p = memAt(m, a, true);
+	if (p) wr32le(p, v);
+	else ioWrite(m, a, v, 0xFFFFFFFF);
+}
+void scoreWrite16(void* bus, uint32_t a, uint16_t v) {
+	struct S29* const m = bus;
+	a &= 0x1FFFFFFF;
+	uint8_t* const p = memAt(m, a, true);
+	if (p) {
+		p[0] = (uint8_t) v;
+		p[1] = (uint8_t) (v >> 8);
+	} else {
+		unsigned const sh = (a & 2) * 8;
+		ioWrite(m, a & ~3u, (uint32_t) v << sh, 0xFFFFu << sh);
+	}
+}
+void scoreWrite8(void* bus, uint32_t a, uint8_t v) {
+	struct S29* const m = bus;
+	a &= 0x1FFFFFFF;
+	uint8_t* const p = memAt(m, a, true);
+	if (p) {
+		*p = v;
+	} else {
+		unsigned const sh = (a & 3) * 8;
+		ioWrite(m, a & ~3u, (uint32_t) v << sh, 0xFFu << sh);
+	}
+}
+
+// Video. The picture unit reads its maps and graphics from RAM a 32-bit word at a time.
+static inline uint32_t vram32(struct S29* m, uint32_t a) {
+	return scoreRead32(m, a & ~3u);
+}
+static inline uint32_t expand(uint32_t c, bool rgb565) {
+	uint32_t r, g, b;
+	if (rgb565) {
+		r = (c >> 11) & 31;
+		g = (c >> 5) & 63;
+		b = c & 31;
+		g = (g << 2) | (g >> 4);
+	} else {
+		r = (c >> 10) & 31;
+		g = (c >> 5) & 31;
+		b = c & 31;
+		g = (g << 3) | (g >> 2);
+	}
+	r = (r << 3) | (r >> 2);
+	b = (b << 3) | (b >> 2);
+	return r << 16 | g << 8 | b;
+}
+// Puts colour c at (x, y), mixed with what is there at destination weight b of 63 when b isn't 0
+static inline void plot(struct S29* m, int x, int y, uint32_t c, unsigned b) {
+	if (x < 0 || y < 0 || x >= (int) m->width || y >= (int) m->height) {
+		return;
+	}
+	uint32_t* const d = &m->screen[y * m->width + x];
+	if (b) {
+		bool const sub = m->s.ppu[0x0C / 4] & 1;
+		uint32_t out = 0;
+		for (unsigned sh = 0; sh < 24; sh += 8) {
+			int const dc = (int) ((*d >> sh) & 0xFF), sc = (int) ((c >> sh) & 0xFF);
+			int v = sub ? dc * (int) b / 63 - sc * (63 - (int) b) / 63 : dc * (int) b / 63 + sc * (63 - (int) b) / 63;
+			v = v < 0 ? 0 : v > 255 ? 255 : v;
+			out |= (uint32_t) v << sh;
+		}
+		c = out;
+	}
+	*d = c;
+}
+// A 16-bit colour from a layer; false when it is see-through
+static inline bool layerColour(struct S29* m, uint32_t c, bool rgb565, uint32_t* out) {
+	if (rgb565) {
+		uint32_t const key = m->s.ppu[0x10 / 4];
+		if ((key & 0x10000) && (c & 0xFFFF) == (key & 0xFFFF)) {
+			return false;
+		}
+	} else if (c & 0x8000) {
+		return false;
+	}
+	*out = expand(c, rgb565);
+	return true;
+}
+
+static void drawLayer(struct S29* m, unsigned n) {
+	uint32_t const* const r = &m->s.ppu[(0x20 + n * 0x1C) / 4];
+	uint32_t const attr = r[2], ctrl = r[3], nptr = r[4], level = r[6] & 0xFF;
+	uint32_t const buf = m->s.ppu[(0xA0 + n * 12) / 4];
+	int const sx = (int) ((r[0] & 0x3FF) ^ 0x200) - 0x200, sy = (int) ((r[1] & 0x1FF) ^ 0x100) - 0x100;
+	bool const rgb565 = ctrl & (1u << 12), single = ctrl & 4;
+	unsigned const blend = (ctrl & (1u << 8)) ? level : 0;
+	int const w = (int) m->width, h = (int) m->height;
+	uint32_t colour;
+	if (ctrl & 1) {   // bitmap: a row table of halfword offsets
+		for (int y = 0; y < h; y++) {
+			int const v = y + sy;
+			if (v < 0) continue;
+			uint32_t const row = buf + vram32(m, nptr + (single ? 0 : (uint32_t) v) * 4) * 2;
+			for (int x = 0; x < w; x++) {
+				int const u = x + sx;
+				if (u < 0) continue;
+				uint32_t const word = vram32(m, row + (uint32_t) u * 2);
+				uint32_t const c = (u & 1) ? word >> 16 : word & 0xFFFF;
+				if (layerColour(m, c, rgb565, &colour)) plot(m, x, y, colour, blend);
+			}
+		}
+		return;
+	}
+	unsigned const bpp = ((attr & 3) + 1) * 2, tw = 8u << ((attr >> 4) & 3), th = 8u << ((attr >> 6) & 3);
+	unsigned const bank = ((attr >> 8) & 31) * 16, perRow = 1024 / tw;
+	uint32_t const tileBytes = tw * th * bpp / 8, rowBytes = tw * bpp / 8;
+	for (int y = 0; y < h; y++) {
+		int const v = y + sy;
+		if (v < 0) continue;
+		unsigned const mapRow = single ? 0 : (unsigned) v / th, cy = (unsigned) v % th;
+		for (int x = 0; x < w; x++) {
+			int const u = x + sx;
+			if (u < 0) continue;
+			unsigned const col = (unsigned) u / tw, cx = (unsigned) u % tw;
+			uint32_t const at = nptr + (mapRow * perRow + col) * 2;
+			uint32_t const mw = vram32(m, at);
+			uint32_t const tile = (at & 2) ? mw >> 16 : mw & 0xFFFF;
+			uint32_t const bit = cx * bpp;
+			uint32_t const word = vram32(m, buf + tile * tileBytes + cy * rowBytes + bit / 8);
+			unsigned const pen = (word >> ((cx % (32 / bpp)) * bpp)) & ((1u << bpp) - 1);
+			uint32_t const c = m->s.charPalette[(bank + pen) & 0x1FF] & 0xFFFF;
+			if (layerColour(m, c, rgb565, &colour)) plot(m, x, y, colour, blend);
+		}
+	}
+}
+
+static void drawSprite(struct S29* m, unsigned i) {
+	uint32_t const w0 = m->s.spriteRam[i * 2], w1 = m->s.spriteRam[i * 2 + 1];
+	uint32_t const number = w0 & 0xFFFF;
+	if (!number) {
+		return;
+	}
+	unsigned const bpp = ((w1 & 3) + 1) * 2, sw = 8u << ((w1 >> 4) & 3), sh = 8u << ((w1 >> 6) & 3);
+	unsigned const bank = ((w1 >> 8) & 31) * 16;
+	bool const fx = w1 & 4, fy = w1 & 8;
+	unsigned const l = w1 >> 26, blend = ((w1 & 0x8000) && l < 63) ? 63 - l : 0;
+	int x = (int) ((w0 >> 16) & 0x3FF), y = (int) ((w1 >> 16) & 0x3FF);
+	if (x >= (int) m->width) x -= 0x400;
+	if (y >= (int) m->height) y -= 0x400;
+	uint32_t const base = m->s.ppu[0xD0 / 4] + number * (sw * sh * bpp / 8);
+	unsigned const perByte = 8 / bpp ? 8 / bpp : 1;
+	for (unsigned py = 0; py < sh; py++) {
+		for (unsigned px = 0; px < sw; px++) {
+			uint32_t const bit = (py * sw + px) * bpp;
+			uint32_t const byte = vram32(m, base + bit / 8) >> (((base + bit / 8) & 3) * 8);
+			unsigned pen;
+			if (bpp >= 8) {
+				pen = byte & 0xFF;
+			} else {
+				unsigned const k = px % perByte;
+				pen = (byte >> (8 - bpp * (k + 1))) & ((1u << bpp) - 1);
+			}
+			uint32_t const c = m->s.spritePalette[(bank + pen) & 0x1FF] & 0xFFFF;
+			if (c & 0x8000) continue;
+			plot(m, x + (int) (fx ? sw - 1 - px : px), y + (int) (fy ? sh - 1 - py : py), expand(c, false), blend);
+		}
+	}
+}
+
+static void render(struct S29* m) {
+	size_t const n = (size_t) m->width * m->height;
+	memset(m->screen, 0, n * sizeof *m->screen);
+	if (m->s.bufSelect < 3) {   // the TV encoder's own RGB565 frame
+		uint32_t const start = m->s.fbStart[m->s.bufSelect];
+		bool const interlaced = m->s.tve & 1;
+		for (unsigned y = 0; y < m->height; y++) {
+			unsigned const sy = interlaced ? y : y & ~1u;
+			for (unsigned x = 0; x < m->width; x++) {
+				uint32_t const a = start + (sy * m->width + x) * 2;
+				uint32_t const word = vram32(m, a);
+				m->screen[y * m->width + x] = expand((a & 2) ? word >> 16 : word & 0xFFFF, true);
+			}
+		}
+	} else if (m->s.ppu[0] & (1u << 12)) {
+		for (unsigned depth = 0; depth < 4; depth++) {
+			for (unsigned l = 0; l < 3; l++) {
+				uint32_t const* const r = &m->s.ppu[(0x20 + l * 0x1C) / 4];
+				if ((r[3] & 8) && ((r[2] >> 13) & 3) == depth) {
+					drawLayer(m, l);
+				}
+			}
+			if (m->s.ppu[1] & 1) {
+				unsigned const last = m->s.ppu[2] & 0x1FF;
+				for (unsigned i = 0; i <= last; i++) {
+					if (((m->s.spriteRam[i * 2 + 1] >> 13) & 3) == depth) {
+						drawSprite(m, i);
+					}
+				}
+			}
+		}
+	}
+	uint32_t const fade = m->s.fade & 0xFF;
+	if (fade) {
+		for (size_t i = 0; i < n; i++) {
+			uint32_t const c = m->screen[i];
+			m->screen[i] = (((c >> 16) & 0xFF) * (255 - fade) / 255) << 16 | (((c >> 8) & 0xFF) * (255 - fade) / 255) << 8 |
+			               ((c & 0xFF) * (255 - fade) / 255);
+		}
+	}
+}
+
+unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned soundMax) {
+	unsigned const lines = frameLines(m), clocks = lineClocks(m);
+	for (unsigned line = 0; line < lines; line++) {
+		m->s.line = line;
+		if (line == 0) {
+			if (m->s.ppu[0x80 / 4] & 2) {
+				m->s.ppu[0x84 / 4] |= 2;
+				raise(m, IRQ_PPU_VBLANK);
+			}
+			if (m->s.tveIrq[0] & 2) {
+				m->s.tveIrq[1] |= 1;
+				raise(m, IRQ_TV_VBLANK);
+			}
+		}
+		if (line == m->height) {
+			render(m);
+			if (m->s.ppu[0x80 / 4] & 1) {
+				m->s.ppu[0x84 / 4] |= 1;
+				raise(m, IRQ_PPU_VBLANK);
+			}
+			if (m->s.tveIrq[0] & 1) {
+				m->s.tveIrq[1] |= 1;
+				raise(m, IRQ_TV_VBLANK);
+			}
+		}
+		scoreRun(&m->s.cpu, m, (int) (clocks * CPU_PER_PIXEL));
+		timersRun(m, clocks);
+		i2cRun(m, clocks);
+	}
+	m->s.frame++;
+	if (m->debug && getenv("SPG29X_DUMP") && m->s.frame == strtoul(getenv("SPG29X_DUMP_AT") ? getenv("SPG29X_DUMP_AT") : "100", NULL, 10)) {
+		FILE* const f = fopen(getenv("SPG29X_DUMP"), "wb");
+		if (f) {
+			fwrite(m->ram, 1, S29_RAM, f);
+			fclose(f);
+		}
+		fprintf(stderr, "s29: pc %08x psr %08x cr %08x cr3 %08x pending %016llx mask %016llx\n", m->s.cpu.pc, m->s.cpu.cr[0],
+		        m->s.cpu.cr[1], m->s.cpu.cr[3], (unsigned long long) m->s.cpu.pending, (unsigned long long) m->s.intMask);
+		for (unsigned i = 0; i < 32; i++) {
+			fprintf(stderr, "r%u=%08x%s", i, m->s.cpu.r[i], i % 8 == 7 ? "\n" : " ");
+		}
+		for (unsigned i = 0; i < 64; i++) {
+			unsigned const k = (scoreJumpAt + i) & 63;
+			fprintf(stderr, "jump %08x -> %08x\n", scoreJumps[k][0], scoreJumps[k][1]);
+		}
+	}
+	memcpy(picture, m->screen, (size_t) m->width * m->height * sizeof *picture);
+	// No sound: nothing is known of the sound unit
+	unsigned const frames = (unsigned) (S29_SOUND_RATE * 1001 / 60000);
+	unsigned const n = frames < soundMax ? frames : soundMax;
+	memset(sound, 0, n * 2 * sizeof *sound);
+	return n;
+}
+
+void s29Buttons(struct S29* m, unsigned buttons) {
+	m->buttons = buttons;
+}
+
+void s29Reset(struct S29* m) {
+	memset(&m->s, 0, sizeof m->s);
+	memset(m->ram, 0, S29_RAM);
+	m->s.bufSelect = 3;
+	m->s.tve = 1u << 2;   // VGA until the program says
+	m->s.random = 1;
+	m->s.sd[5] = 0x0000000C;
+	m->s.sd[6] = 0x02000954;
+	screenSize(m);
+	scoreReset(&m->s.cpu, 0x9F000000);
+	m->s.cpu.cr[29] = 0x20000000;
+	if (m->copies) {
+		uint32_t const at = m->load & (S29_RAM - 1);
+		uint32_t const n = m->length < S29_RAM - at ? m->length : S29_RAM - at;
+		memcpy(m->ram + at, m->program, n);
+		m->s.cpu.pc = m->entry;
+		m->s.cpu.r[0] = m->stack;
+		wr32le(m->ram + 0xFFFFF8, 0x12345678);   // what the boot ROM leaves after a load
+	}
+	memset(m->screen, 0, sizeof m->screen);
+}
+
+// A boot header: a magic word ending F7, then the load address, end and entry
+static bool bootHeader(const uint8_t* p, size_t size, size_t at, uint32_t* load, uint32_t* end, uint32_t* entry) {
+	if (at + 12 > size) {
+		return false;
+	}
+	*load = rd32le(p + at);
+	*end = rd32le(p + at + 4);
+	*entry = rd32le(p + at + 8);
+	return (*load >> 24) == 0xA0 && *end > *load && *end - *load <= S29_RAM && (*entry >> 24) == 0xA0;
+}
+
+bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t* nand, size_t nandSize,
+             const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize) {
+	memset(m, 0, sizeof *m);
+	m->debug = getenv("SPG29X_DEBUG") != NULL;
+	scoreTrace = getenv("SPG29X_DUMP") != NULL;
+	m->ram = malloc(S29_RAM);
+	if (!m->ram) {
+		return false;
+	}
+	m->internal = internal && internalSize ? internal : NULL;
+	m->internalSize = internalSize;
+	uint32_t load = 0, end = 0, entry = 0;
+	if (bios && biosSize <= 0x100000) {   // the CD console: a boot ROM at the reset address
+		m->bios = bios;
+		m->biosSize = biosSize;
+		m->pads = true;
+	} else if (bios) {   // a bare program image, laid out as the boot headers place theirs
+		m->program = bios;
+		m->nand = bios;   // it is also what its loader reads through the NAND controller
+		m->nandSize = biosSize;
+		m->page = 512;
+		m->spare = 0;
+		memcpy(m->nandId, "\xEC\x75\xA5\xBD\x00", 5);   // a 32 MB small-page part
+		m->load = 0xA00001FC;
+		m->length = (uint32_t) (biosSize < S29_RAM - 0x1FC ? biosSize : S29_RAM - 0x1FC);
+		m->entry = 0xA0001000;
+		m->copies = true;
+	} else if (nand) {   // NAND with a spare area after each page
+		size_t const page = nandSize == 0x4200000 ? 0x200 : 0x800, spare = page / 32, pages = nandSize / (page + spare);
+		m->nand = nand;
+		m->nandSize = nandSize;
+		m->page = (uint32_t) page;
+		m->spare = (uint32_t) spare;
+		// The ID of a part of the dump's size (small pages: 64 MB; large: 128 MB or 512 MB)
+		memcpy(m->nandId, page == 0x200 ? "\xAD\x76\x00\x00\x00" : nandSize == 0x8400000 ? "\xAD\xF1\x80\x1D\x00" : "\xAD\xDC\x80\x95\x00", 5);
+		m->image = malloc(pages * page);
+		if (!m->image) {
+			free(m->ram);
+			return false;
+		}
+		for (size_t i = 0; i < pages; i++) {
+			memcpy(m->image + i * page, nand + i * (page + spare), page);
+		}
+		size_t const size = pages * page, body = page == 0x200 ? 0x10000 : 0x80000;
+		if (bootHeader(m->image, size, 0x0C, &load, &end, &entry) || bootHeader(m->image, size, 0x08, &load, &end, &entry)) {
+			m->program = m->image + body;
+			m->length = end - load + 1;
+		} else {   // no header: the program from the start, as the others lay theirs out
+			load = 0xA00001FC;
+			entry = 0xA0001000;
+			m->program = m->image;
+			m->length = 0x100000;
+		}
+		if (m->program + m->length > m->image + size) {
+			m->length = (uint32_t) (m->image + size - m->program);
+		}
+		m->load = load;
+		m->entry = entry;
+		m->copies = true;
+	} else if (extrom && bootHeader(extrom, extromSize, 0x0C, &load, &end, &entry)) {   // SPI or parallel flash
+		m->program = extrom + 0x20;
+		m->length = end - load;
+		m->stack = end;   // the header's end is also the program's first stack pointer
+		if (0x20 + (size_t) m->length > extromSize) {
+			m->length = (uint32_t) (extromSize - 0x20);
+		}
+		m->load = load;
+		m->entry = entry;
+		m->copies = true;
+	}
+	s29Reset(m);
+	return true;
+}
+
+void s29Free(struct S29* m) {
+	free(m->ram);
+	free(m->image);
+	m->ram = NULL;
+	m->image = NULL;
+}
+
+void s29Loaded(struct S29* m) {
+	screenSize(m);
+}
