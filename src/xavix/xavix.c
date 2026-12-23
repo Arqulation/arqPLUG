@@ -79,6 +79,14 @@ static void board(struct Xavix* m, uint32_t machine) {
 		} else if (strstr(name, "_tam")) {
 			m->sclBit = 2;
 		}
+		// The two-chip cartridges' and the boxing cartridges' EEPROM is on extra port 1
+		if (!strcmp(name, "superxavix_i2c_jmat")) {
+			m->extraEeprom = 1;
+			m->eeprom = 1024;
+		} else if (!strcmp(name, "superxavix_i2c_jmat_24c64")) {
+			m->extraEeprom = 2;
+			m->eeprom = 0;
+		}
 		// SuperXaviX drives port 1's EEPROM lines open-drain
 		if (m->generation == 2) {
 			m->openDrain = true;
@@ -405,8 +413,33 @@ static uint8_t portRead(const struct Xavix* m, unsigned port) {
 	return (uint8_t) ((s->portData[port] & s->portDir[port]) | (portPins(m, port) & ~s->portDir[port]));
 }
 
+// SuperXaviX's extra ports: what the pins read, and the EEPROM on port 1 where a board has one there
+static uint8_t xioRead(struct Xavix* m, unsigned n) {
+	// The buttons boards wire here read high when pressed, so nothing held reads 0
+	uint8_t input = 0;
+	if (m->extraEeprom) {
+		bool const sda = m->extraEeprom == 2 ? m->s.eeprom64.out : m->s.eeprom.out;
+		input = n == 1 ? (uint8_t) (sda << 3) : 0;
+	}
+	return (uint8_t) ((m->s.xioOut[n] & m->s.xioDir[n]) | (input & ~m->s.xioDir[n]));
+}
+
+static void xioLines(struct Xavix* m) {
+	if (!m->extraEeprom) {
+		return;
+	}
+	uint8_t const dir = m->s.xioDir[1], out = m->s.xioOut[1];
+	bool const sda = (dir & 8) ? (out >> 3 & 1) : true;
+	bool const scl = (dir & 16) ? (out >> 4 & 1) : false;
+	if (m->extraEeprom == 2) {
+		i2cMem64Lines(&m->s.eeprom64, scl, sda);
+	} else {
+		i2cMemLines(&m->s.eeprom, scl, sda);
+	}
+}
+
 static void portLines(struct Xavix* m) {
-	if (!m->eeprom) {
+	if (!m->eeprom || m->extraEeprom) {
 		return;
 	}
 	struct XavState* const s = &m->s;
@@ -541,6 +574,9 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	case 0x7900: case 0x7901: case 0x7902: return s->busControl[a & 3];
 	case 0x7A00: case 0x7A01: return portRead(m, a & 1);
 	case 0x7A02: case 0x7A03: return s->portDir[a & 1];
+	case 0x7A10: case 0x7A11: case 0x7A12: return m->generation == 2 ? s->xioDir[a & 3] : 0;
+	case 0x7A20: case 0x7A21: case 0x7A22: return m->generation == 2 ? s->xioOut[a & 3] : 0;
+	case 0x7A30: case 0x7A31: case 0x7A32: return m->generation == 2 ? xioRead(m, a & 3) : 0;
 	case 0x7A80: return s->eventEnable;
 	case 0x7A81: return s->eventStatus;
 	case 0x7B00: case 0x7B01: case 0x7B10: case 0x7B11: return 0xFF;
@@ -647,6 +683,8 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 		break;
 	case 0x7A00: case 0x7A01: s->portData[a & 1] = v; portLines(m); break;
 	case 0x7A02: case 0x7A03: s->portDir[a & 1] = v; portLines(m); break;
+	case 0x7A10: case 0x7A11: case 0x7A12: s->xioDir[a & 3] = v; xioLines(m); break;
+	case 0x7A20: case 0x7A21: case 0x7A22: s->xioOut[a & 3] = v; xioLines(m); break;
 	case 0x7A80: s->eventEnable = v; updateIrq(m); break;
 	case 0x7A81: s->eventStatus &= (uint8_t) ~v; updateIrq(m); break;
 	case 0x7B81:
@@ -1354,6 +1392,7 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	memset(m->s.ram, m->nvramZero ? 0x00 : 0xFF, sizeof m->s.ram);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
 	memset(m->s.cartEeprom.data, 0xFF, sizeof m->s.cartEeprom.data);
+	memset(m->s.eeprom64.data, 0xFF, sizeof m->s.eeprom64.data);
 	xavReset(m, true);
 	return true;
 }
@@ -1368,6 +1407,8 @@ void xavReset(struct Xavix* m, bool power) {
 	struct XavState* const s = &m->s;
 	uint8_t keep[0x4000];
 	uint8_t eeprom[I2CMEM_MAX], cartEeprom[I2CMEM_MAX];
+	uint8_t eeprom64[I2CMEM64_MAX];
+	memcpy(eeprom64, s->eeprom64.data, sizeof eeprom64);
 	memcpy(keep, s->ram, sizeof keep);
 	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
 	memcpy(cartEeprom, s->cartEeprom.data, sizeof cartEeprom);
@@ -1384,6 +1425,8 @@ void xavReset(struct Xavix* m, bool power) {
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
 	i2cMemReset(&s->cartEeprom, m->cartEeprom ? m->cartEeprom : 256);
 	memcpy(s->cartEeprom.data, cartEeprom, sizeof cartEeprom);
+	i2cMem64Reset(&s->eeprom64, 8192);
+	memcpy(s->eeprom64.data, eeprom64, sizeof eeprom64);
 	s->sound[6] = 0xFF;
 	s->sound[7] = 2;
 	s->sound[8] = 0x0F;
@@ -1468,6 +1511,7 @@ void xavLoaded(struct Xavix* m) {
 	struct XavState* const s = &m->s;
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->cartEeprom);
+	i2cMem64Loaded(&s->eeprom64);
 	s->cpu.nmi = s->cpu.nmi != 0;
 	s->cpu.intNow = s->cpu.intNow != 0;
 	s->cpu.intPrev = s->cpu.intPrev != 0;

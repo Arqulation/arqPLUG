@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../i2cmem.h"
+#include "../i2cmem64.h"
 #include "../sets.h"
 
 #include <stdbool.h>
@@ -82,6 +83,8 @@ struct XavState {
 	uint64_t clock;
 	struct I2cMem eeprom;
 	struct I2cMem cartEeprom; // a cartridge's own, on the cartridge bus
+	uint8_t xioDir[3], xioOut[3]; // SuperXaviX's extra ports
+	struct I2cMem64 eeprom64;     // a 24C64 on extra port 1
 	struct XavVoice voice[16];
 	uint32_t tempoCount[4];
 	uint8_t soundLatch[2];
@@ -101,6 +104,7 @@ struct Xavix {
 	const struct PlugPorts* ports; // what ports 0 and 1 read at rest, and the bits the buttons press
 	uint32_t romMask;
 	unsigned eeprom;          // its EEPROM's bytes, 0 for none
+	uint8_t extraEeprom;      // its EEPROM on extra port 1, not port 1: 1 the one above, 2 a 24C64
 	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
 	bool openDrain;
 	bool pal, nvram, doubleClock;
