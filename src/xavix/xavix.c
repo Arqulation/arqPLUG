@@ -1,0 +1,1232 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "xavix.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+// docs/notes/xavix.md has what each register does and where each choice below comes from.
+
+enum { FLAG_C = 1, FLAG_Z = 2, FLAG_I = 4, FLAG_D = 8, FLAG_B = 16, FLAG_U = 32, FLAG_V = 64, FLAG_N = 128 };
+
+// The CPU's clock: the NTSC colour crystal's 21.477272 MHz (twice that on the 2x boards); the mixer
+// runs at that over 128 whatever the CPU's clock, and the sound is given at a quarter of the mixer's
+#define XAV_CLOCK 21477272.0
+enum { MIX_DIVIDER = 128, OUT_DIVIDER = 4 };
+
+// The boards, by MAME's machine configuration names: what each name says about the board
+static const char* const boardNames[] = {
+	"xavix", "xavix_1mb", "xavix_2mb", "xavix_4mb", "xavixp", "xavixp_1mb", "xavixp_2mb", "xavixp_4mb",
+	"xavix_nv", "xavix_1mb_nv", "xavix_2mb_nv", "xavix_4mb_nv", "xavixp_1mb_nv", "xavixp_2mb_nv", "xavixp_4mb_nv",
+	"xavix_guru", "xavix_madfb", "xavix_mtrk", "xavix_mtrkp", "xavix_tom_tvho", "xavix_43mhz",
+	"xavix_i2c_24c02_4mb", "xavix_i2c_24c02_2mb", "xavix_i2c_24c02_43mhz", "xavix_i2c_24lc02_mj",
+	"xavix_i2c_24lc04_1mb", "xavix_i2c_24lc04_2mb", "xavix_i2c_24lc04_4mb", "xavix_i2c_24lc04_tam",
+	"xavix_i2c_24c08_4mb", "xavix_i2c_24c16_4mb", "xavix_i2c_taiko", "xavix_i2c_jpopira",
+	"xavix_cart_ekara", "xavix_cart_popira", "xavix_cart_popira2", "xavix_cart_popirak", "xavix_cart_ddrfammt",
+	"xavix_cart_daig", "xavix_cart_evio", "xavix_cart_gcslottv", "xavix_cart_hikara", "xavix_cart_isinger",
+};
+
+static void board(struct Xavix* m, uint32_t machine) {
+	m->sdaBit = 3;
+	m->sclBit = 4;
+	for (size_t n = 0; n < sizeof boardNames / sizeof *boardNames; n++) {
+		const char* const name = boardNames[n];
+		if (plugNameCrc(name, strlen(name)) != machine) {
+			continue;
+		}
+		m->pal = !strncmp(name, "xavixp", 6);
+		m->nvram = strstr(name, "_nv") != NULL;
+		m->doubleClock = strstr(name, "43mhz") != NULL || !strcmp(name, "xavix_cart_popira2");
+		m->eeprom = strstr(name, "24c02") || strstr(name, "24lc02") || strstr(name, "taiko") || strstr(name, "jpopira") ? 256
+		          : strstr(name, "24lc04") ? 512
+		          : strstr(name, "24c08") ? 1024
+		          : strstr(name, "24c16") ? 2048
+		                                  : 0;
+		if (strstr(name, "_mj")) {
+			m->sdaBit = 1;
+			m->sclBit = 0;
+			m->openDrain = true;
+		} else if (strstr(name, "_tam")) {
+			m->sclBit = 2;
+		}
+		return;
+	}
+}
+
+// The external bus: the ROM, mirrored through the 8 MB window
+static inline uint8_t extRead(const struct Xavix* m, uint32_t a) {
+	return m->rom[a & m->romMask];
+}
+
+static uint8_t lowRead(struct Xavix* m, uint16_t a);
+static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v);
+
+// The three ways the CPU reaches memory: fetches through the code bank, zero page and the stack on
+// the low bus, and data through the data bank
+static inline uint8_t fetch(struct Xavix* m, uint16_t a) {
+	uint8_t const b = m->s.cpu.codeBank;
+	if (b < 0x80 && a < 0x8000) {
+		return lowRead(m, a);
+	}
+	return extRead(m, ((uint32_t) b << 16 | a) & 0x7FFFFF);
+}
+
+static inline uint8_t dataRead(struct Xavix* m, uint16_t a) {
+	uint8_t const b = m->s.cpu.dataBank;
+	if (b < 0x80 && a < 0x8000) {
+		return lowRead(m, a);
+	}
+	return extRead(m, ((uint32_t) b << 16 | a) & 0x7FFFFF);
+}
+
+static inline void dataWrite(struct Xavix* m, uint16_t a, uint8_t v) {
+	if (m->s.cpu.dataBank < 0x80 && a < 0x8000) {
+		lowWrite(m, a, v);
+	}
+}
+
+// What video, sound and DMA read: the CPU's data rules with the bank given, the low bus limited to
+// RAM and the video memories
+uint8_t xavVideoRead(const struct Xavix* m, uint32_t address) {
+	uint32_t const b = address >> 16 & 0xFF;
+	uint16_t const a = (uint16_t) address;
+	if (b >= 0x80 || a >= 0x8000) {
+		return extRead(m, address & 0x7FFFFF);
+	}
+	const struct XavState* const s = &m->s;
+	if (a < 0x4000) {
+		return s->ram[a];
+	}
+	if (a < 0x5000) {
+		unsigned const o = a & 0xFFF, lo = o & 15, hi = o >> 4 & 15;
+		switch (o >> 8) {
+		case 0: return (uint8_t) (lo << 4 | hi);
+		case 1: return (uint8_t) ((lo ^ 15) << 4 | (o >> 4 & 15));
+		case 2: return (uint8_t) (lo << 4 | (hi ^ 15));
+		case 3: return (uint8_t) ((lo ^ 15) << 4 | (hi ^ 15));
+		default: return s->text[(o >> 10) - 1];
+		}
+	}
+	if (a >= 0x6000 && a < 0x6800) {
+		return s->sprites[a & 0x7FF];
+	}
+	if (a >= 0x6800 && a < 0x6A00) {
+		return s->palette[a & 0x1FF];
+	}
+	if (a >= 0x6A00 && a < 0x6A20) {
+		return s->segments[a & 0x1F];
+	}
+	return 0;
+}
+
+static void updateIrq(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	uint8_t const pending = s->sound[0xE] >> 4 & s->sound[0xE] & 15;
+	s->irqSources = (uint8_t) ((s->irqSources & 0x74) | (pending ? 0x80 : 0) |
+	                           (s->eventStatus & s->eventEnable & 15 ? 0x08 : 0));
+}
+
+// ---- Sound ----
+
+static uint8_t voiceReg(const struct Xavix* m, unsigned v, unsigned r) {
+	return m->s.ram[(unsigned) (m->s.sound[7] & 0x3F) << 8 | v << 4 | r];
+}
+
+static uint8_t envelopeRead(struct Xavix* m, struct XavVoice* vo, unsigned side) {
+	return xavVideoRead(m, (uint32_t) vo->envBank << 16 | vo->envAddr[side]);
+}
+
+static void voiceParams(struct Xavix* m, unsigned v, bool start) {
+	struct XavVoice* const vo = &m->s.voice[v];
+	uint16_t const control = (uint16_t) (voiceReg(m, v, 0) | voiceReg(m, v, 1) << 8);
+	vo->mode = control & 3;
+	vo->target = control >> 2;
+	vo->bank = voiceReg(m, v, 6);
+	vo->loop = (uint16_t) (voiceReg(m, v, 4) | voiceReg(m, v, 5) << 8);
+	uint8_t const env = voiceReg(m, v, 8);
+	vo->gain = env & 15;
+	vo->envMode = env >> 4 & 3;
+	vo->envBank = voiceReg(m, v, 0xE);
+	for (unsigned side = 0; side < 2; side++) {
+		uint16_t const at = (uint16_t) (voiceReg(m, v, 0xA + 2 * side) | voiceReg(m, v, 0xB + 2 * side) << 8);
+		vo->envAddr[side] = at;
+		if (start) {
+			vo->level[side] = vo->envMode == 1 || vo->envMode == 2 ? envelopeRead(m, vo, side) : (uint8_t) at;
+		}
+	}
+	if (start) {
+		uint16_t const begin = (uint16_t) (voiceReg(m, v, 2) | voiceReg(m, v, 3) << 8);
+		vo->pos = (uint32_t) begin << 14;
+		vo->rate = vo->target;
+		vo->lfsr = begin ? begin : 0xACE1;
+		vo->on = true;
+	}
+}
+
+static void envelopeStep(struct Xavix* m, unsigned v) {
+	struct XavVoice* const vo = &m->s.voice[v];
+	unsigned const base = (unsigned) (m->s.sound[7] & 0x3F) << 8 | v << 4;
+	for (unsigned side = 0; side < 2; side++) {
+		uint8_t* const reg = &m->s.ram[(base | (0xA + 2 * side)) & 0x3FFF];
+		switch (vo->envMode) {
+		case 0: vo->level[side] = *reg; break;
+		case 1:
+			vo->level[side] = envelopeRead(m, vo, side);
+			*reg = (uint8_t) vo->envAddr[side];
+			vo->envAddr[side] = (uint16_t) ((vo->envAddr[side] & ~15u) | ((vo->envAddr[side] + 1) & 15));
+			break;
+		case 2:
+			vo->level[side] = envelopeRead(m, vo, side);
+			*reg = (uint8_t) vo->envAddr[side];
+			vo->envAddr[side]++;
+			break;
+		default: {
+			uint8_t const l = vo->level[side];
+			unsigned const down = (l >> 4) + ((l & 15) != 0);
+			vo->level[side] = (uint8_t) (l > down ? l - down : 0);
+			break;
+		}
+		}
+	}
+	if (!vo->level[0] && !vo->level[1]) {
+		vo->on = false;
+	}
+}
+
+static const uint8_t scanOrder[2][16] = {
+	{ 0x0, 0xA, 0x7, 0xD, 0xC, 0x6, 0xB, 0x1, 0x4, 0xE, 0x3, 0x9, 0x8, 0x2, 0xF, 0x5 },
+	{ 0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF },
+};
+static const uint8_t ampTable[8] = { 2, 4, 8, 12, 16, 20, 20, 20 };
+
+// One mixer tick: every voice a sample, and the tempo timers a step
+static void mixTick(struct Xavix* m, int32_t out[2]) {
+	struct XavState* const s = &m->s;
+	for (unsigned t = 0; t < 4; t++) {
+		uint8_t const tempo = s->sound[0xA + t];
+		if (!tempo) {
+			continue;
+		}
+		uint32_t const period = ((uint32_t) (s->sound[8] + 1) * 1024 + tempo / 2) / tempo;
+		if (++s->tempoCount[t] % (period ? period : 1)) {
+			continue;
+		}
+		if (s->sound[0xE] & 1 << t) {
+			s->sound[0xE] |= (uint8_t) (0x10 << t);
+			updateIrq(m);
+		}
+		if (s->tempoCount[t] >= 16 * period) {
+			s->tempoCount[t] = 0;
+			for (unsigned v = t; v < 16; v += 4) {
+				if (s->voice[v].on) {
+					envelopeStep(m, v);
+				}
+			}
+		}
+	}
+	unsigned const capacity = s->sound[9] & 0x20 ? 4 : s->sound[9] & 0x10 ? 8 : 16;
+	int32_t sum[2] = { 0, 0 };
+	for (unsigned n = 0; n < capacity; n++) {
+		unsigned const v = scanOrder[s->sound[0xF] >> 7][n];
+		struct XavVoice* const vo = &s->voice[v];
+		if (!vo->on) {
+			continue;
+		}
+		int sample = 0;
+		if (vo->mode == 1) {
+			unsigned const bit = (vo->lfsr ^ vo->lfsr >> 2 ^ vo->lfsr >> 3 ^ vo->lfsr >> 5) & 1;
+			vo->lfsr = (uint16_t) (vo->lfsr >> 1 | bit << 15);
+			sample = (int8_t) (vo->lfsr >> 8);
+		} else if (vo->mode >= 2) {
+			uint8_t const b = xavVideoRead(m, ((uint32_t) vo->bank << 16 | (vo->pos >> 14 & 0xFFFF)));
+			if (b == 0x80) {
+				if (vo->mode == 3) {
+					vo->on = false;
+					continue;
+				}
+				vo->pos = (uint32_t) (uint16_t) (vo->loop - 1) << 14;
+			} else {
+				sample = (int8_t) b;
+			}
+			vo->pos += vo->rate;
+		}
+		if (vo->rate != vo->target) {
+			vo->rate += vo->rate < vo->target ? 1 : -1;
+		}
+		for (unsigned side = 0; side < 2; side++) {
+			sum[side] += sample * vo->gain * s->sound[6] / 255 * vo->level[side] / 255;
+		}
+	}
+	unsigned const amp = ampTable[s->sound[9] & 7];
+	for (unsigned side = 0; side < 2; side++) {
+		out[side] += sum[side] * (int32_t) (amp * capacity * 3) / 128;
+	}
+}
+
+static void soundUntil(struct Xavix* m, uint32_t cycles) {
+	struct XavState* const s = &m->s;
+	unsigned const divider = MIX_DIVIDER * (m->doubleClock ? 2 : 1);
+	s->soundCarry += cycles;
+	while (s->soundCarry >= divider * OUT_DIVIDER) {
+		s->soundCarry -= divider * OUT_DIVIDER;
+		int32_t out[2] = { 0, 0 };
+		for (unsigned n = 0; n < OUT_DIVIDER; n++) {
+			mixTick(m, out);
+		}
+		if (m->soundFrames < m->soundMax) {
+			for (unsigned side = 0; side < 2; side++) {
+				int32_t v = out[side] / OUT_DIVIDER;
+				if (s->sound[9] & 0x80) {
+					v = (out[0] + out[1]) / (2 * OUT_DIVIDER);
+				}
+				m->sound[2 * m->soundFrames + side] = (int16_t) (v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+			}
+			m->soundFrames++;
+		}
+	}
+}
+
+static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
+	struct XavState* const s = &m->s;
+	if (r < 2) {
+		uint8_t const was = s->sound[r];
+		s->sound[r] = v;
+		for (unsigned b = 0; b < 8; b++) {
+			unsigned const n = r * 8 + b;
+			if ((v & ~was) >> b & 1) {
+				voiceParams(m, n, true);
+			} else if ((was & ~v) >> b & 1) {
+				s->voice[n].on = false;
+			}
+		}
+		return;
+	}
+	if (r < 4) {
+		for (unsigned b = 0; b < 8; b++) {
+			if (v >> b & 1) {
+				voiceParams(m, (r - 2) * 8 + b, false);
+			}
+		}
+		return;
+	}
+	if (r == 0xE) {
+		uint8_t const changed = (s->sound[0xE] ^ v) & 15;
+		for (unsigned t = 0; t < 4; t++) {
+			if (changed >> t & 1) {
+				s->tempoCount[t] = 0;
+			}
+		}
+		s->sound[0xE] = (uint8_t) ((s->sound[0xE] & 0xF0 & ~(v & 0xF0)) | (v & 15));
+		updateIrq(m);
+		return;
+	}
+	if (r >= 4 && r != 5) {
+		s->sound[r] = v;
+	}
+}
+
+// ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
+
+static uint8_t portPins(const struct Xavix* m, unsigned port) {
+	uint16_t const b = m->buttons;
+	if (port == 0) {
+		// The pad's directions and four buttons, active high, as the common boards wire them
+		return (uint8_t) ((b & 1 ? 0x01 : 0) | (b & 2 ? 0x02 : 0) | (b & 4 ? 0x04 : 0) | (b & 8 ? 0x08 : 0) |
+		                  (b & 0x10 ? 0x10 : 0) | (b & 0x20 ? 0x20 : 0) | (b & 0x40 ? 0x40 : 0) | (b & 0x80 ? 0x80 : 0));
+	}
+	uint8_t v = (uint8_t) ((b & 0x100 ? 0x01 : 0) | (b & 0x200 ? 0x02 : 0) | (b & 0x400 ? 0x04 : 0) |
+	                       (b & 0x800 ? 0x20 : 0));
+	if (m->eeprom) {
+		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
+	}
+	return v;
+}
+
+static uint8_t portRead(const struct Xavix* m, unsigned port) {
+	const struct XavState* const s = &m->s;
+	return (uint8_t) ((s->portData[port] & s->portDir[port]) | (portPins(m, port) & ~s->portDir[port]));
+}
+
+static void portLines(struct Xavix* m) {
+	if (!m->eeprom) {
+		return;
+	}
+	struct XavState* const s = &m->s;
+	uint8_t const dir = s->portDir[1], out = s->portData[1];
+	bool sda, scl;
+	if (m->openDrain) {
+		sda = !(dir >> m->sdaBit & 1) || (out >> m->sdaBit & 1);
+		scl = !(dir >> m->sclBit & 1) || (out >> m->sclBit & 1);
+	} else {
+		sda = (dir >> m->sdaBit & 1) ? (out >> m->sdaBit & 1) : true;
+		scl = (dir >> m->sclBit & 1) ? (out >> m->sclBit & 1) : false;
+	}
+	i2cMemLines(&s->eeprom, scl, sda);
+}
+
+// ---- DMA ----
+
+static void generalDma(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	uint32_t const from = (uint32_t) s->dma[1] | (uint32_t) s->dma[2] << 8 | (uint32_t) s->dma[3] << 16;
+	uint16_t const to = (uint16_t) (s->dma[4] | s->dma[5] << 8);
+	unsigned const length = (unsigned) (s->dma[6] | s->dma[7] << 8);
+	for (unsigned i = 0; i < length; i++) {
+		uint32_t const at = (from & 0xFF0000) | ((from + i) & 0xFFFF);
+		uint16_t const dest = (uint16_t) (to + i);
+		uint8_t const v = xavVideoRead(m, at + ((from & 0xFFFF) + i > 0xFFFF ? 0x10000 : 0));
+		if (dest < 0x8000) {
+			lowWrite(m, dest, v);
+		}
+	}
+	s->dma[6] = s->dma[7] = 0;
+}
+
+static void spriteWrite(struct Xavix* m, unsigned o, uint8_t v) {
+	struct XavState* const s = &m->s;
+	o &= 0x7FF;
+	s->sprites[o] = v;
+	if (o < 0x100) {
+		s->sprites[0x400 | o] = v & 1;
+	} else if (o >= 0x400 && o < 0x500) {
+		s->sprites[o] = v & 1;
+		s->sprites[o & 0xFF] = (uint8_t) ((s->sprites[o & 0xFF] & ~1u) | (v & 1));
+		s->highXUsed = true;
+	}
+}
+
+static void spriteDma(struct Xavix* m, uint8_t trigger) {
+	struct XavState* const s = &m->s;
+	if (!(trigger & 0x40)) {
+		return;
+	}
+	unsigned const blocks = trigger & 7 ? trigger & 7 : 8;
+	unsigned const blockSize = s->spriteDma[6] ? s->spriteDma[6] : 256;
+	uint32_t src = (uint32_t) (s->spriteDma[1] | s->spriteDma[2] << 8);
+	unsigned const dest = (unsigned) s->spriteDma[5] << 8;
+	for (unsigned j = 0; j < blocks * 256; j++) {
+		if ((j & 255) < blockSize) {
+			spriteWrite(m, dest + j, xavVideoRead(m, src++));
+		}
+	}
+}
+
+// ---- The math unit ----
+
+static void multiply(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	int32_t const a = s->mulControl & 2 ? (int8_t) s->mulA : s->mulA;
+	int32_t const b = s->mulControl & 1 ? (int8_t) s->mulB : s->mulB;
+	uint16_t const product = (uint16_t) (a * b);
+	s->result = (uint16_t) (s->mulControl & 0x80 ? s->result + product : product);
+}
+
+static void shift(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	int32_t const v = s->shiftControl & 0x80 ? (int8_t) s->shiftValue : s->shiftValue;
+	s->result = (uint16_t) (v * (1 << (s->shiftControl & 7)));
+	s->mulControl &= (uint8_t) ~0x81;
+}
+
+// ---- The low bus ----
+
+static uint8_t lowRead(struct Xavix* m, uint16_t a) {
+	struct XavState* const s = &m->s;
+	if (a < 0x4000) {
+		if (a == 0xFE) {
+			return s->cpu.codeBank;
+		}
+		if (a == 0xFF) {
+			return s->cpu.dataBank;
+		}
+		return s->ram[a];
+	}
+	if (a < 0x5000 || (a >= 0x6000 && a < 0x6A20)) {
+		return xavVideoRead(m, a);
+	}
+	if (a >= 0x6FC8 && a < 0x6FD8) {
+		return s->layer[(a - 0x6FC8) >> 3][a & 7];
+	}
+	if (a >= 0x7400 && a < 0x7580) {
+		return s->soundRam[a - 0x7400];
+	}
+	if (a >= 0x7980 && a < 0x7988) {
+		return a == 0x7980 ? 0 : s->dma[a & 7];
+	}
+	switch (a) {
+	case 0x6FD8: return s->spriteMode;
+	case 0x6FE0: return 0;
+	case 0x6FE1: case 0x6FE2: case 0x6FE5: case 0x6FE6: return s->spriteDma[a & 7];
+	case 0x6FE8: case 0x6FE9: return s->arena[a & 3];
+	case 0x6FEA:
+		s->arenaToggle ^= 0x40;
+		return (uint8_t) ((s->arena[2] & ~0x40u) | s->arenaToggle);
+	case 0x6FF0: case 0x6FF1: case 0x6FF2: return s->mix[a & 3];
+	case 0x6FF8: return s->display;
+	case 0x6FF9: return m->pal ? 0x10 : 0x00;
+	case 0x6FFA: return s->rasterX;
+	case 0x6FFB: return s->rasterY;
+	case 0x6FFC: case 0x6FFD: case 0x6FFE: case 0x6FFF: return 0xFF;
+	case 0x75F0: case 0x75F1: return s->sound[a & 15];
+	case 0x75F2: case 0x75F3: return 0;
+	case 0x75F4: case 0x75F5: {
+		uint8_t v = 0;
+		for (unsigned b = 0; b < 8; b++) {
+			v |= (uint8_t) (s->voice[(a & 1) * 8 + b].on << b);
+		}
+		return v;
+	}
+	case 0x75F6: case 0x75F7: case 0x75F8: case 0x75F9: case 0x75FA: case 0x75FB: case 0x75FC: case 0x75FD:
+	case 0x75FE: case 0x75FF:
+		return s->sound[a & 15];
+	case 0x7810: return s->slot;
+	case 0x7900: case 0x7901: case 0x7902: return s->busControl[a & 3];
+	case 0x7A00: case 0x7A01: return portRead(m, a & 1);
+	case 0x7A02: case 0x7A03: return s->portDir[a & 1];
+	case 0x7A80: return s->eventEnable;
+	case 0x7A81: return s->eventStatus;
+	case 0x7B00: case 0x7B01: case 0x7B10: case 0x7B11: return 0xFF;
+	case 0x7B80: return s->adc;
+	case 0x7B81: return (uint8_t) (s->adcControl & 0x7F);
+	case 0x7C00: case 0x7C01: case 0x7C02: return s->timer[a & 3];
+	case 0x7C03: return s->timer[3];
+	case 0x7FF0: return (uint8_t) (s->shiftControl & 0xC7);
+	case 0x7FF1:
+		return s->shiftControl & 0x40 ? (uint8_t) (s->result ^ s->result >> 8)
+		     : s->shiftControl & 0x08 ? (uint8_t) (s->result >> 8)
+		                              : (uint8_t) s->result;
+	case 0x7FF2: return s->mulControl;
+	case 0x7FF3: return s->mulA;
+	case 0x7FF4: return s->mulB;
+	case 0x7FF5: return (uint8_t) s->result;
+	case 0x7FF6: return (uint8_t) (s->result >> 8);
+	case 0x7FFC: return s->irqSources;
+	case 0x7FF9: case 0x7FFA: case 0x7FFB: case 0x7FFD: case 0x7FFE: case 0x7FFF: return s->vectors[a - 0x7FF9];
+	default: return 0;
+	}
+}
+
+static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
+	struct XavState* const s = &m->s;
+	if (a < 0x4000) {
+		if (a == 0xFE) {
+			s->cpu.codeBank = v;
+		} else if (a == 0xFF) {
+			s->cpu.dataBank = v;
+		} else {
+			s->ram[a] = v;
+		}
+		return;
+	}
+	if (a < 0x5000) {
+		if ((a & 0xFFF) >= 0x400) {
+			s->text[((a & 0xFFF) >> 10) - 1] = v;
+		}
+		return;
+	}
+	if (a >= 0x6000 && a < 0x6800) {
+		spriteWrite(m, a, v);
+		return;
+	}
+	if (a >= 0x6800 && a < 0x6A00) {
+		if (s->palette[a & 0x1FF] != v) {
+			s->palette[a & 0x1FF] = v;
+			xavPaletteEntry(m, a & 0xFF);
+		}
+		return;
+	}
+	if (a >= 0x6A00 && a < 0x6A20) {
+		s->segments[a & 0x1F] = v;
+		return;
+	}
+	if (a >= 0x6FC8 && a < 0x6FD8) {
+		s->layer[(a - 0x6FC8) >> 3][a & 7] = v;
+		return;
+	}
+	if (a >= 0x7400 && a < 0x7580) {
+		s->soundRam[a - 0x7400] = v;
+		return;
+	}
+	if (a >= 0x75F0 && a < 0x7600) {
+		soundWrite(m, a & 15, v);
+		return;
+	}
+	if (a >= 0x7981 && a < 0x7988) {
+		s->dma[a & 7] = v;
+		return;
+	}
+	switch (a) {
+	case 0x6FD8: s->spriteMode = v & 0x7F; break;
+	case 0x6FE0: spriteDma(m, v); break;
+	case 0x6FE1: case 0x6FE2: case 0x6FE5: case 0x6FE6: s->spriteDma[a & 7] = v; break;
+	case 0x6FE8: case 0x6FE9: s->arena[a & 3] = v; break;
+	case 0x6FEA: s->arena[2] = v & 0x7F; break;
+	case 0x6FF0: case 0x6FF1: case 0x6FF2: s->mix[a & 3] = v; break;
+	case 0x6FF8:
+		if (v & 0x40) {
+			s->irqSources &= (uint8_t) ~0x40;
+		}
+		s->display = v & 0x3F;
+		if (!(v & 0x10)) {
+			s->irqSources &= (uint8_t) ~0x40;
+		}
+		break;
+	case 0x6FFA: s->rasterX = v; break;
+	case 0x6FFB: s->rasterY = v; break;
+	case 0x7810: s->slot = v; break;
+	case 0x7900: case 0x7901: case 0x7902: s->busControl[a & 3] = v; break;
+	case 0x7980:
+		if (v & 0x80) {
+			s->irqSources &= (uint8_t) ~0x20;
+		}
+		if (v & 1) {
+			generalDma(m);
+			if (v & 0x40) {
+				s->irqSources |= 0x20;
+			}
+		}
+		break;
+	case 0x7A00: case 0x7A01: s->portData[a & 1] = v; portLines(m); break;
+	case 0x7A02: case 0x7A03: s->portDir[a & 1] = v; portLines(m); break;
+	case 0x7A80: s->eventEnable = v; updateIrq(m); break;
+	case 0x7A81: s->eventStatus &= (uint8_t) ~v; updateIrq(m); break;
+	case 0x7B81:
+		s->adcControl = v;
+		// Nothing is wired to the channels yet but the battery, which reads full
+		s->adc = 0xFF;
+		break;
+	case 0x7C00:
+		if (v & 0x80) {
+			s->irqSources &= (uint8_t) ~0x10;
+		}
+		s->timer[0] = (uint8_t) ((s->timer[0] & 0x80 & ~(v & 0x80)) | (v & 0x7F));
+		s->timerRunning = v & 1;
+		if (v & 1) {
+			s->timer[3] = s->timer[1];
+			s->timerCount = 0;
+		}
+		break;
+	case 0x7C01: s->timer[1] = v; break;
+	case 0x7C02: s->timer[2] = v; break;
+	case 0x7FF0: s->shiftControl = v; shift(m); break;
+	case 0x7FF1: s->shiftValue = v; break;
+	case 0x7FF2: s->mulControl = v; break;
+	case 0x7FF3: s->mulA = v; break;
+	case 0x7FF4: s->mulB = v; multiply(m); break;
+	case 0x7FF5: s->result = (uint16_t) ((s->result & 0xFF00) | v); break;
+	case 0x7FF6: s->result = (uint16_t) ((s->result & 0xFF) | v << 8); break;
+	case 0x7FF9: case 0x7FFA: case 0x7FFB: case 0x7FFD: case 0x7FFE: case 0x7FFF: s->vectors[a - 0x7FF9] = v; break;
+	default: break;
+	}
+}
+
+// ---- The CPU: an NMOS 6502 with the banks, CALLF (0x22) and RETF (0x80) ----
+
+// Each access is a cycle; cycles counts them for the instruction being run
+#define CPU struct XavCpu* const c = &m->s.cpu
+#define TICK() (cycles++, c->intPrev = c->intNow, c->intNow = c->nmi || (m->s.irqSources && !(c->p & FLAG_I)))
+#define FETCH() (TICK(), fetch(m, c->pc++))
+#define DUMMY() TICK()
+#define ZRD(a) (TICK(), lowRead(m, (uint16_t) (a)))
+#define ZWR(a, v) (TICK(), lowWrite(m, (uint16_t) (a), (uint8_t) (v)))
+#define RD(a) (TICK(), dataRead(m, (uint16_t) (a)))
+#define WR(a, v) (TICK(), dataWrite(m, (uint16_t) (a), (uint8_t) (v)))
+#define PUSH(v) (ZWR(0x100 | c->s, v), c->s--)
+#define PULL() (c->s++, ZRD(0x100 | c->s))
+#define SETNZ(v) (c->p = (uint8_t) ((c->p & ~(FLAG_N | FLAG_Z)) | ((v) & 0x80) | ((uint8_t) (v) ? 0 : FLAG_Z)))
+#define SETC(cond) (c->p = (uint8_t) ((c->p & ~FLAG_C) | ((cond) ? FLAG_C : 0)))
+#define SETV(cond) (c->p = (uint8_t) ((c->p & ~FLAG_V) | ((cond) ? FLAG_V : 0)))
+
+static void bankPush(struct XavCpu* c, uint8_t v) {
+	c->bankStack[c->bankSp--] = v;
+}
+
+static uint8_t bankPull(struct XavCpu* c) {
+	return c->bankStack[++c->bankSp];
+}
+
+static void adc(struct XavCpu* c, uint8_t v) {
+	unsigned const carry = c->p & FLAG_C;
+	if (!(c->p & FLAG_D)) {
+		unsigned const sum = c->a + v + carry;
+		SETV(~(c->a ^ v) & (c->a ^ sum) & 0x80);
+		SETC(sum > 0xFF);
+		c->a = (uint8_t) sum;
+		SETNZ(c->a);
+		return;
+	}
+	unsigned lo = (c->a & 15) + (v & 15) + carry;
+	unsigned hi = (c->a >> 4) + (v >> 4);
+	c->p = (uint8_t) ((c->p & ~FLAG_Z) | ((uint8_t) (c->a + v + carry) ? 0 : FLAG_Z));
+	if (lo > 9) {
+		lo += 6;
+		hi++;
+	}
+	c->p = (uint8_t) ((c->p & ~FLAG_N) | ((hi << 4) & 0x80));
+	SETV(~(c->a ^ v) & (c->a ^ (hi << 4)) & 0x80);
+	if (hi > 9) {
+		hi += 6;
+	}
+	SETC(hi > 15);
+	c->a = (uint8_t) (hi << 4 | (lo & 15));
+}
+
+static void sbc(struct XavCpu* c, uint8_t v) {
+	unsigned const borrow = !(c->p & FLAG_C);
+	unsigned const diff = c->a - v - borrow;
+	uint8_t const a = c->a;
+	SETV((a ^ v) & (a ^ diff) & 0x80);
+	SETC(diff < 0x100);
+	c->a = (uint8_t) diff;
+	SETNZ(c->a);
+	if (c->p & FLAG_D) {
+		int lo = (a & 15) - (v & 15) - (int) borrow;
+		int hi = (a >> 4) - (v >> 4);
+		if (lo & 16) {
+			lo -= 6;
+			hi--;
+		}
+		if (hi & 16) {
+			hi -= 6;
+		}
+		c->a = (uint8_t) ((unsigned) hi << 4 | (lo & 15));
+	}
+}
+
+static void cmp(struct XavCpu* c, uint8_t r, uint8_t v) {
+	SETC(r >= v);
+	SETNZ((uint8_t) (r - v));
+}
+
+static uint8_t asl(struct XavCpu* c, uint8_t v) { SETC(v & 0x80); v = (uint8_t) (v << 1); SETNZ(v); return v; }
+static uint8_t lsr(struct XavCpu* c, uint8_t v) { SETC(v & 1); v >>= 1; SETNZ(v); return v; }
+static uint8_t rol(struct XavCpu* c, uint8_t v) { uint8_t in = c->p & FLAG_C; SETC(v & 0x80); v = (uint8_t) (v << 1 | in); SETNZ(v); return v; }
+static uint8_t ror(struct XavCpu* c, uint8_t v) { uint8_t in = (uint8_t) ((c->p & FLAG_C) << 7); SETC(v & 1); v = (uint8_t) (v >> 1 | in); SETNZ(v); return v; }
+static uint8_t inc(struct XavCpu* c, uint8_t v) { v++; SETNZ(v); return v; }
+static uint8_t dec(struct XavCpu* c, uint8_t v) { v--; SETNZ(v); return v; }
+
+// Interrupt entry (BRK too): the code bank to the hidden stack, then PC and P; bank 0 after, and the
+// vector from the vector registers when they're on
+static unsigned interrupt(struct Xavix* m, bool brk) {
+	CPU;
+	unsigned cycles = 0;
+	if (brk) {
+		FETCH();
+	} else {
+		DUMMY();
+		DUMMY();
+	}
+	bool const nmi = c->nmi;
+	c->nmi = false;
+	DUMMY();
+	bankPush(c, c->codeBank);
+	PUSH(c->pc >> 8);
+	PUSH(c->pc);
+	PUSH((c->p & ~FLAG_B) | FLAG_U | (brk ? FLAG_B : 0));
+	c->p |= FLAG_I;
+	c->codeBank = 0;
+	const uint8_t* const v = m->s.vectors;
+	if (v[0]) {
+		c->pc = nmi ? (uint16_t) (v[1] | v[2] << 8) : (uint16_t) (v[5] | v[6] << 8);
+	} else {
+		uint16_t const at = nmi ? 0xFFFA : 0xFFFE;
+		TICK();
+		uint8_t const lo = extRead(m, at);
+		TICK();
+		c->pc = (uint16_t) (lo | extRead(m, at + 1) << 8);
+	}
+	c->intPrev = false;
+	return cycles;
+}
+
+static uint16_t indexed(struct Xavix* m, unsigned* cyc, uint8_t index, bool always) {
+	CPU;
+	unsigned cycles = 0;
+	uint16_t base = FETCH();
+	base |= (uint16_t) (FETCH() << 8);
+	uint16_t const ea = (uint16_t) (base + index);
+	if (always || (ea ^ base) & 0xFF00) {
+		DUMMY();
+	}
+	*cyc += cycles;
+	return ea;
+}
+
+static uint16_t indirectY(struct Xavix* m, unsigned* cyc, bool always) {
+	CPU;
+	unsigned cycles = 0;
+	uint8_t const zp = FETCH();
+	uint16_t base = ZRD(zp);
+	base |= (uint16_t) (ZRD((uint8_t) (zp + 1)) << 8);
+	uint16_t const ea = (uint16_t) (base + c->y);
+	if (always || (ea ^ base) & 0xFF00) {
+		DUMMY();
+	}
+	*cyc += cycles;
+	return ea;
+}
+
+static uint16_t indirectX(struct Xavix* m, unsigned* cyc) {
+	CPU;
+	unsigned cycles = 0;
+	uint8_t zp = FETCH();
+	DUMMY();
+	zp = (uint8_t) (zp + c->x);
+	uint16_t const ea = ZRD(zp);
+	uint16_t const r = (uint16_t) (ea | ZRD((uint8_t) (zp + 1)) << 8);
+	*cyc += cycles;
+	return r;
+}
+
+// Addressing: zero page modes on the low bus (zp set), the rest through the data bank
+#define A_IMM (ea = c->pc, zp = 2)
+#define A_ZP (ea = FETCH(), zp = 1)
+#define A_ZPX (ea = FETCH(), DUMMY(), ea = (uint8_t) (ea + c->x), zp = 1)
+#define A_ZPY (ea = FETCH(), DUMMY(), ea = (uint8_t) (ea + c->y), zp = 1)
+#define A_ABS (ea = FETCH(), ea |= (uint16_t) (FETCH() << 8), zp = 0)
+#define A_ABX (ea = indexed(m, &cycles, c->x, false), zp = 0)
+#define A_ABY (ea = indexed(m, &cycles, c->y, false), zp = 0)
+#define A_ABXW (ea = indexed(m, &cycles, c->x, true), zp = 0)
+#define A_ABYW (ea = indexed(m, &cycles, c->y, true), zp = 0)
+#define A_IZX (ea = indirectX(m, &cycles), zp = 0)
+#define A_IZY (ea = indirectY(m, &cycles, false), zp = 0)
+#define A_IZYW (ea = indirectY(m, &cycles, true), zp = 0)
+#define LOAD() (zp == 2 ? FETCH() : zp ? ZRD(ea) : RD(ea))
+#define STORE(v) (zp ? ZWR(ea, v) : WR(ea, v))
+
+#define OP_ORA (c->a |= LOAD(), SETNZ(c->a))
+#define OP_AND (c->a &= LOAD(), SETNZ(c->a))
+#define OP_EOR (c->a ^= LOAD(), SETNZ(c->a))
+#define OP_ADC adc(c, LOAD())
+#define OP_SBC sbc(c, LOAD())
+#define OP_CMP cmp(c, c->a, LOAD())
+#define OP_LDA (c->a = LOAD(), SETNZ(c->a))
+#define OP_LDX (c->x = LOAD(), SETNZ(c->x))
+#define OP_LDY (c->y = LOAD(), SETNZ(c->y))
+#define OP_NOP ((void) LOAD())
+#define RMW(op) do { uint8_t v = LOAD(); STORE(v); v = op(c, v); STORE(v); } while (0)
+
+#define ALU(base, op) \
+	case base + 0x01: A_IZX; op; break; \
+	case base + 0x05: A_ZP; op; break; \
+	case base + 0x09: A_IMM; op; break; \
+	case base + 0x0D: A_ABS; op; break; \
+	case base + 0x11: A_IZY; op; break; \
+	case base + 0x15: A_ZPX; op; break; \
+	case base + 0x19: A_ABY; op; break; \
+	case base + 0x1D: A_ABX; op; break;
+#define SHIFT(base, op) \
+	case base + 0x06: A_ZP; RMW(op); break; \
+	case base + 0x0E: A_ABS; RMW(op); break; \
+	case base + 0x16: A_ZPX; RMW(op); break; \
+	case base + 0x1E: A_ABXW; RMW(op); break;
+#define OP_SLO(v) (v = asl(c, v), c->a |= v, SETNZ(c->a))
+#define OP_RLA(v) (v = rol(c, v), c->a &= v, SETNZ(c->a))
+#define OP_SRE(v) (v = lsr(c, v), c->a ^= v, SETNZ(c->a))
+#define OP_RRA(v) (v = ror(c, v), adc(c, v))
+#define OP_DCP(v) (v--, cmp(c, c->a, v))
+#define OP_ISC(v) (v++, sbc(c, v))
+#define RMW2(op) do { uint8_t v = LOAD(); STORE(v); op(v); STORE(v); } while (0)
+#define UNDOC(base, op) \
+	case base + 0x03: A_IZX; RMW2(op); break; \
+	case base + 0x07: A_ZP; RMW2(op); break; \
+	case base + 0x0F: A_ABS; RMW2(op); break; \
+	case base + 0x13: A_IZYW; RMW2(op); break; \
+	case base + 0x17: A_ZPX; RMW2(op); break; \
+	case base + 0x1B: A_ABYW; RMW2(op); break; \
+	case base + 0x1F: A_ABXW; RMW2(op); break;
+
+static void branch(struct Xavix* m, unsigned* cyc, bool taken) {
+	CPU;
+	unsigned cycles = 0;
+	int8_t const offset = (int8_t) FETCH();
+	if (taken) {
+		bool const polled = c->intPrev;
+		DUMMY();
+		uint16_t const target = (uint16_t) (c->pc + offset);
+		if ((target ^ c->pc) & 0xFF00) {
+			DUMMY();
+			c->intPrev |= polled;
+		} else {
+			c->intPrev = polled;
+		}
+		c->pc = target;
+	}
+	*cyc += cycles;
+}
+
+// Runs one instruction or interrupt, giving its cycles
+static unsigned step(struct Xavix* m) {
+	CPU;
+	unsigned cycles = 0;
+	if (c->jammed) {
+		return 1;
+	}
+	if (c->intPrev) {
+		return interrupt(m, false);
+	}
+	uint16_t ea = 0, tmp;
+	int zp = 0;
+	uint8_t const opcode = FETCH();
+	switch (opcode) {
+	ALU(0x00, OP_ORA)
+	ALU(0x20, OP_AND)
+	ALU(0x40, OP_EOR)
+	ALU(0x60, OP_ADC)
+	ALU(0xA0, OP_LDA)
+	ALU(0xC0, OP_CMP)
+	ALU(0xE0, OP_SBC)
+	SHIFT(0x00, asl)
+	SHIFT(0x20, rol)
+	SHIFT(0x40, lsr)
+	SHIFT(0x60, ror)
+	SHIFT(0xC0, dec)
+	SHIFT(0xE0, inc)
+
+	case 0x81: A_IZX; STORE(c->a); break;
+	case 0x85: A_ZP; STORE(c->a); break;
+	case 0x8D: A_ABS; STORE(c->a); break;
+	case 0x91: A_IZYW; STORE(c->a); break;
+	case 0x95: A_ZPX; STORE(c->a); break;
+	case 0x99: A_ABYW; STORE(c->a); break;
+	case 0x9D: A_ABXW; STORE(c->a); break;
+	case 0x86: A_ZP; STORE(c->x); break;
+	case 0x8E: A_ABS; STORE(c->x); break;
+	case 0x96: A_ZPY; STORE(c->x); break;
+	case 0x84: A_ZP; STORE(c->y); break;
+	case 0x8C: A_ABS; STORE(c->y); break;
+	case 0x94: A_ZPX; STORE(c->y); break;
+
+	case 0xA2: A_IMM; OP_LDX; break;
+	case 0xA6: A_ZP; OP_LDX; break;
+	case 0xAE: A_ABS; OP_LDX; break;
+	case 0xB6: A_ZPY; OP_LDX; break;
+	case 0xBE: A_ABY; OP_LDX; break;
+	case 0xA0: A_IMM; OP_LDY; break;
+	case 0xA4: A_ZP; OP_LDY; break;
+	case 0xAC: A_ABS; OP_LDY; break;
+	case 0xB4: A_ZPX; OP_LDY; break;
+	case 0xBC: A_ABX; OP_LDY; break;
+
+	case 0xE0: A_IMM; cmp(c, c->x, LOAD()); break;
+	case 0xE4: A_ZP; cmp(c, c->x, LOAD()); break;
+	case 0xEC: A_ABS; cmp(c, c->x, LOAD()); break;
+	case 0xC0: A_IMM; cmp(c, c->y, LOAD()); break;
+	case 0xC4: A_ZP; cmp(c, c->y, LOAD()); break;
+	case 0xCC: A_ABS; cmp(c, c->y, LOAD()); break;
+	case 0x24:
+	case 0x2C: {
+		if (opcode == 0x24) {
+			A_ZP;
+		} else {
+			A_ABS;
+		}
+		uint8_t const v = LOAD();
+		c->p = (uint8_t) ((c->p & ~(FLAG_N | FLAG_V | FLAG_Z)) | (v & 0xC0) | (c->a & v ? 0 : FLAG_Z));
+		break;
+	}
+
+	case 0x0A: DUMMY(); c->a = asl(c, c->a); break;
+	case 0x2A: DUMMY(); c->a = rol(c, c->a); break;
+	case 0x4A: DUMMY(); c->a = lsr(c, c->a); break;
+	case 0x6A: DUMMY(); c->a = ror(c, c->a); break;
+
+	case 0x10: branch(m, &cycles, !(c->p & FLAG_N)); break;
+	case 0x30: branch(m, &cycles, c->p & FLAG_N); break;
+	case 0x50: branch(m, &cycles, !(c->p & FLAG_V)); break;
+	case 0x70: branch(m, &cycles, c->p & FLAG_V); break;
+	case 0x90: branch(m, &cycles, !(c->p & FLAG_C)); break;
+	case 0xB0: branch(m, &cycles, c->p & FLAG_C); break;
+	case 0xD0: branch(m, &cycles, !(c->p & FLAG_Z)); break;
+	case 0xF0: branch(m, &cycles, c->p & FLAG_Z); break;
+
+	case 0x18: DUMMY(); c->p &= (uint8_t) ~FLAG_C; break;
+	case 0x38: DUMMY(); c->p |= FLAG_C; break;
+	case 0x58: DUMMY(); c->p &= (uint8_t) ~FLAG_I; break;
+	case 0x78: DUMMY(); c->p |= FLAG_I; break;
+	case 0xB8: DUMMY(); c->p &= (uint8_t) ~FLAG_V; break;
+	case 0xD8: DUMMY(); c->p &= (uint8_t) ~FLAG_D; break;
+	case 0xF8: DUMMY(); c->p |= FLAG_D; break;
+
+	case 0xAA: DUMMY(); c->x = c->a; SETNZ(c->x); break;
+	case 0xA8: DUMMY(); c->y = c->a; SETNZ(c->y); break;
+	case 0x8A: DUMMY(); c->a = c->x; SETNZ(c->a); break;
+	case 0x98: DUMMY(); c->a = c->y; SETNZ(c->a); break;
+	case 0xBA: DUMMY(); c->x = c->s; SETNZ(c->x); break;
+	case 0x9A: DUMMY(); c->s = c->x; break;
+	case 0xE8: DUMMY(); c->x++; SETNZ(c->x); break;
+	case 0xC8: DUMMY(); c->y++; SETNZ(c->y); break;
+	case 0xCA: DUMMY(); c->x--; SETNZ(c->x); break;
+	case 0x88: DUMMY(); c->y--; SETNZ(c->y); break;
+	case 0xEA: DUMMY(); break;
+
+	case 0x48: DUMMY(); PUSH(c->a); break;
+	case 0x08: DUMMY(); PUSH(c->p | FLAG_B | FLAG_U); break;
+	case 0x68: DUMMY(); DUMMY(); c->a = PULL(); SETNZ(c->a); break;
+	case 0x28: DUMMY(); DUMMY(); tmp = PULL(); c->p = (uint8_t) ((tmp & ~FLAG_B) | FLAG_U); break;
+
+	case 0x00: return cycles + interrupt(m, true);
+	case 0x40:
+		DUMMY();
+		DUMMY();
+		tmp = PULL();
+		c->p = (uint8_t) ((tmp & ~FLAG_B) | FLAG_U);
+		c->pc = PULL();
+		c->pc |= (uint16_t) (PULL() << 8);
+		c->codeBank = bankPull(c);
+		break;
+	case 0x60:
+		DUMMY();
+		DUMMY();
+		c->pc = PULL();
+		c->pc |= (uint16_t) (PULL() << 8);
+		DUMMY();
+		c->pc++;
+		break;
+	case 0x20:
+		ea = FETCH();
+		DUMMY();
+		PUSH(c->pc >> 8);
+		PUSH(c->pc);
+		c->pc = (uint16_t) (ea | fetch(m, c->pc) << 8);
+		TICK();
+		break;
+	case 0x22: {
+		// CALLF bank, low, high: the bank to the hidden stack, then the address of its last byte (9
+		// cycles, as MAME counts them)
+		DUMMY();
+		DUMMY();
+		uint8_t const bank = FETCH();
+		TICK();
+		bankPush(c, c->codeBank);
+		uint8_t const lo = FETCH();
+		uint16_t const last = c->pc;
+		uint8_t const hi = fetch(m, c->pc);
+		TICK();
+		PUSH(last >> 8);
+		PUSH(last);
+		c->pc = (uint16_t) (lo | hi << 8);
+		c->codeBank = bank;
+		break;
+	}
+	case 0x80:
+		// RETF
+		DUMMY();
+		DUMMY();
+		c->pc = PULL();
+		c->pc |= (uint16_t) (PULL() << 8);
+		TICK();
+		c->codeBank = bankPull(c);
+		DUMMY();
+		c->pc++;
+		break;
+	case 0x4C: A_ABS; c->pc = ea; break;
+	case 0x6C:
+		A_ABS;
+		tmp = RD(ea);
+		c->pc = (uint16_t) (tmp | RD((ea & 0xFF00) | ((ea + 1) & 0xFF)) << 8);
+		break;
+
+	UNDOC(0x00, OP_SLO)
+	UNDOC(0x20, OP_RLA)
+	UNDOC(0x40, OP_SRE)
+	UNDOC(0x60, OP_RRA)
+	UNDOC(0xC0, OP_DCP)
+	UNDOC(0xE0, OP_ISC)
+
+	case 0x83: A_IZX; STORE(c->a & c->x); break;
+	case 0x87: A_ZP; STORE(c->a & c->x); break;
+	case 0x8F: A_ABS; STORE(c->a & c->x); break;
+	case 0x97: A_ZPY; STORE(c->a & c->x); break;
+	case 0xA3: A_IZX; OP_LDA; c->x = c->a; break;
+	case 0xA7: A_ZP; OP_LDA; c->x = c->a; break;
+	case 0xAF: A_ABS; OP_LDA; c->x = c->a; break;
+	case 0xB3: A_IZY; OP_LDA; c->x = c->a; break;
+	case 0xB7: A_ZPY; OP_LDA; c->x = c->a; break;
+	case 0xBF: A_ABY; OP_LDA; c->x = c->a; break;
+
+	case 0x0B:
+	case 0x2B: A_IMM; OP_AND; SETC(c->a & 0x80); break;
+	case 0x4B: A_IMM; c->a &= LOAD(); c->a = lsr(c, c->a); break;
+	case 0x6B: A_IMM; c->a &= LOAD(); c->a = ror(c, c->a); SETC(c->a & 0x40); SETV((c->a ^ c->a << 1) & 0x40); break;
+	case 0x8B: A_IMM; c->a = (uint8_t) ((c->a | 0xEE) & c->x & LOAD()); SETNZ(c->a); break;
+	case 0xAB: A_IMM; c->a = c->x = (uint8_t) ((c->a | 0xEE) & LOAD()); SETNZ(c->a); break;
+	case 0xCB: {
+		A_IMM;
+		uint8_t const v = LOAD();
+		uint8_t const ax = c->a & c->x;
+		SETC(ax >= v);
+		c->x = (uint8_t) (ax - v);
+		SETNZ(c->x);
+		break;
+	}
+	case 0xEB: A_IMM; OP_SBC; break;
+	case 0x93: A_IZYW; STORE(c->a & c->x & ((ea >> 8) + 1)); break;
+	case 0x9F: A_ABYW; STORE(c->a & c->x & ((ea >> 8) + 1)); break;
+	case 0x9E: A_ABYW; STORE(c->x & ((ea >> 8) + 1)); break;
+	case 0x9C: A_ABXW; STORE(c->y & ((ea >> 8) + 1)); break;
+	case 0x9B: A_ABYW; c->s = c->a & c->x; STORE(c->s & ((ea >> 8) + 1)); break;
+	case 0xBB: A_ABY; c->a = c->x = c->s = c->s & LOAD(); SETNZ(c->a); break;
+
+	case 0x1A: case 0x3A: case 0x5A: case 0x7A: case 0xDA: case 0xFA: DUMMY(); break;
+	case 0x82: case 0x89: case 0xC2: case 0xE2: A_IMM; OP_NOP; break;
+	case 0x04: case 0x44: case 0x64: A_ZP; OP_NOP; break;
+	case 0x14: case 0x34: case 0x54: case 0x74: case 0xD4: case 0xF4: A_ZPX; OP_NOP; break;
+	case 0x0C: A_ABS; OP_NOP; break;
+	case 0x1C: case 0x3C: case 0x5C: case 0x7C: case 0xDC: case 0xFC: A_ABX; OP_NOP; break;
+
+	default:
+		c->jammed = true;
+		break;
+	}
+	return cycles;
+}
+
+// ---- The machine ----
+
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine) {
+	memset(m, 0, sizeof *m);
+	uint32_t pow = 1;
+	while (pow < size) {
+		pow <<= 1;
+	}
+	if (pow > 0x800000) {
+		pow = 0x800000;
+	}
+	// A ROM that isn't a power of two is padded with its own repeat, as the board's lines leave it
+	uint8_t* const own = malloc(pow);
+	if (!own) {
+		return false;
+	}
+	for (uint32_t i = 0; i < pow; i++) {
+		own[i] = rom[i % size];
+	}
+	m->rom = own;
+	m->romMask = pow - 1;
+	board(m, machine);
+	xavReset(m, true);
+	return true;
+}
+
+void xavFree(struct Xavix* m) {
+	free((void*) m->rom);
+	m->rom = NULL;
+}
+
+void xavReset(struct Xavix* m, bool power) {
+	struct XavState* const s = &m->s;
+	uint8_t keep[0x4000];
+	uint8_t eeprom[I2CMEM_MAX];
+	memcpy(keep, s->ram, sizeof keep);
+	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
+	memset(s, 0, sizeof *s);
+	if (power) {
+		memset(s->ram, 0xFF, sizeof s->ram);
+		memset(eeprom, 0xFF, sizeof eeprom);
+		if (m->nvram) {
+			memcpy(s->ram + 0x3000, keep + 0x3000, 0x1000);
+		}
+	} else {
+		memcpy(s->ram, keep, sizeof keep);
+	}
+	i2cMemReset(&s->eeprom, m->eeprom ? m->eeprom : 256);
+	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
+	s->sound[6] = 0xFF;
+	s->sound[7] = 2;
+	s->sound[8] = 0x0F;
+	s->adc = 0xFF;
+	for (unsigned n = 0; n < 256; n++) {
+		xavPaletteEntry(m, n);
+	}
+	struct XavCpu* const c = &s->cpu;
+	c->s = 0xFD;
+	c->p = FLAG_I | FLAG_U;
+	c->bankSp = 0xFF;
+	c->pc = (uint16_t) (extRead(m, 0xFFFC) | extRead(m, 0xFFFD) << 8);
+}
+
+void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]) {
+	m->buttons = buttons;
+	m->stick[0] = stick[0];
+	m->stick[1] = stick[1];
+}
+
+// Steps the timer by the CPU's cycles
+static void timerRun(struct Xavix* m, unsigned cycles) {
+	struct XavState* const s = &m->s;
+	if (!s->timerRunning) {
+		return;
+	}
+	uint32_t const period = 2u << (s->timer[2] & 15);
+	s->timerCount += cycles;
+	while (s->timerCount >= period && s->timerRunning) {
+		s->timerCount -= period;
+		if (s->timer[3]-- == 0) {
+			if (s->timer[0] & 0x40) {
+				s->irqSources |= 0x10;
+				s->timer[0] |= 0x80;
+			}
+			s->timerRunning = false;
+		}
+	}
+}
+
+size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t most) {
+	struct XavState* const s = &m->s;
+	m->picture = picture;
+	m->sound = sound;
+	m->soundFrames = 0;
+	m->soundMax = most;
+	double const fps = m->pal ? 50.0 : 60.0;
+	double const clock = XAV_CLOCK * (m->doubleClock ? 2 : 1);
+	uint32_t const lineCycles = (uint32_t) (clock / fps / XAV_LINES + 0.5);
+	for (unsigned line = 0; line < XAV_LINES; line++) {
+		s->line = (uint16_t) line;
+		if (line == XAV_FIRST_LINE + XAV_HEIGHT) {
+			// Vertical blank: the NMI, when it's on
+			s->display |= 0x80;
+			if (s->display & 0x20) {
+				s->cpu.nmi = true;
+			}
+		}
+		bool rasterArmed = (s->display & 0x10) && line == s->rasterY;
+		uint32_t const rasterAt = (uint32_t) s->rasterX * lineCycles / XAV_WIDTH;
+		uint32_t done = 0;
+		while (done < lineCycles) {
+			if (rasterArmed && done >= rasterAt) {
+				rasterArmed = false;
+				s->display |= 0x40;
+				s->irqSources |= 0x40;
+			}
+			unsigned const cycles = step(m);
+			done += cycles;
+			s->clock += cycles;
+			timerRun(m, cycles);
+			soundUntil(m, cycles);
+		}
+		if (line >= XAV_FIRST_LINE && line < XAV_FIRST_LINE + XAV_HEIGHT) {
+			xavDrawLine(m, line);
+		}
+	}
+	return m->soundFrames;
+}
+
+void xavLoaded(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	i2cMemLoaded(&s->eeprom);
+	s->cpu.nmi = s->cpu.nmi != 0;
+	s->cpu.intNow = s->cpu.intNow != 0;
+	s->cpu.intPrev = s->cpu.intPrev != 0;
+	s->cpu.jammed = s->cpu.jammed != 0;
+	s->highXUsed = s->highXUsed != 0;
+	s->timerRunning = s->timerRunning != 0;
+	for (unsigned v = 0; v < 16; v++) {
+		s->voice[v].on = s->voice[v].on != 0;
+		s->voice[v].mode &= 3;
+		s->voice[v].envMode &= 3;
+	}
+	for (unsigned n = 0; n < 256; n++) {
+		xavPaletteEntry(m, n);
+	}
+}

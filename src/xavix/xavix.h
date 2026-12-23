@@ -1,0 +1,118 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "../i2cmem.h"
+#include "../sets.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// SSD Company's XaviX: a 6502 with a code bank and a data bank over a 24-bit bus, a far call and
+// return, two tile layers and 256 sprites drawn from bitstreams, a hue-saturation-lightness palette,
+// two DMA engines, a multiplier and a 16-voice sample player. docs/notes/xavix.md has the registers.
+
+// The picture as MAME's model has it: 256 lines of 256 pixels, lines 16-239 shown
+enum { XAV_WIDTH = 256, XAV_HEIGHT = 224, XAV_FIRST_LINE = 16, XAV_LINES = 256 };
+
+// The CPU's registers: the 6502's, the two banks, and the hidden stack the far call and interrupts
+// keep the code bank on
+struct XavCpu {
+	uint16_t pc;
+	uint8_t a, x, y, s, p;
+	uint8_t codeBank, dataBank;
+	uint8_t bankSp;
+	uint8_t bankStack[256];
+	bool nmi;               // an NMI edge not yet taken
+	bool intNow, intPrev;   // an interrupt wanted at the end of the last cycle and of the one before
+	bool jammed;            // stopped by a jam opcode until reset
+};
+
+// One sound voice's running state (its registers are in RAM)
+struct XavVoice {
+	uint32_t pos;   // sample address, 14 fraction bits
+	uint16_t rate;  // the running rate, stepping toward the register's
+	uint16_t lfsr;  // the noise mode's shift register
+	uint16_t envAddr[2];
+	uint8_t level[2];
+	uint8_t mode, gain, envMode, bank, envBank;
+	uint16_t loop, target;
+	bool on;
+};
+
+// Everything a save state keeps
+struct XavState {
+	struct XavCpu cpu;
+	uint8_t ram[0x4000];
+	uint8_t sprites[0x800];
+	uint8_t palette[0x200]; // 0x6800-0x69FF: low bytes, then high bytes
+	uint8_t segments[0x20];
+	uint8_t layer[2][8];
+	uint8_t spriteMode;
+	uint8_t spriteDma[7];
+	uint8_t arena[3];
+	uint8_t mix[3];
+	uint8_t display;        // 0x6FF8
+	uint8_t rasterX, rasterY;
+	uint8_t text[3];        // the text array's three latches
+	uint8_t soundRam[0x180];
+	uint8_t sound[16];      // 0x75F0-0x75FF
+	uint8_t busControl[3];  // 0x7900-0x7902
+	uint8_t slot;           // 0x7810
+	uint8_t dma[8];         // 0x7980-0x7987
+	uint8_t portData[2], portDir[2];
+	uint8_t eventEnable, eventStatus;
+	uint8_t adc, adcControl;
+	uint8_t timer[4];       // 0x7C00-0x7C03
+	uint8_t shiftControl, shiftValue;
+	uint8_t mulControl, mulA, mulB;
+	uint16_t result;
+	uint8_t vectors[7];     // 0x7FF9-0x7FFF: enable, NMI vector, 0x7FFC (unused), 0x7FFD, IRQ vector
+	uint8_t irqSources;     // 0x7FFC
+	uint8_t arenaToggle;
+	bool highXUsed;         // a program has written the sprites' ninth X bits
+	bool timerRunning;
+	uint32_t timerCount;    // CPU cycles toward the timer's next step
+	uint16_t line;
+	uint32_t lineCycle;     // cycles into the line
+	uint64_t clock;
+	struct I2cMem eeprom;
+	struct XavVoice voice[16];
+	uint32_t tempoCount[4];
+	uint8_t soundLatch[2];
+	uint32_t soundCarry;    // mixer ticks owed, in CPU cycles times 128
+};
+
+struct Xavix {
+	struct XavState s;
+	const uint8_t* rom;
+	uint32_t romMask;
+	unsigned eeprom;          // its EEPROM's bytes, 0 for none
+	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
+	bool openDrain;
+	bool pal, nvram, doubleClock;
+	uint16_t buttons;
+	int16_t stick[2];
+	uint32_t palette[256];    // the palette's colours as 0RGB8888, kept up to date
+	uint8_t prio[XAV_WIDTH];
+	uint32_t* picture;
+	int16_t* sound;
+	size_t soundFrames, soundMax;
+};
+
+// Takes the set's ROM and board (from its machine configuration's name CRC)
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine);
+void xavFree(struct Xavix* m);
+void xavReset(struct Xavix* m, bool power);
+void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]);
+// Runs a frame into picture (XAV_WIDTH by XAV_HEIGHT) and gives the stereo frames of sound made
+size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t most);
+// After a save state is put back into m->s
+void xavLoaded(struct Xavix* m);
+
+// video.c
+void xavPaletteEntry(struct Xavix* m, unsigned n);
+void xavDrawLine(struct Xavix* m, unsigned line);
+uint8_t xavVideoRead(const struct Xavix* m, uint32_t address);

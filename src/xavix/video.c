@@ -1,0 +1,214 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "xavix.h"
+
+#include <string.h>
+
+// The picture, a line at a time with the registers as they stand (docs/notes/xavix.md, section 4)
+
+// A palette entry's colour: its hue around a wheel of 24 (red through yellow, green, cyan, blue and
+// magenta, a quarter step each), saturation scaling the chroma and lightness giving the luma
+void xavPaletteEntry(struct Xavix* m, unsigned n) {
+	uint8_t const lo = m->s.palette[n], hi = m->s.palette[0x100 | n];
+	unsigned const hue = lo & 31, sat = lo >> 5 & 7, light = hi & 31;
+	double rgb[3] = { 0, 0, 0 };
+	if (hue < 24) {
+		double const f = (hue & 3) / 4.0;
+		switch (hue >> 2) {
+		case 0: rgb[0] = 1; rgb[1] = f; break;
+		case 1: rgb[0] = 1 - f; rgb[1] = 1; break;
+		case 2: rgb[1] = 1; rgb[2] = f; break;
+		case 3: rgb[1] = 1 - f; rgb[2] = 1; break;
+		case 4: rgb[2] = 1; rgb[0] = f; break;
+		default: rgb[2] = 1; rgb[0] = 1; rgb[2] = 1 - f; break;
+		}
+	}
+	double const y = light / 20.0;
+	double chroma = sat / 5.0;
+	double const z = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+	if (y < z) {
+		chroma *= z > 0 ? y / z : 0;
+	} else if (z < 1) {
+		chroma *= (1 - y) / (1 - z);
+	}
+	uint32_t out = 0;
+	for (int i = 0; i < 3; i++) {
+		double v = ((rgb[i] - z) * chroma + y) * 0.92;
+		v = v < 0 ? 0 : v > 1 ? 1 : v;
+		out = out << 8 | (uint32_t) (v * 255 + 0.5);
+	}
+	m->palette[n] = out;
+}
+
+static inline bool transparent(const struct Xavix* m, unsigned colour) {
+	return (m->s.palette[colour] & 31) >= 24;
+}
+
+static inline uint32_t segment(const struct Xavix* m, unsigned n) {
+	return (uint32_t) m->s.segments[2 * n + 1] << 16 | (uint32_t) m->s.segments[2 * n] << 8;
+}
+
+// bpp bits from the bitstream at address, starting bit bits into it, low bit first
+static inline unsigned pixelBits(const struct Xavix* m, uint32_t address, uint32_t bit, unsigned bpp) {
+	uint32_t at = address + (bit >> 3);
+	unsigned const shift = bit & 7;
+	unsigned v = xavVideoRead(m, at & 0xFFFFFF) >> shift;
+	unsigned got = 8 - shift;
+	while (got < bpp) {
+		v |= (unsigned) xavVideoRead(m, ++at & 0xFFFFFF) << got;
+		got += 8;
+	}
+	return v & ((1u << bpp) - 1);
+}
+
+// One row of a tile or sprite, width w, at screen column x
+static void drawRow(struct Xavix* m, uint32_t* row, int x, uint32_t address, unsigned rowIndex, unsigned w,
+                    unsigned bpp, unsigned palette, unsigned prio, bool flipX, int clipLo, int clipHi) {
+	if (bpp > 4) {
+		palette &= ~((1u << (bpp - 4)) - 1);
+	}
+	uint32_t const base = rowIndex * w * bpp;
+	for (unsigned i = 0; i < w; i++) {
+		int const sx = x + (int) i;
+		if (sx < clipLo || sx > clipHi || prio < m->prio[sx]) {
+			continue;
+		}
+		unsigned const p = pixelBits(m, address, base + (flipX ? w - 1 - i : i) * bpp, bpp);
+		unsigned const colour = (p + 16 * palette) & 0xFF;
+		if (transparent(m, colour)) {
+			continue;
+		}
+		row[sx] = m->palette[colour];
+		m->prio[sx] = (uint8_t) prio;
+	}
+}
+
+static void drawLayer(struct Xavix* m, uint32_t* row, unsigned which, unsigned line, int clipLo, int clipHi) {
+	const uint8_t* const r = m->s.layer[which];
+	if (!(r[7] & 0x80)) {
+		return;
+	}
+	unsigned const mode = r[7] & 0x7F;
+	unsigned const size = r[3] >> 4 & 3;
+	unsigned const tw = size & 1 ? 16 : 8, th = size & 2 ? 16 : 8;
+	unsigned const cols = 256 / tw;
+	unsigned const bpp = (r[3] >> 1 & 7) + 1;
+	unsigned const mapY = (line + r[5]) & 255;
+	unsigned const ty = mapY % th;
+	bool const header = (mode & 0x10) != 0;
+	bool const wide = mode == 0x04 || mode == 0x14;
+	for (unsigned col = 0; col < cols; col++) {
+		unsigned const k = (mapY / th) * cols + col;
+		uint32_t tile = r[0] ? xavVideoRead(m, (uint16_t) ((r[0] << 8) + k)) : 0;
+		if (mode != 0x00 && mode != 0x08) {
+			tile |= (uint32_t) xavVideoRead(m, (uint16_t) ((r[1] << 8) + k)) << 8;
+		}
+		if (wide) {
+			tile |= (uint32_t) xavVideoRead(m, (uint16_t) ((r[2] << 8) + k)) << 16;
+		}
+		if (!tile) {
+			continue;
+		}
+		unsigned palette = r[6] >> 4, prio = r[6] & 15;
+		bool flipX = r[3] & 0x40, flipY = r[3] & 0x80;
+		if ((mode & 8) && !wide && !header) {
+			uint8_t const attr = xavVideoRead(m, (uint16_t) ((r[2] << 8) + k));
+			palette = attr >> 4;
+			prio = attr & 15;
+		}
+		uint32_t address;
+		if (header) {
+			address = mode == 0x14 ? tile : segment(m, tile >> 12 & 15) + (tile & 0xFFF);
+			uint8_t b = xavVideoRead(m, address++ & 0xFFFFFF);
+			palette = b >> 4;
+			flipX = (b & 1) && (b & 4);
+			flipY = (b & 1) && (b & 8);
+			for (unsigned n = 0; (b & 15) != 6 && n < 16; n++) {
+				b = xavVideoRead(m, address++ & 0xFFFFFF);
+			}
+		} else if (wide) {
+			address = tile;
+		} else if (mode & 2) {
+			address = mode & 1 ? segment(m, tile >> 12 & 15) + (tile & 0xFFF) : segment(m, tile >> 13 & 7) + (tile & 0x1FFF) * 8;
+		} else {
+			address = segment(m, 0) + tile * (tw * th / 8) * bpp;
+		}
+		int const x = (int) (col * tw + r[4]) & 255;
+		unsigned const rowIndex = flipY ? th - 1 - ty : ty;
+		drawRow(m, row, x, address, rowIndex, tw, bpp, palette, prio, flipX, clipLo, clipHi);
+		if (x + (int) tw > 256) {
+			drawRow(m, row, x - 256, address, rowIndex, tw, bpp, palette, prio, flipX, clipLo, clipHi);
+		}
+	}
+}
+
+static void drawSprites(struct Xavix* m, uint32_t* row, unsigned line, int clipLo, int clipHi) {
+	const uint8_t* const t = m->s.sprites;
+	unsigned const mode = m->s.spriteMode & 0x7F;
+	for (int i = 255; i >= 0; i--) {
+		uint8_t const a0 = t[i], a1 = t[0x100 + i];
+		unsigned const w = a1 & 4 ? 16 : 8, h = a1 & 8 ? 16 : 8;
+		int const top = (int8_t) (uint8_t) ~t[0x200 + i] + 129 - (int) h / 2;
+		if ((int) line < top || (int) line >= top + (int) h) {
+			continue;
+		}
+		int8_t const sx = (int8_t) t[0x300 + i];
+		int left = sx + 128 - (int) w / 2;
+		if (m->s.highXUsed) {
+			bool const high = t[0x400 + i] & 1;
+			if (sx < 0 && !high) {
+				left -= 128;
+			} else if (sx >= 0 && high) {
+				left += 128;
+			}
+		}
+		if (left < -128) {
+			left += 384;
+		}
+		unsigned const bpp = (a0 >> 1 & 7) + 1;
+		uint32_t tile = t[0x500 + i];
+		if (mode != 0x00) {
+			tile |= (uint32_t) t[0x600 + i] << 8;
+		}
+		if (mode == 0x04 || mode == 0x07) {
+			tile |= (uint32_t) t[0x700 + i] << 16;
+		}
+		uint32_t address;
+		switch (mode) {
+		case 0x02: address = segment(m, tile >> 13 & 7) + (tile & 0x1FFF) * 8; break;
+		case 0x04: address = tile; break;
+		case 0x07: address = tile * 8; break;
+		default: address = segment(m, 0) + tile * (w * h / 8) * bpp; break;
+		}
+		unsigned const y = line - (unsigned) top;
+		drawRow(m, row, left, address, a1 & 2 ? h - 1 - y : y, w, bpp, a0 >> 4, a1 >> 4, a1 & 1, clipLo, clipHi);
+	}
+}
+
+void xavDrawLine(struct Xavix* m, unsigned line) {
+	uint32_t* const row = m->picture + (line - XAV_FIRST_LINE) * XAV_WIDTH;
+	int clipLo = 0, clipHi = XAV_WIDTH - 1;
+	const uint8_t* const arena = m->s.arena;
+	if ((arena[2] & 1) && arena[0] != 0x00 && arena[0] != 0xFF && arena[1] != 0x00 && arena[1] != 0xFF) {
+		clipLo = arena[1] - 2;
+		clipHi = arena[0] - 3;
+	}
+	uint32_t const back = m->palette[0];
+	for (int x = 0; x < XAV_WIDTH; x++) {
+		row[x] = x >= clipLo && x <= clipHi ? back : 0;
+	}
+	memset(m->prio, 0, sizeof m->prio);
+	if (clipLo < 0) {
+		clipLo = 0;
+	}
+	if (clipHi > XAV_WIDTH - 1) {
+		clipHi = XAV_WIDTH - 1;
+	}
+	if (clipLo > clipHi) {
+		return;
+	}
+	drawLayer(m, row, 0, line, clipLo, clipHi);
+	drawLayer(m, row, 1, line, clipLo, clipHi);
+	drawSprites(m, row, line, clipLo, clipHi);
+}

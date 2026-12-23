@@ -21,6 +21,8 @@ set(CORE_SOURCES
 	src/gpl/gpl.c
 	src/gpl/video.c
 	src/spg2xx/spg110.c
+	src/xavix/xavix.c
+	src/xavix/video.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")

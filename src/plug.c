@@ -6,6 +6,7 @@
 #include "scramble.h"
 #include "gpl/gpl.h"
 #include "spg2xx/spg2xx.h"
+#include "xavix/xavix.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +18,7 @@ static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_SPG2XX] = { "SPG2xx", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_SPG110] = { "SPG110", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_GPL16250] = { "GPL16250", 320, 240, 60.0, 70312.5 },
-	[PLUG_FAMILY_XAVIX] = { "XaviX", 256, 240, 60.0, 48000 },
+	[PLUG_FAMILY_XAVIX] = { "XaviX", XAV_WIDTH, XAV_HEIGHT, 60.0, 21477272.0 / 512 },
 	[PLUG_FAMILY_ELAN] = { "Elan", 256, 240, 60.0, 48000 },
 	[PLUG_FAMILY_VT1682] = { "VT1682", 256, 240, 60.0, 48000 },
 	[PLUG_FAMILY_SPG29X] = { "SPG29x", 320, 240, 60.0, 48000 },
@@ -131,6 +132,18 @@ bool plugLoad(struct Plug* p, const char* path) {
 			gplNand(p->gpl, p->game.region[PLUG_R_NANDROM].data, p->game.region[PLUG_R_NANDROM].size,
 			        (const uint16_t*) p->bootRom);
 		}
+	} else if (p->family == PLUG_FAMILY_XAVIX) {
+		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_BIOS];
+		if (rom->size < 2) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		p->xav = malloc(sizeof *p->xav);
+		if (!p->xav || !xavInit(p->xav, rom->data, rom->size, p->game.set->machine)) {
+			free(p->xav);
+			p->xav = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = p->xav->pal ? 50.0 : 60.0;
 	}
 	plugReset(p);
 	return true;
@@ -147,6 +160,11 @@ void plugUnload(struct Plug* p) {
 	}
 	free(p->gpl);
 	p->gpl = NULL;
+	if (p->xav) {
+		xavFree(p->xav);
+	}
+	free(p->xav);
+	p->xav = NULL;
 	free(p->bootRom);
 	p->bootRom = NULL;
 	plugGameFree(&p->game);
@@ -165,6 +183,9 @@ void plugReset(struct Plug* p) {
 	if (p->gpl) {
 		gplReset(p->gpl);
 	}
+	if (p->xav) {
+		xavReset(p->xav, false);
+	}
 }
 
 void plugRunFrame(struct Plug* p) {
@@ -179,6 +200,12 @@ void plugRunFrame(struct Plug* p) {
 		p->soundFrames = gplRunFrame(p->gpl, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->gpl->width;
 		p->height = p->gpl->height;
+		p->frame++;
+		return;
+	}
+	if (p->xav) {
+		xavButtons(p->xav, p->buttons, p->stick);
+		p->soundFrames = xavRunFrame(p->xav, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;
 	}
@@ -214,6 +241,22 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = sizeof p->spg->s.ram;
 		return p->spg->s.ram;
 	}
+	if (p->xav) {
+		if (which == PLUG_MEMORY_SAVE) {
+			if (p->xav->eeprom) {
+				*size = p->xav->eeprom;
+				return p->xav->s.eeprom.data;
+			}
+			if (p->xav->nvram) {
+				*size = 0x1000;
+				return p->xav->s.ram + 0x3000;
+			}
+			*size = 0;
+			return NULL;
+		}
+		*size = sizeof p->xav->s.ram;
+		return p->xav->s.ram;
+	}
 	if (p->gpl && which != PLUG_MEMORY_SAVE) {
 		*size = sizeof p->gpl->s.ram;
 		return p->gpl->s.ram;
@@ -228,7 +271,8 @@ enum { STATE_VERSION = 3, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 
 size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
-	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0);
+	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
+	       (p->xav ? sizeof p->xav->s : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -258,6 +302,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 			memcpy(data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRam, p->gpl->csRamWords * 2);
 		}
 	}
+	if (p->xav) {
+		memcpy(data + STATE_SIZE, &p->xav->s, sizeof p->xav->s);
+	}
 }
 
 bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
@@ -284,6 +331,10 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 			memcpy(p->gpl->csRam, data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRamWords * 2);
 		}
 		gplLoaded(p->gpl);
+	}
+	if (p->xav) {
+		memcpy(&p->xav->s, data + STATE_SIZE, sizeof p->xav->s);
+		xavLoaded(p->xav);
 	}
 	return true;
 }

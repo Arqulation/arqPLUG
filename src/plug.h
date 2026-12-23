@@ -42,6 +42,7 @@ enum PlugMemory {
 
 struct Spg2xx;
 struct Gpl;
+struct Xavix;
 
 struct Plug {
 	struct PlugGame game;
@@ -50,6 +51,7 @@ struct Plug {
 	// The family's machine, NULL until the family is written
 	struct Spg2xx* spg;
 	struct Gpl* gpl;
+	struct Xavix* xav;
 	uint8_t* bootRom; // a GPL16250 NAND board's boot ROM, from its own archive
 	// The buttons held, for the next frame (the bits above), and the left stick: -32768 to 32767,
 	// right and down positive
