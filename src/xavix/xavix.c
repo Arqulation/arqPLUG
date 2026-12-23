@@ -57,7 +57,8 @@ static void board(struct Xavix* m, uint32_t machine) {
 		m->doubleClock = strstr(name, "43mhz") != NULL || !strcmp(name, "xavix_cart_popira2") || m->generation == 2;
 		m->eeprom = !strcmp(name, "duelmast") ? 512
 		          : strstr(name, "24c02") || strstr(name, "24lc02") || strstr(name, "taiko") || strstr(name, "jpopira") ? 256
-		          : strstr(name, "24lc04") ? 512
+		          : !strcmp(name, "superxavix_i2c_mrangbat") ? 256
+		          : strstr(name, "24lc04") || strstr(name, "24c04") ? 512
 		          : strstr(name, "24c08") ? 1024
 		          : strstr(name, "24c16") ? 2048
 		                                  : 0;
@@ -77,6 +78,10 @@ static void board(struct Xavix* m, uint32_t machine) {
 			m->openDrain = true;
 		} else if (strstr(name, "_tam")) {
 			m->sclBit = 2;
+		}
+		// SuperXaviX drives port 1's EEPROM lines open-drain
+		if (m->generation == 2) {
+			m->openDrain = true;
 		}
 		return;
 	}
