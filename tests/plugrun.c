@@ -8,11 +8,13 @@
 // as a PPM. PLUG_PPM_EVERY=n with a picture name writes every nth frame as <name>-<frame>.ppm too;
 // PLUG_REGIONS=1 prints each region the set loaded, its size and its CRC; PLUG_WAV=file writes the
 // sound as a WAV. PLUG_INPUT="frame:buttons:x:y,..." holds Plug's buttons (hex) and stick from each
-// frame on.
+// frame on. PLUG_STATE_SAVE=frame:file writes a save state before that frame, and PLUG_STATE_LOAD=file
+// starts from one, its frames numbered on from where it was saved (so <frames> is still the last one).
 #include "plug.h"
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <zlib.h>
 
 static struct Plug plug;
@@ -51,6 +53,33 @@ static void wavHeader(FILE* out, uint32_t bytes) {
 	fwrite(h, 1, sizeof h, out);
 }
 
+static bool saveState(const char* path) {
+	size_t const size = plugStateSize(&plug);
+	uint8_t* const data = malloc(size);
+	FILE* const f = data ? fopen(path, "wb") : NULL;
+	bool ok = false;
+	if (f) {
+		plugSave(&plug, data);
+		ok = fwrite(data, 1, size, f) == size;
+		ok = fclose(f) == 0 && ok;
+	}
+	free(data);
+	return ok;
+}
+
+static bool loadState(const char* path) {
+	size_t const size = plugStateSize(&plug);
+	uint8_t* const data = malloc(size);
+	FILE* const f = data ? fopen(path, "rb") : NULL;
+	bool ok = false;
+	if (f) {
+		ok = fread(data, 1, size, f) == size && plugLoadState(&plug, data, size);
+		fclose(f);
+	}
+	free(data);
+	return ok;
+}
+
 int main(int argc, char** argv) {
 	if (argc < 3) {
 		fprintf(stderr, "plugrun <set.zip|set.7z> <frames> [picture.ppm]\n");
@@ -78,7 +107,18 @@ int main(int argc, char** argv) {
 		wavHeader(wav, 0);
 	}
 	const char* input = getenv("PLUG_INPUT");
-	for (unsigned long f = 0; f < frames; f++) {
+	const char* const load = getenv("PLUG_STATE_LOAD");
+	if (load && !loadState(load)) {
+		fprintf(stderr, "%s: not a state of this set\n", load);
+		return 1;
+	}
+	const char* const save = getenv("PLUG_STATE_SAVE");
+	unsigned long const saveAt = save ? strtoul(save, NULL, 10) : 0;
+	for (unsigned long f = load ? (unsigned long) plug.frame : 0; f < frames; f++) {
+		if (save && f == saveAt && strchr(save, ':') && !saveState(strchr(save, ':') + 1)) {
+			fprintf(stderr, "%s: can't be written\n", save);
+			return 1;
+		}
 		unsigned long from;
 		unsigned buttons;
 		int x, y, used;
