@@ -276,9 +276,7 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 		if (o >= p->in && o < p->in + p->bytes) {
 			unsigned const k = o - p->in;
 			uint8_t const en = g[p->enable + k];
-			static int low78 = -1;
-			if (low78 < 0) low78 = getenv("SPG29X_LOW78") != NULL;
-			uint8_t const tied = i == 0 ? (uint8_t) (m->gpioLow >> (k * 8)) : i == 6 && low78 ? 0x0D : 0;
+			uint8_t const tied = i == 0 ? (uint8_t) (m->gpioLow >> (k * 8)) : i == 6 ? m->gpioLowG : 0;
 			return (uint8_t) (((g[p->out + k] & en) | (g[p->up + k] & ~en)) & ~(tied & ~en));
 		}
 	}
@@ -324,7 +322,8 @@ static uint8_t nandByte(struct S29* m, uint32_t at) {
 // A dump whose file area was saved in logical order, with the flash translation layer's own blocks
 // and every spare byte lost. The programs' layer (read from their code) splits the chip into zones of
 // 1024 blocks, keeps one head block per zone at the start of the file area (marked 0x55 in spare byte
-// 1; page 0 a header, pages 1-4 the zone's map: 16-bit physical block numbers, 0xFFFF unused), and
+// 1; page 0 a header, pages 1-4 the zone's map: 16-bit block numbers from the zone's start, 0xFFFF
+// unused), and
 // holds 8 blocks per zone back for wear. The chip is shown as that layer left it, with each logical
 // block in the block its map names.
 enum { FTL_ZONE = 1024, FTL_SPARE_BLOCKS = 8 };
@@ -351,7 +350,7 @@ static uint32_t ftlRaw(struct S29* m, uint32_t at) {
 		if (pg == 0) return 0;
 		uint32_t const e = (pg - 1) * (m->page / 2) + col / 2;
 		uint32_t v = 0xFFFF;
-		if (e < ftlCount(m, z)) v = ftlFirst(m, z) + e - (m->ftlOrder ? z * FTL_ZONE : 0);
+		if (e < ftlCount(m, z)) v = ftlFirst(m, z) + e - z * FTL_ZONE;
 		return (col & 1 ? v >> 8 : v) & 0xFF;
 	}
 	uint32_t const z = block / FTL_ZONE;
@@ -1233,11 +1232,12 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 			for (size_t k = 0; k < spare; k++) blank = blank && nand[i * (page + spare) + page + k] == 0xFF;
 		}
 		if (blank && page == 0x200 && !getenv("SPG29X_NOFTL")) {
-			// These are the light-gun units: built without the radio board, whose sense pins (port A
-			// pins 8 and 9) read low then
+			// These are the light-gun units, in the build with neither the radio board nor the camera
+			// module: the pins that sense them (port A pins 8 and 9; pins 0, 2 and 3 of the port read
+			// at +0x78) read low then
 			m->gpioLow = 0x300;
+			m->gpioLowG = 0x0D;
 			m->ftlStart = 0x2000;
-			m->ftlOrder = getenv("SPG29X_FTL_REL") != NULL;
 		}
 		if (bootHeader(m->image, size, 0x0C, &load, &end, &entry) || bootHeader(m->image, size, 0x08, &load, &end, &entry)) {
 			m->program = m->image + body;

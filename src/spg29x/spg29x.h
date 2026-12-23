@@ -74,8 +74,8 @@ struct S29 {
 	uint8_t** nandBlocks;   // owned: the blocks the program has written or erased, as they now read
 	uint32_t nandBlockCount, nandBlockBytes;
 	uint32_t ftlStart;   // a dump saved in logical order: the first page of its file area (0 = none)
-	unsigned ftlOrder;   // its maps' block numbers: 0 whole-chip, 1 from the zone's start
 	uint32_t gpioLow;   // port A pins tied low on the board
+	uint8_t gpioLowG;   // and those of the port read at +0x78
 	bool copies;
 	bool pads;   // the CD console's two pads on the I2C bus
 	unsigned buttons;
