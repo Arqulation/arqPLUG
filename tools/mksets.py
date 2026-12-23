@@ -610,6 +610,13 @@ CART_LISTS = ("jakks_gamekey_", "vii", "smarttv_cart", "telestory_cart", "icangu
 	"smartcycle_cart")
 CART_EEPROMS = {"rom_24lc04": 512}
 
+# XaviX cartridges sit beside the console's own ROM, so a cartridge set loads its host's files as well.
+# A list several consoles share picks each cartridge's host by its compatibility, matched to the filter
+# each console's machine configuration sets on the list. The EEPROMs a cartridge carries (bytes).
+XAVIX_CART_LISTS = ("ekara_cart", "evio", "gcslottv", "hikara", "takara_daigunder_dx_cart")
+XAVIX_CART_EEPROMS = {"rom_24c08_epitch": 1024, "rom_24lc02": 256, "rom_24lc02_gc0010": 256, "rom_24lc04": 512,
+	"rom_24lc08_evio": 1024}
+
 
 def cart_steps(entry):
 	"""A software list entry's cartridge as steps into the cart region."""
@@ -642,6 +649,7 @@ def main():
 	files = sorted(glob.glob(os.path.join(root, "tvgames/*.cpp"))) + [os.path.join(root, "nintendo/vt1682.cpp")]
 	all_steps, sets, port_table, board_table = [], [], [], []
 	hosts = {}  # a cartridge list: the first set taking it, and its board
+	xavix_hosts = {}  # a XaviX cartridge list and filter: the first set taking it (a parent if one does), its board and steps
 	base_text = strip_comments(open(os.path.join(root, "tvgames/spg2xx.cpp"), encoding="utf-8", errors="replace").read())
 	base_configs, base_maps = config_bodies(base_text)
 	for path in files:
@@ -708,6 +716,10 @@ def main():
 			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:
 					hosts[listed] = (name, sets[-1], board)
+			for listed, filt in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"\s*\)(?:\s*\.\s*set_filter\s*\(\s*\"(\w+)\"\s*\))?", configs.get(machine, "")):
+				key = (listed, filt or None)
+				if listed in XAVIX_CART_LISTS and (key not in xavix_hosts or (xavix_hosts[key][3] and parent == "0")):
+					xavix_hosts[key] = (name, sets[-1], board, parent != "0", steps)
 
 	# Each cartridge: a set whose parent is its host, on the host's board with the cartridge's EEPROM. The
 	# cartridge's ROM takes the program ROM's place, so the host's own files aren't needed
@@ -724,6 +736,28 @@ def main():
 			if board not in board_table:
 				board_table.append(board)
 			steps = cart_steps(entry)
+			first = len(all_steps)
+			all_steps += steps
+			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
+				len(steps), host_set[13], board_table.index(board)))
+
+	for listed in sorted({k[0] for k in xavix_hosts}):
+		for entry in ET.parse(os.path.join(sys.argv[1], "hash", listed + ".xml")).getroot().findall("software"):
+			feat = entry.find("sharedfeat[@name='compatibility']")
+			wants = feat.get("value").split(",") if feat is not None else []
+			key = next(((listed, w) for w in wants if (listed, w) in xavix_hosts), (listed, None))
+			if key not in xavix_hosts:
+				continue
+			host, host_set, host_board, _, host_steps = xavix_hosts[key]
+			name = entry.get("name") if crc(entry.get("name")) not in names else listed + ":" + entry.get("name")
+			if crc(name) in names:
+				sys.exit("mksets: cartridge %08x has a set's name" % crc(name))
+			names.add(crc(name))
+			slot = entry.find("part/feature[@name='slot']")
+			board = host_board[:4] + (XAVIX_CART_EEPROMS.get(slot.get("value") if slot is not None else "rom", 0),) + host_board[5:]
+			if board not in board_table:
+				board_table.append(board)
+			steps = [list(step) for step in host_steps] + cart_steps(entry)
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,

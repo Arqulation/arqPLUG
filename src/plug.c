@@ -138,7 +138,14 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "the set has no program ROM");
 		}
 		p->xav = malloc(sizeof *p->xav);
-		if (!p->xav || !xavInit(p->xav, rom->data, rom->size, p->game.set->machine)) {
+		if (!p->xav || !xavInit(p->xav, rom->data, rom->size, p->game.set->machine, &plugPorts[p->game.set->input])) {
+			free(p->xav);
+			p->xav = NULL;
+			return loadFail(p, "out of memory");
+		}
+		struct PlugRegionData const* const cart = &p->game.region[PLUG_R_CART];
+		if (cart->size && !xavCart(p->xav, cart->data, cart->size, plugBoards[p->game.set->board].eeprom)) {
+			xavFree(p->xav);
 			free(p->xav);
 			p->xav = NULL;
 			return loadFail(p, "out of memory");
@@ -243,6 +250,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 	}
 	if (p->xav) {
 		if (which == PLUG_MEMORY_SAVE) {
+			if (p->xav->cartEeprom) {
+				*size = p->xav->cartEeprom;
+				return p->xav->s.cartEeprom.data;
+			}
 			if (p->xav->eeprom) {
 				*size = p->xav->eeprom;
 				return p->xav->s.eeprom.data;

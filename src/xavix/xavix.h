@@ -79,6 +79,7 @@ struct XavState {
 	uint32_t lineCycle;     // cycles into the line
 	uint64_t clock;
 	struct I2cMem eeprom;
+	struct I2cMem cartEeprom; // a cartridge's own, on the cartridge bus
 	struct XavVoice voice[16];
 	uint32_t tempoCount[4];
 	uint8_t soundLatch[2];
@@ -88,6 +89,14 @@ struct XavState {
 struct Xavix {
 	struct XavState s;
 	const uint8_t* rom;
+	const uint8_t* cart; // a cartridge's ROM, on the bus below 6 MB; NULL for none
+	uint32_t cartMask;
+	// A cartridge's EEPROM on the cartridge bus (0 for none): its bytes, and which bus-control bit lets a
+	// write to 0x3FFFFF reach it (bit 8 + n for 0x7901 bit n, else a 0x7900 bit)
+	unsigned cartEeprom;
+	uint16_t cartWriteBit;
+	bool cartPort; // the console wires a cartridge's EEPROM to its own port, as its EEPROM
+	const struct PlugPorts* ports; // what ports 0 and 1 read at rest, and the bits the buttons press
 	uint32_t romMask;
 	unsigned eeprom;          // its EEPROM's bytes, 0 for none
 	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
@@ -103,7 +112,9 @@ struct Xavix {
 };
 
 // Takes the set's ROM and board (from its machine configuration's name CRC)
-bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine);
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, const struct PlugPorts* ports);
+// A cartridge, before the reset, with the EEPROM it carries (bytes, 0 for none)
+bool xavCart(struct Xavix* m, const uint8_t* rom, uint32_t size, unsigned eeprom);
 void xavFree(struct Xavix* m);
 void xavReset(struct Xavix* m, bool power);
 void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]);

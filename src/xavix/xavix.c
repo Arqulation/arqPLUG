@@ -43,6 +43,13 @@ static void board(struct Xavix* m, uint32_t machine) {
 		          : strstr(name, "24c08") ? 1024
 		          : strstr(name, "24c16") ? 2048
 		                                  : 0;
+		if (!strcmp(name, "xavix_cart_evio") || !strcmp(name, "xavix_cart_gcslottv")) {
+			m->cartPort = true;
+		}
+		if (!strcmp(name, "xavix_cart_evio")) {
+			m->sdaBit = 4;
+			m->sclBit = 5;
+		}
 		if (strstr(name, "_mj")) {
 			m->sdaBit = 1;
 			m->sclBit = 0;
@@ -54,8 +61,12 @@ static void board(struct Xavix* m, uint32_t machine) {
 	}
 }
 
-// The external bus: the ROM, mirrored through the 8 MB window
+// The external bus: the ROM, mirrored through the 8 MB window; with a cartridge in, the cartridge below
+// 6 MB and the console's ROM above it, at the same offsets
 static inline uint8_t extRead(const struct Xavix* m, uint32_t a) {
+	if (m->cart && a < 0x600000) {
+		return m->cart[a & m->cartMask];
+	}
 	return m->rom[a & m->romMask];
 }
 
@@ -77,12 +88,26 @@ static inline uint8_t dataRead(struct Xavix* m, uint16_t a) {
 	if (b < 0x80 && a < 0x8000) {
 		return lowRead(m, a);
 	}
-	return extRead(m, ((uint32_t) b << 16 | a) & 0x7FFFFF);
+	uint32_t const at = ((uint32_t) b << 16 | a) & 0x7FFFFF;
+	// A cartridge's EEPROM answers at the top of the cartridge's space while 0x7901 bit 3 is set
+	if (m->cartEeprom && at == 0x5FFFFF && (m->s.busControl[1] & 8)) {
+		return m->s.cartEeprom.out ? 0xFF : 0x00;
+	}
+	return extRead(m, at);
 }
 
 static inline void dataWrite(struct Xavix* m, uint16_t a, uint8_t v) {
-	if (m->s.cpu.dataBank < 0x80 && a < 0x8000) {
+	uint8_t const b = m->s.cpu.dataBank;
+	if (b < 0x80 && a < 0x8000) {
 		lowWrite(m, a, v);
+		return;
+	}
+	// The cartridge sees writes: its EEPROM's lines at 0x3FFFFF (bit 0 SDA, bit 1 SCL) while its bus-control
+	// bit is set
+	uint32_t const at = ((uint32_t) b << 16 | a) & 0x7FFFFF;
+	uint16_t const control = (uint16_t) (m->s.busControl[0] | m->s.busControl[1] << 8);
+	if (m->cartEeprom && at == 0x3FFFFF && (control & m->cartWriteBit)) {
+		i2cMemLines(&m->s.cartEeprom, v >> 1 & 1, v & 1);
 	}
 }
 
@@ -328,16 +353,16 @@ static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
 
 // ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
 
+// What the board puts on a port's pins: the set's resting levels, with each held button's bit flipped
 static uint8_t portPins(const struct Xavix* m, unsigned port) {
-	uint16_t const b = m->buttons;
-	if (port == 0) {
-		// The pad's directions and four buttons, active high, as the common boards wire them
-		return (uint8_t) ((b & 1 ? 0x01 : 0) | (b & 2 ? 0x02 : 0) | (b & 4 ? 0x04 : 0) | (b & 8 ? 0x08 : 0) |
-		                  (b & 0x10 ? 0x10 : 0) | (b & 0x20 ? 0x20 : 0) | (b & 0x40 ? 0x40 : 0) | (b & 0x80 ? 0x80 : 0));
+	const struct PlugPorts* const p = m->ports;
+	uint8_t v = (uint8_t) p->idle[port];
+	for (unsigned n = 0; n < 12; n++) {
+		if ((m->buttons >> n & 1) && p->port[n] == port) {
+			v ^= (uint8_t) p->mask[n];
+		}
 	}
-	uint8_t v = (uint8_t) ((b & 0x100 ? 0x01 : 0) | (b & 0x200 ? 0x02 : 0) | (b & 0x400 ? 0x04 : 0) |
-	                       (b & 0x800 ? 0x20 : 0));
-	if (m->eeprom) {
+	if (port == 1 && m->eeprom) {
 		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
 	}
 	return v;
@@ -488,7 +513,8 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	case 0x7A81: return s->eventStatus;
 	case 0x7B00: case 0x7B01: case 0x7B10: case 0x7B11: return 0xFF;
 	case 0x7B80: return s->adc;
-	case 0x7B81: return (uint8_t) (s->adcControl & 0x7F);
+	// Conversions finish at once, so bit 7, which programs wait on after starting one, reads done
+	case 0x7B81: return (uint8_t) (s->adcControl | 0x80);
 	case 0x7C00: case 0x7C01: case 0x7C02: return s->timer[a & 3];
 	case 0x7C03: return s->timer[3];
 	case 0x7FF0: return (uint8_t) (s->shiftControl & 0xC7);
@@ -1085,8 +1111,8 @@ static unsigned step(struct Xavix* m) {
 
 // ---- The machine ----
 
-bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine) {
-	memset(m, 0, sizeof *m);
+// A copy of a ROM padded to a power of two with its own repeat, as the board's lines leave it
+static uint8_t* padded(const uint8_t* rom, uint32_t size, uint32_t* mask) {
 	uint32_t pow = 1;
 	while (pow < size) {
 		pow <<= 1;
@@ -1094,16 +1120,43 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	if (pow > 0x800000) {
 		pow = 0x800000;
 	}
-	// A ROM that isn't a power of two is padded with its own repeat, as the board's lines leave it
 	uint8_t* const own = malloc(pow);
+	if (own) {
+		for (uint32_t i = 0; i < pow; i++) {
+			own[i] = rom[i % size];
+		}
+	}
+	*mask = pow - 1;
+	return own;
+}
+
+bool xavCart(struct Xavix* m, const uint8_t* rom, uint32_t size, unsigned eeprom) {
+	uint8_t* const own = padded(rom, size, &m->cartMask);
 	if (!own) {
 		return false;
 	}
-	for (uint32_t i = 0; i < pow; i++) {
-		own[i] = rom[i % size];
+	free((void*) m->cart);
+	m->cart = own;
+	if (eeprom && m->cartPort) {
+		m->eeprom = eeprom;
+	} else if (eeprom) {
+		// The e-pitch cartridges' 24C08 takes writes with 0x7901 bit 2, a 24LC04 with 0x7900 bit 2, the
+		// others with 0x7900 bit 3
+		m->cartEeprom = eeprom;
+		m->cartWriteBit = eeprom == 1024 ? 0x400 : eeprom == 512 ? 0x04 : 0x08;
+	}
+	xavReset(m, true);
+	return true;
+}
+
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, const struct PlugPorts* ports) {
+	memset(m, 0, sizeof *m);
+	m->ports = ports;
+	uint8_t* const own = padded(rom, size, &m->romMask);
+	if (!own) {
+		return false;
 	}
 	m->rom = own;
-	m->romMask = pow - 1;
 	board(m, machine);
 	xavReset(m, true);
 	return true;
@@ -1111,19 +1164,22 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 
 void xavFree(struct Xavix* m) {
 	free((void*) m->rom);
-	m->rom = NULL;
+	free((void*) m->cart);
+	m->rom = m->cart = NULL;
 }
 
 void xavReset(struct Xavix* m, bool power) {
 	struct XavState* const s = &m->s;
 	uint8_t keep[0x4000];
-	uint8_t eeprom[I2CMEM_MAX];
+	uint8_t eeprom[I2CMEM_MAX], cartEeprom[I2CMEM_MAX];
 	memcpy(keep, s->ram, sizeof keep);
 	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
+	memcpy(cartEeprom, s->cartEeprom.data, sizeof cartEeprom);
 	memset(s, 0, sizeof *s);
 	if (power) {
 		memset(s->ram, 0xFF, sizeof s->ram);
 		memset(eeprom, 0xFF, sizeof eeprom);
+		memset(cartEeprom, 0xFF, sizeof cartEeprom);
 		if (m->nvram) {
 			memcpy(s->ram + 0x3000, keep + 0x3000, 0x1000);
 		}
@@ -1132,6 +1188,8 @@ void xavReset(struct Xavix* m, bool power) {
 	}
 	i2cMemReset(&s->eeprom, m->eeprom ? m->eeprom : 256);
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
+	i2cMemReset(&s->cartEeprom, m->cartEeprom ? m->cartEeprom : 256);
+	memcpy(s->cartEeprom.data, cartEeprom, sizeof cartEeprom);
 	s->sound[6] = 0xFF;
 	s->sound[7] = 2;
 	s->sound[8] = 0x0F;
@@ -1215,6 +1273,7 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 void xavLoaded(struct Xavix* m) {
 	struct XavState* const s = &m->s;
 	i2cMemLoaded(&s->eeprom);
+	i2cMemLoaded(&s->cartEeprom);
 	s->cpu.nmi = s->cpu.nmi != 0;
 	s->cpu.intNow = s->cpu.intNow != 0;
 	s->cpu.intPrev = s->cpu.intPrev != 0;
