@@ -35,10 +35,14 @@ struct S29State {
 	uint32_t timerClock;
 	uint32_t i2c[8];   // config, irq, clock, id, port, write data, read data, (unused)
 	int32_t i2cWait;   // 27 MHz ticks to the transfer's end, 0 for none
+	uint8_t camReg[256];   // the I2C camera's registers, its register pointer and where a transfer is
+	uint8_t camAt, camPhase;
 	uint8_t gpio[0x150];   // the GPIO block at 0x08200000, as written
 	uint32_t ppuDma[4];    // PPU+0x250-0x25C
 	uint32_t sd[8];        // the SD controller's registers
 	uint32_t spi[0x10];    // the SPI controller's registers
+	uint32_t csi[0x40];    // the camera interface's registers
+	bool csiCapture;       // a frame asked for
 	uint32_t nf[0x10];     // the NAND controller's registers, by word
 	uint32_t nfAt;         // the chip's read pointer, a byte in its raw image (pages with their spares)
 	uint8_t nfCommand, nfIdAt;
@@ -74,6 +78,7 @@ struct S29 {
 	uint8_t** nandBlocks;   // owned: the blocks the program has written or erased, as they now read
 	uint32_t nandBlockCount, nandBlockBytes;
 	uint32_t ftlStart;   // a dump saved in logical order: the first page of its file area (0 = none)
+	bool i2cBytes;   // the I2C master is driven a byte at a time (start, bytes, stop)
 	uint32_t gpioLow;   // port A pins tied low on the board
 	uint8_t gpioLowG;   // and those of the port read at +0x78
 	bool copies;

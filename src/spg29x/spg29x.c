@@ -15,7 +15,7 @@
 enum {
 	PIXEL_CLOCK = 27000000,
 	CPU_PER_PIXEL = 4,
-	IRQ_PPU_DMA = 16, IRQ_I2C = 39, IRQ_PPU_VBLANK = 53, IRQ_TV_VBLANK = 55, IRQ_TIMER = 56, IRQ_CD = 60
+	IRQ_PPU_DMA = 16, IRQ_I2C = 39, IRQ_CSI_FRAME = 51, IRQ_PPU_VBLANK = 53, IRQ_TV_VBLANK = 55, IRQ_TIMER = 56, IRQ_CD = 60
 };
 
 // The boot ROM's services that programs call and that only return (a "br r3" each), from the
@@ -189,6 +189,39 @@ static uint16_t padRead(struct S29* m, uint32_t port) {
 	}
 }
 
+// The light-gun units' camera on the I2C bus at 0x92: a register file, the first byte of a write
+// choosing the register and the rest going into it and on (what its registers mean is still unknown)
+enum { CAM_ADDRESS = 0x92 };
+static bool camByte(struct S29* m, bool read, uint8_t* b) {
+	struct S29State* const s = &m->s;
+	if (s->camPhase == 0) {   // the address byte
+		if ((*b & 0xFE) != CAM_ADDRESS) return false;
+		s->camPhase = (*b & 1) ? 3 : 1;
+		return true;
+	}
+	if (read) {
+		*b = s->camReg[s->camAt++];
+		return true;
+	}
+	if (s->camPhase == 1) {
+		s->camAt = *b;
+		s->camPhase = 2;
+	} else {
+		s->camReg[s->camAt++] = *b;
+	}
+	return true;
+}
+static void i2cByteDone(struct S29* m) {
+	uint32_t* const r = m->s.i2c;
+	bool const read = r[0] & 0x40;
+	uint8_t b = (uint8_t) r[5];
+	bool const ack = camByte(m, read, &b);
+	if (read) r[6] = b;
+	r[0] = (r[0] & ~0x38u) | (ack ? 0x20u : 0);
+	r[1] |= 1;
+	if (r[1] & 2) raise(m, IRQ_I2C);
+}
+
 static void i2cRun(struct S29* m, uint32_t clocks) {
 	if (m->s.i2cWait <= 0) {
 		return;
@@ -197,13 +230,18 @@ static void i2cRun(struct S29* m, uint32_t clocks) {
 	if (m->s.i2cWait > 0) {
 		return;
 	}
+	m->s.i2cWait = 0;
+	if (m->i2cBytes) {
+		i2cByteDone(m);
+		return;
+	}
 	uint32_t* const r = m->s.i2c;
 	if (r[0] & 0x40) {
 		r[6] = padRead(m, r[4]);
 	}
 	r[0] |= (r[0] & 7) << 3;
+	r[1] |= 1;   // done, whether or not it interrupts (some drivers poll it)
 	if (r[1] & 2) {
-		r[1] |= 1;
 		raise(m, IRQ_I2C);
 	}
 	if ((r[0] & 7) && !(r[0] & 3)) {   // repeated transfers go on until stopped
@@ -214,6 +252,19 @@ static void i2cRun(struct S29* m, uint32_t clocks) {
 }
 static void i2cConfig(struct S29* m) {
 	uint32_t const c = m->s.i2c[0], unit = (m->s.i2c[2] & 0x3FF) + 1;
+	if (m->i2cBytes) {   // bit 2 moves a byte (bit 6 reads), bit 8 alone starts, bit 5 stops
+		if (c & 0x20) {
+			m->s.camPhase = 0;
+			m->s.i2cWait = 0;
+			m->s.i2c[1] |= 1;
+		} else if (c & 4) {   // a new byte: not done until it has gone
+			m->s.i2cWait = (int32_t) (152 * unit);
+			m->s.i2c[1] &= ~1u;
+		} else if (c & 0x100) {
+			m->s.camPhase = 0;
+		}
+		return;
+	}
 	if (c & 1) {
 		m->s.i2cWait = (int32_t) (152 * unit);
 	} else if (c & 2) {
@@ -276,7 +327,8 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 		if (o >= p->in && o < p->in + p->bytes) {
 			unsigned const k = o - p->in;
 			uint8_t const en = g[p->enable + k];
-			uint8_t const tied = i == 0 ? (uint8_t) (m->gpioLow >> (k * 8)) : i == 6 ? m->gpioLowG : 0;
+			uint8_t tied = i == 0 ? (uint8_t) (m->gpioLow >> (k * 8)) : i == 6 ? m->gpioLowG : 0;
+			if (i == 6 && m->i2cBytes && (m->buttons & PLUG_A)) tied |= 1u << 5;   // the gun's trigger
 			return (uint8_t) (((g[p->out + k] & en) | (g[p->up + k] & ~en)) & ~(tied & ~en));
 		}
 	}
@@ -478,7 +530,16 @@ static void ppuDma(struct S29* m) {
 }
 
 // Registers, as 32-bit words at aligned addresses (after the 0x1FFFFFFF mask)
+static uint32_t ioReadInner(struct S29* m, uint32_t a);
+static unsigned ioLogFrame = ~0u;   // debug runs: every access in this frame is printed
+static uint32_t ioLogLo = 1, ioLogHi = 0;   // and every access in this range
+#define IO_LOGGED(m, a) ((m)->s.frame == ioLogFrame || ((a) >= ioLogLo && (a) <= ioLogHi))
 static uint32_t ioRead(struct S29* m, uint32_t a) {
+	uint32_t const v = ioReadInner(m, a);
+	if (IO_LOGGED(m, a)) fprintf(stderr, "s29: io read %08x = %08x at %08x frame %u\n", a, v, m->s.cpu.pc, m->s.frame);
+	return v;
+}
+static uint32_t ioReadInner(struct S29* m, uint32_t a) {
 	struct S29State* const s = &m->s;
 	if (a >= 0x08010000 && a < 0x08020000) {
 		uint32_t const o = a & 0xFFFF;
@@ -503,6 +564,9 @@ static uint32_t ioRead(struct S29* m, uint32_t a) {
 	}
 	if (a >= 0x08150000 && a < 0x08150020) {   // the UART: always ready to send
 		return (a & 0x1F) == 0x10 ? 0x80 : 0;
+	}
+	if (a >= 0x08000000 && a < 0x08000100) {   // the camera interface
+		return s->csi[(a & 0xFF) / 4];
 	}
 	if (a >= 0x08110000 && a < 0x08110040) {   // SPI: each byte goes at once and nothing answers
 		switch (a & 0x3F) {
@@ -576,7 +640,12 @@ static uint32_t ioRead(struct S29* m, uint32_t a) {
 	return 0;
 }
 
+static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask);
 static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
+	if (IO_LOGGED(m, a)) fprintf(stderr, "s29: io write %08x = %08x/%08x at %08x frame %u\n", a, v, mask, m->s.cpu.pc, m->s.frame);
+	ioWriteInner(m, a, v, mask);
+}
+static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 	struct S29State* const s = &m->s;
 	if (a >= 0x08010000 && a < 0x08020000) {
 		uint32_t const o = a & 0xFFFF;
@@ -641,6 +710,17 @@ static void ioWrite(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 	}
 	if (a >= 0x08110000 && a < 0x08110040) {
 		merge(&s->spi[(a & 0x3F) / 4], v, mask);
+		return;
+	}
+	if (a >= 0x08000000 && a < 0x08000100) {   // the camera interface: +0x2C asks for a frame
+		unsigned const i = (a & 0xFF) / 4;
+		if (i == 0x7C / 4) {   // status: writing a bit acknowledges it (bit 2: a frame has come in)
+			s->csi[i] &= ~(v & mask);
+			if (!(s->csi[i] & s->csi[0x80 / 4])) lower(m, IRQ_CSI_FRAME);
+			return;
+		}
+		merge(&s->csi[i], v, mask);
+		if (i == 0x2C / 4 && (v & mask & 1)) s->csiCapture = true;
 		return;
 	}
 	if (a >= 0x08180000 && a < 0x08180020) {   // SD with no card: every command times out
@@ -1029,6 +1109,12 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 	for (unsigned line = 0; line < lines; line++) {
 		m->s.line = line;
 		if (line == 0) {
+			if (m->s.csiCapture) {   // the frame asked for has come in (an empty one, for now)
+				m->s.csiCapture = false;
+				m->s.csi[0x2C / 4] &= ~1u;
+				m->s.csi[0x7C / 4] |= 4;
+				if (m->s.csi[0x80 / 4] & 4) raise(m, IRQ_CSI_FRAME);
+			}
 			if (m->s.ppu[0x80 / 4] & 2) {
 				m->s.ppu[0x84 / 4] |= 2;
 				raise(m, IRQ_PPU_VBLANK);
@@ -1183,6 +1269,12 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 	m->debug = getenv("SPG29X_DEBUG") != NULL;
 	scoreTrace = getenv("SPG29X_DUMP") != NULL;
 	if (m->debug) scoreSemihostOut = semihostPrint;
+	if (m->debug && getenv("SPG29X_IOLOG")) ioLogFrame = (unsigned) strtoul(getenv("SPG29X_IOLOG"), NULL, 0);
+	if (m->debug && getenv("SPG29X_IORANGE")) {   // lo:hi
+		char* end;
+		ioLogLo = (uint32_t) strtoul(getenv("SPG29X_IORANGE"), &end, 16);
+		ioLogHi = *end == ':' ? (uint32_t) strtoul(end + 1, NULL, 16) : ioLogLo;
+	}
 	m->ram = malloc(S29_RAM);
 	m->ramSize = 0x1000000;
 	if (!m->ram) {
@@ -1232,11 +1324,12 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 			for (size_t k = 0; k < spare; k++) blank = blank && nand[i * (page + spare) + page + k] == 0xFF;
 		}
 		if (blank && page == 0x200 && !getenv("SPG29X_NOFTL")) {
-			// These are the light-gun units, in the build with neither the radio board nor the camera
-			// module: the pins that sense them (port A pins 8 and 9; pins 0, 2 and 3 of the port read
-			// at +0x78) read low then
+			// These are the light-gun units, aiming with an infrared camera on the I2C bus and the camera
+			// interface, without the radio board for a second gun: its sense pins (port A pins 8 and 9)
+			// read low. The trigger is pin 5 of port I, held low when pulled.
 			m->gpioLow = 0x300;
-			m->gpioLowG = 0x0D;
+			m->i2cBytes = true;
+			if (getenv("SPG29X_NOCAM")) m->gpioLowG = 0x0D;
 			m->ftlStart = 0x2000;
 		}
 		if (bootHeader(m->image, size, 0x0C, &load, &end, &entry) || bootHeader(m->image, size, 0x08, &load, &end, &entry)) {
