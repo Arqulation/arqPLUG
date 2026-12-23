@@ -25,6 +25,13 @@ static const char* const boardNames[] = {
 	"xavix_i2c_24c08_4mb", "xavix_i2c_24c16_4mb", "xavix_i2c_taiko", "xavix_i2c_jpopira",
 	"xavix_cart_ekara", "xavix_cart_popira", "xavix_cart_popira2", "xavix_cart_popirak", "xavix_cart_ddrfammt",
 	"xavix_cart_daig", "xavix_cart_evio", "xavix_cart_gcslottv", "xavix_cart_hikara", "xavix_cart_isinger",
+	"duelmast", "xavix2000_4mb", "xavix2000_4mb_nv", "xavix2000_i2c_24c02", "xavix2000_i2c_24c04",
+	"xavix2000_i2c_24c04_2mb", "xavix2000_i2c_24c04_4mb", "xavix2000_i2c_24c08", "xavix2000_i2c_24c08_4mb",
+	"xavix2000_nv_sdb",
+	"superxavix_doradraw", "superxavix_i2c_24c02", "superxavix_i2c_24c02_4mb", "superxavix_i2c_24c04",
+	"superxavix_i2c_24c04_4mb", "superxavix_i2c_24c08", "superxavix_i2c_24c16", "superxavix_i2c_jmat",
+	"superxavix_i2c_jmat_24c64", "superxavix_i2c_mrangbat", "superxavix_i2c_ndpmj", "superxavix_piano_pc",
+	"superxavix_super_tv_pc", "xavix2002", "xavix2002_4mb",
 };
 
 static void board(struct Xavix* m, uint32_t machine) {
@@ -36,6 +43,9 @@ static void board(struct Xavix* m, uint32_t machine) {
 			continue;
 		}
 		m->pal = !strncmp(name, "xavixp", 6);
+		m->generation = !strncmp(name, "superxavix", 10) || !strncmp(name, "xavix2002", 9) ? 2
+		              : !strncmp(name, "xavix2000", 9) || !strcmp(name, "duelmast")      ? 1
+		                                                                                  : 0;
 		// Battery-kept RAM: the _nv boards and these cartridge consoles
 		static const char* const kept[] = { "xavix_i2c_jpopira", "xavix_cart_evio", "xavix_cart_daig", "xavix_cart_gcslottv",
 			"xavix_cart_popira", "xavix_cart_popira2", "xavix_cart_popirak" };
@@ -44,8 +54,9 @@ static void board(struct Xavix* m, uint32_t machine) {
 			m->nvram |= !strcmp(name, kept[k]);
 		}
 		m->nvramZero = !strcmp(name, "xavix_i2c_jpopira");
-		m->doubleClock = strstr(name, "43mhz") != NULL || !strcmp(name, "xavix_cart_popira2");
-		m->eeprom = strstr(name, "24c02") || strstr(name, "24lc02") || strstr(name, "taiko") || strstr(name, "jpopira") ? 256
+		m->doubleClock = strstr(name, "43mhz") != NULL || !strcmp(name, "xavix_cart_popira2") || m->generation == 2;
+		m->eeprom = !strcmp(name, "duelmast") ? 512
+		          : strstr(name, "24c02") || strstr(name, "24lc02") || strstr(name, "taiko") || strstr(name, "jpopira") ? 256
 		          : strstr(name, "24lc04") ? 512
 		          : strstr(name, "24c08") ? 1024
 		          : strstr(name, "24c16") ? 2048
@@ -93,8 +104,7 @@ static inline uint8_t fetch(struct Xavix* m, uint16_t a) {
 	return extRead(m, ((uint32_t) b << 16 | a) & 0x7FFFFF);
 }
 
-static inline uint8_t dataRead(struct Xavix* m, uint16_t a) {
-	uint8_t const b = m->s.cpu.dataBank;
+static inline uint8_t bankRead(struct Xavix* m, uint8_t b, uint16_t a) {
 	if (b < 0x80 && a < 0x8000) {
 		return lowRead(m, a);
 	}
@@ -106,8 +116,7 @@ static inline uint8_t dataRead(struct Xavix* m, uint16_t a) {
 	return extRead(m, at);
 }
 
-static inline void dataWrite(struct Xavix* m, uint16_t a, uint8_t v) {
-	uint8_t const b = m->s.cpu.dataBank;
+static inline void bankWrite(struct Xavix* m, uint8_t b, uint16_t a, uint8_t v) {
 	if (b < 0x80 && a < 0x8000) {
 		lowWrite(m, a, v);
 		return;
@@ -119,6 +128,14 @@ static inline void dataWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 	if (m->cartEeprom && at == 0x3FFFFF && (control & m->cartWriteBit)) {
 		i2cMemLines(&m->s.cartEeprom, v >> 1 & 1, v & 1);
 	}
+}
+
+static inline uint8_t dataRead(struct Xavix* m, uint16_t a) {
+	return bankRead(m, m->s.cpu.dataBank, a);
+}
+
+static inline void dataWrite(struct Xavix* m, uint16_t a, uint8_t v) {
+	bankWrite(m, m->s.cpu.dataBank, a, v);
 }
 
 // What video, sound and DMA read: the CPU's data rules with the bank given, the low bus limited to
@@ -674,6 +691,11 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 #define SETC(cond) (c->p = (uint8_t) ((c->p & ~FLAG_C) | ((cond) ? FLAG_C : 0)))
 #define SETV(cond) (c->p = (uint8_t) ((c->p & ~FLAG_V) | ((cond) ? FLAG_V : 0)))
 
+// The code bank's push and pull: on the original chip to its hidden stack, on the later chips to the
+// stack, above the return address
+#define BANKPUSH(v) (m->generation ? (void) PUSH(v) : (void) (TICK(), bankPush(c, v)))
+#define BANKPULL() (m->generation ? PULL() : (TICK(), bankPull(c)))
+
 static void bankPush(struct XavCpu* c, uint8_t v) {
 	c->bankStack[c->bankSp--] = v;
 }
@@ -755,8 +777,7 @@ static unsigned interrupt(struct Xavix* m, bool brk) {
 	}
 	bool const nmi = c->nmi;
 	c->nmi = false;
-	DUMMY();
-	bankPush(c, c->codeBank);
+	BANKPUSH(c->codeBank);
 	PUSH(c->pc >> 8);
 	PUSH(c->pc);
 	PUSH((c->p & ~FLAG_B) | FLAG_U | (brk ? FLAG_B : 0));
@@ -892,6 +913,161 @@ static void branch(struct Xavix* m, unsigned* cyc, bool taken) {
 	*cyc += cycles;
 }
 
+
+// The XaviX 2000's and 2002's opcodes in the slots where they differ from the original chip
+// (docs/notes/xavix2000.md): J, K, L and M, the PA and PB pointers, and the rest
+static const uint8_t laterSlot[32] = {
+	// a bit per opcode that the later chips change, 8 opcodes a byte
+	0x9C, 0x98, 0x9C, 0x9C, 0x88, 0x88, 0x9C, 0x9C, 0x9C, 0x88, 0x9C, 0x98, 0x9C, 0x88, 0x9C, 0x98,
+	0x8C, 0x8A, 0x8C, 0xD8, 0x88, 0x88, 0x8C, 0x88, 0x8C, 0x88, 0x9C, 0x98, 0x8C, 0x88, 0x9C, 0x98,
+};
+
+static void laterAlu(struct XavCpu* c, unsigned op, uint8_t v) {
+	switch (op) {
+	case 0: c->a |= v; SETNZ(c->a); break;
+	case 1: c->a &= v; SETNZ(c->a); break;
+	case 2: c->a ^= v; SETNZ(c->a); break;
+	case 3: adc(c, v); break;
+	case 5: c->a = v; SETNZ(c->a); break;
+	case 6: cmp(c, c->a, v); break;
+	default: sbc(c, v); break;
+	}
+}
+
+static unsigned later(struct Xavix* m, uint8_t opcode, unsigned cycles) {
+	CPU;
+	unsigned const col = opcode & 15, row = opcode >> 4;
+	if (col == 3 || col == 7 || col == 0xB || col == 0xF) {
+		if (!(row & 1)) {
+			// J, K, L and M (by column), with the ALU operation of the row pair
+			uint8_t* const r = col == 3 ? &c->j : col == 7 ? &c->k : col == 0xB ? &c->l : &c->m;
+			DUMMY();
+			if (row >> 1 == 4) {
+				*r = c->a;
+			} else {
+				laterAlu(c, row >> 1, *r);
+			}
+			return cycles;
+		}
+		uint32_t* const p = col == 3 || col == 0xB ? &c->pa : &c->pb;
+		if (col == 3 || col == 7) {
+			// Through the pointer, its own top byte as the bank
+			unsigned const op = row >> 1;
+			uint8_t const bank = (uint8_t) (*p >> 16);
+			uint16_t const at = (uint16_t) *p;
+			if (op == 4) {
+				TICK();
+				bankWrite(m, bank, at, c->a);
+			} else {
+				TICK();
+				uint8_t const v = bankRead(m, bank, at);
+				if (op < 3) {
+					DUMMY();
+				}
+				laterAlu(c, op, v);
+			}
+			return cycles;
+		}
+		// Byte moves between A and the pointer, and steps of its low byte
+		DUMMY();
+		switch (row) {
+		case 0x1: *p = (*p & 0xFFFF00) | c->a; break;
+		case 0x3: c->a = (uint8_t) *p; SETNZ(c->a); break;
+		case 0x5: *p = (*p & 0xFF00FF) | (uint32_t) c->a << 8; break;
+		case 0x7: c->a = (uint8_t) (*p >> 8); SETNZ(c->a); break;
+		case 0x9: *p = (*p & 0x00FFFF) | (uint32_t) c->a << 16; break;
+		case 0xB: c->a = (uint8_t) (*p >> 16); SETNZ(c->a); break;
+		case 0xD: *p = (*p & 0xFFFF00) | ((*p - 1) & 0xFF); SETNZ((uint8_t) *p); break;
+		default: *p = (*p & 0xFFFF00) | ((*p + 1) & 0xFF); SETNZ((uint8_t) *p); break;
+		}
+		return cycles;
+	}
+	uint16_t ea;
+	switch (opcode) {
+	case 0x02: DUMMY(); c->p ^= FLAG_C; break;
+	case 0x12: DUMMY(); PUSH(c->x); break;
+	case 0x52: DUMMY(); PUSH(c->y); break;
+	case 0x32: DUMMY(); DUMMY(); c->x = PULL(); SETNZ(c->x); break;
+	case 0x72: DUMMY(); DUMMY(); c->y = PULL(); SETNZ(c->y); break;
+	case 0xB2: DUMMY(); c->a = 0; SETNZ(c->a); break;
+	case 0xC2: DUMMY(); c->a--; SETNZ(c->a); break;
+	case 0xE2: DUMMY(); c->a++; SETNZ(c->a); break;
+	case 0xD2: DUMMY(); c->a ^= 0xFF; SETNZ(c->a); break;
+	case 0xF2: DUMMY(); c->a = (uint8_t) -c->a; SETNZ(c->a); break;
+	case 0x1A: DUMMY(); SETC(c->a & 1); c->a = (uint8_t) ((c->a >> 1) | (c->a & 0x80)); SETNZ(c->a); break;
+	case 0x89: DUMMY(); c->p |= FLAG_V; break;
+	case 0x04: case 0x14: case 0x0C: case 0x1C: {
+		// ASR on memory: a shift right keeping bit 7
+		bool const zp = opcode == 0x04 || opcode == 0x14;
+		ea = FETCH();
+		if (opcode == 0x14) {
+			DUMMY();
+			ea = (uint8_t) (ea + c->x);
+		} else if (!zp) {
+			ea |= (uint16_t) (FETCH() << 8);
+			if (opcode == 0x1C) {
+				DUMMY();
+				ea = (uint16_t) (ea + c->x);
+			}
+		}
+		uint8_t v = zp ? ZRD(ea) : RD(ea);
+		zp ? ZWR(ea, v) : WR(ea, v);
+		SETC(v & 1);
+		v = (uint8_t) ((v >> 1) | (v & 0x80));
+		SETNZ(v);
+		zp ? ZWR(ea, v) : WR(ea, v);
+		break;
+	}
+	case 0x3A: {
+		uint8_t const v = FETCH();
+		c->p = (uint8_t) ((c->p & ~(FLAG_N | FLAG_V | FLAG_Z)) | (v & 0xC0) | (c->a & v ? 0 : FLAG_Z));
+		break;
+	}
+	case 0x34: case 0x3C: {
+		ea = FETCH();
+		uint8_t v;
+		if (opcode == 0x34) {
+			DUMMY();
+			v = ZRD((uint8_t) (ea + c->x));
+		} else {
+			ea |= (uint16_t) (FETCH() << 8);
+			v = RD((uint16_t) (ea + c->x));
+		}
+		c->p = (uint8_t) ((c->p & ~(FLAG_N | FLAG_V | FLAG_Z)) | (v & 0xC0) | (c->a & v ? 0 : FLAG_Z));
+		break;
+	}
+	case 0x82: ea = FETCH(); ZWR(ea, 0); break;
+	case 0x92: ea = FETCH(); ea |= (uint16_t) (FETCH() << 8); WR(ea, 0); break;
+	case 0x9C: ea = FETCH(); ea |= (uint16_t) (FETCH() << 8); WR((uint16_t) (ea + c->x), c->y); break;
+	case 0x9E: ea = FETCH(); ea |= (uint16_t) (FETCH() << 8); WR((uint16_t) (ea + c->y), c->x); break;
+	case 0x5C: {
+		// The far JMP: bank, then the address
+		uint8_t const bank = FETCH();
+		uint8_t const lo = FETCH();
+		uint8_t const hi = FETCH();
+		c->pc = (uint16_t) (lo | hi << 8);
+		c->codeBank = bank;
+		break;
+	}
+	case 0x7C: {
+		// JMPF (abs): low, high and bank from a pointer read through the data bank
+		ea = FETCH();
+		ea |= (uint16_t) (FETCH() << 8);
+		uint8_t const lo = RD(ea);
+		uint8_t const hi = RD((ea & 0xFF00) | ((ea + 1) & 0xFF));
+		uint8_t const bank = RD((uint16_t) (ea + 2));
+		c->pc = (uint16_t) (lo | hi << 8);
+		c->codeBank = bank;
+		break;
+	}
+	default:
+		// The slots that became 1-byte NOPs
+		DUMMY();
+		break;
+	}
+	return cycles;
+}
+
 // Runs one instruction or interrupt, giving its cycles
 static unsigned step(struct Xavix* m) {
 	CPU;
@@ -905,6 +1081,9 @@ static unsigned step(struct Xavix* m) {
 	uint16_t ea = 0, tmp;
 	int zp = 0;
 	uint8_t const opcode = FETCH();
+	if (m->generation && laterSlot[opcode >> 3] >> (opcode & 7) & 1) {
+		return later(m, opcode, cycles);
+	}
 	switch (opcode) {
 	ALU(0x00, OP_ORA)
 	ALU(0x20, OP_AND)
@@ -1010,7 +1189,7 @@ static unsigned step(struct Xavix* m) {
 		c->p = (uint8_t) ((tmp & ~FLAG_B) | FLAG_U);
 		c->pc = PULL();
 		c->pc |= (uint16_t) (PULL() << 8);
-		c->codeBank = bankPull(c);
+		c->codeBank = BANKPULL();
 		break;
 	case 0x60:
 		DUMMY();
@@ -1034,8 +1213,7 @@ static unsigned step(struct Xavix* m) {
 		DUMMY();
 		DUMMY();
 		uint8_t const bank = FETCH();
-		TICK();
-		bankPush(c, c->codeBank);
+		BANKPUSH(c->codeBank);
 		uint8_t const lo = FETCH();
 		uint16_t const last = c->pc;
 		uint8_t const hi = fetch(m, c->pc);
@@ -1052,8 +1230,7 @@ static unsigned step(struct Xavix* m) {
 		DUMMY();
 		c->pc = PULL();
 		c->pc |= (uint16_t) (PULL() << 8);
-		TICK();
-		c->codeBank = bankPull(c);
+		c->codeBank = BANKPULL();
 		DUMMY();
 		c->pc++;
 		break;

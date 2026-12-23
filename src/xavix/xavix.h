@@ -23,6 +23,8 @@ struct XavCpu {
 	uint16_t pc;
 	uint8_t a, x, y, s, p;
 	uint8_t codeBank, dataBank;
+	uint8_t j, k, l, m;   // the XaviX 2000's extra registers
+	uint32_t pa, pb;      // and its 24-bit pointers
 	uint8_t bankSp;
 	uint8_t bankStack[256];
 	bool nmi;               // an NMI edge not yet taken
@@ -102,6 +104,7 @@ struct Xavix {
 	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
 	bool openDrain;
 	bool pal, nvram, doubleClock;
+	uint8_t generation; // 0 the original chip, 1 the XaviX 2000, 2 the 2002 (SuperXaviX)
 	bool nvramZero; // its battery-kept RAM leaves the factory cleared, not filled
 	uint16_t buttons;
 	int16_t stick[2];
