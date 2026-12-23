@@ -129,9 +129,15 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - SPI flash boards: the flash answers with Macronix's ID whatever its maker, because the boot ROM
       takes only `0xc2` and `0xd2`. "No NAND" is a ready bit (`0x7850` bit 15) that never sets. The RAM
       sizes come from the chip selects in the flash's header. Their ports read high with nothing pressed.
-      The buttons (SPI_BUTTONS in tools/mksets.py) were found by pressing each pin in turn and watching the
-      picture, so directions are partly guesses and any button that did nothing at the time is missing.
-    - Two of them go black after their one known button and stay black.
+      The buttons (SPI_BUTTONS in tools/mksets.py) come from the pins each program tests and from pressing
+      them, so which one is up, down, A or B is partly a guess.
+    - The touch panels and printed sheets are key matrices. Which row and column is which comes from what
+      each spot opens. The two panels' pictures are sideways, for a unit held upright; they aren't turned
+      here, and a touch goes by the picture as shown.
+    - The accelerometer on one board is taken as a Bosch BMA250 lying flat until the stick tilts it. Which
+      way each axis points is a guess.
+    - Three boards' save EEPROMs, which MAME leaves out, are taken as 24C16s. One asks for block 7, which a smaller chip strapped to
+      that address would also answer.
     - A tile layer with control bit 7 set and bit 0 clear is taken as RGB565 tiles, each map entry the
       tile's word address with the top bits from the attribute map, and no transparent colour. One game uses
       it; the guide and MAME don't have it.
@@ -142,6 +148,13 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - One game now draws, but only vertical stripes, where it used to stay black.
     - One NAND game still stops on a black screen, and the
       GPL16258VB games stop on the start-up screen or before.
+
+15. **Buttons MAME leaves blank** (OWN_BUTTONS in tools/mksets.py) come from the pins a program tests and from
+    what each does on screen. Which is which on the real unit is a guess.
+    - Still without controls: the touch-screen TV games (a panel on the SPI port), one unit with its own
+      keyboard, a globe, a music camera, one clock whose keys sit behind a serial chip, and two
+      multi-game sets.
+    - The drawing studios have a few of their buttons, but no pen.
 
 ## Decided
 

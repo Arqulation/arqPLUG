@@ -62,6 +62,7 @@ struct Plug {
 	// right and down positive
 	uint16_t buttons;
 	int16_t stick[2];
+	bool touch; // the board has a touch panel: the stick points at it and A presses there
 	// The last frame: width by height, 0RGB8888, a row each width pixels
 	uint32_t picture[PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT];
 	unsigned width, height;

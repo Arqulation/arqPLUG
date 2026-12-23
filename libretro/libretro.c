@@ -160,6 +160,11 @@ void retro_run(void) {
 	plug.buttons = held;
 	plug.stick[0] = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 	plug.stick[1] = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+	if (plug.touch && input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED)) {
+		plug.stick[0] = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
+		plug.stick[1] = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
+		plug.buttons |= PLUG_A;
+	}
 	plugRunFrame(&plug);
 	if (plug.soundFrames) {
 		audio_batch_cb(plug.sound, plug.soundFrames);

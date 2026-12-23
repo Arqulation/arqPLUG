@@ -133,6 +133,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->gpl = NULL;
 			return loadFail(p, "out of memory");
 		}
+		p->touch = plugPorts[p->game.set->input].across[0] != 0;
 		if (nand) {
 			gplNand(p->gpl, p->game.region[PLUG_R_NANDROM].data, p->game.region[PLUG_R_NANDROM].size,
 			        (const uint16_t*) p->bootRom);
@@ -246,6 +247,7 @@ void plugUnload(struct Plug* p) {
 	}
 	free(p->gpl);
 	p->gpl = NULL;
+	p->touch = false;
 	if (p->xav) {
 		xavFree(p->xav);
 	}
@@ -437,7 +439,11 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = sizeof p->elan->s.ram;
 		return p->elan->s.ram;
 	}
-	if (p->gpl && which != PLUG_MEMORY_SAVE) {
+	if (p->gpl && which == PLUG_MEMORY_SAVE) {
+		*size = p->gpl->board->eeprom;
+		return p->gpl->board->eeprom ? p->gpl->s.eeprom.data : NULL;
+	}
+	if (p->gpl) {
 		*size = sizeof p->gpl->s.ram;
 		return p->gpl->s.ram;
 	}

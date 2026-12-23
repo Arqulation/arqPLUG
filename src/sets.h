@@ -141,6 +141,11 @@ struct PlugPorts {
 	uint16_t idle[3], driven[3];
 	uint8_t port[12];
 	uint16_t mask[12];
+	// A key matrix, its pins as 1 + port * 16 + pin and 0 for none: the one a button joins its own to, and for a
+	// touch panel, the pins of its columns left to right and of its rows top to bottom, as the picture has them
+	uint8_t row[12];
+	uint8_t across[8], down[8];
+	bool tilt; // an accelerometer on port B, tilted by the stick
 };
 
 struct PlugRegionData {

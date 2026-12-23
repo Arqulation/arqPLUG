@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "../i2cmem.h"
 #include "../sets.h"
 #include "../spg2xx/spg2xx.h"
 #include "../unsp/unsp.h"
@@ -23,7 +24,14 @@ struct GplTick {
 	uint64_t next, period; // period 0: stopped
 };
 
-enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICK_TIMER_A, GPL_TICK_DRAW = GPL_TICK_TIMER_A + 4, GPL_TICKS };
+enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICK_TIMER_A, GPL_TICK_DRAW = GPL_TICK_TIMER_A + 4, GPL_TICK_DAC, GPL_TICKS };
+
+// One of the two DAC channels software plays its own samples through
+struct GplDac {
+	uint16_t fifo[16];
+	uint8_t at, count;
+	int16_t level; // the sample it's putting out
+};
 
 // Everything a save state keeps
 struct GplState {
@@ -36,6 +44,13 @@ struct GplState {
 	uint16_t videoIrq;       // P_PPU_IRQ_STS
 	struct SpgSound sound;   // the SPG2xx's sound block (spg2xx/sound.inc)
 	struct GplTick tick[GPL_TICKS];
+	struct GplDac dac[2];
+	struct I2cMem eeprom;
+	uint8_t tiltCount, tiltCmd, tiltOut; // the accelerometer: clocks since its chip select fell, the command, its answer
+	// Each DMA channel's other transfer, from its registers 1 to 6: written while one waits or runs, it follows
+	// it. dmaSets counts the ones given before the channel starts; dmaQueued and dmaEvery are a bit a channel.
+	uint16_t dmaNext[4][8];
+	uint8_t dmaSets[4], dmaQueued, dmaEvery;
 	uint16_t line;
 	uint16_t rtcCount; // the RTC's 2048 Hz steps into the second
 	uint8_t spiRx[8], spiRxAt, spiRxCount; // the SPI controller's receive FIFO
@@ -60,6 +75,7 @@ struct Gpl {
 	uint32_t romWords;
 	uint32_t romMask; // the ROM's words (to a power of two) less one
 	uint16_t pins[3]; // what the board puts on ports A, B and C
+	uint16_t buttons; // Plug's buttons, for the ones on a key matrix
 	int16_t aim[2];   // where a light gun points: the left stick, -32768 to 32767 across the screen
 	uint16_t* csRam;  // the board's RAM: on chip select 1, then on a NAND board 64K words on chip select 0
 	uint32_t csRamWords;

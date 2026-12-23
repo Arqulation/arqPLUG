@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "gpl.h"
+#include "../plug.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,9 @@ enum {
 	SYS_INT1 = 0xA0, SYS_INT2 = 0xA1, SYS_INT3 = 0xA3,          // P_INT_Status1-3
 	SYS_TB_A = 0xB0, SYS_TB_B = 0xB1, SYS_TB_C = 0xB2, SYS_TB_RESET = 0xB8,
 	SYS_TIMER_A = 0xC0, // TimerA-D: control, CCP control, preload, CCP, up-count, each 8 words on (chapter 7)
-	SYS_INT_PRIORITY2 = 0xA5,
+	SYS_TIMER_E = 0xE0,
+	SYS_INT_PRIORITY1 = 0xA4, SYS_INT_PRIORITY2 = 0xA5,
+	SYS_CHA = 0xF0, SYS_CHB = 0xF8,                             // the DACs: control, data, FIFO (guide chapter 10)
 	SYS_DMA = 0x280, SYS_DMA_SEL = 0x2BE, SYS_DMA_INT = 0x2BF,                       // four channels of eight, P_DMA_INT
 	SYS_SEC = 0x120, SYS_MIN = 0x121, SYS_HOUR = 0x122,        // the RTC (guide chapter 9)
 	SYS_ALARM_SEC = 0x124, SYS_ALARM_MIN = 0x125, SYS_ALARM_HOUR = 0x126,
@@ -130,6 +133,21 @@ static void timerSet(struct GplState* s, unsigned x) {
 	s->tickArmed = true;
 }
 
+// The DACs' sample rate: TimerE's roll-overs, or with bit 10 of P_CHA_Ctrl one of the converter's own. The
+// guide has only the second; the boards that leave it off set TimerE up for it.
+static void dacSet(struct GplState* s) {
+	static const uint16_t rates[16] = { 44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000 };
+	uint16_t const* const r = &s->sys[SYS_TIMER_E];
+	double const hz = (s->sys[SYS_CHA] & 0x400) ? rates[s->sys[SYS_CHA] & 15] : timerHz(s, r[0]) / (65536 - r[2]);
+	uint64_t const period = ((s->sys[SYS_CHA] | s->sys[SYS_CHB]) & 0x2000) && hz >= 1 && hz <= 200000 ? (uint64_t) ((double) ((uint64_t) CLOCK << 16) / hz) : 0;
+	struct GplTick* const t = &s->tick[GPL_TICK_DAC];
+	if (period != t->period) {
+		t->period = period;
+		t->next = (s->clock << 16) + period;
+		s->tickArmed = true;
+	}
+}
+
 static uint16_t timerCount(const struct GplState* s, unsigned x) {
 	struct GplTick const* const t = &s->tick[GPL_TICK_TIMER_A + x];
 	uint16_t const preload = s->sys[SYS_TIMER_A + x * 8 + 2];
@@ -146,6 +164,7 @@ static void timersSet(struct GplState* s) {
 	for (unsigned x = 0; x < 4; x++) {
 		timerSet(s, x);
 	}
+	dacSet(s);
 }
 
 // A flag sets only when its interrupt is enabled (the guide doesn't say)
@@ -290,7 +309,13 @@ static bool timerLines(const struct GplState* s, bool fiq) {
 	return false;
 }
 
-// The IRQ lines: PPU (IRQ5), sound (IRQ4), TimeBaseA and B and the RTC's events (IRQ7), TimeBaseC and the
+// The DACs' FIFO interrupts, flag and enable set: on IRQ0, or FIQ with bits 5 and 6 of P_INT_Priority1
+static bool dacLines(const struct GplState* s, bool fiq) {
+	return ((s->sys[SYS_CHA] & 0xC000) == 0xC000 && (s->sys[SYS_INT_PRIORITY1] >> 5 & 1) == fiq) ||
+	       ((s->sys[SYS_CHB] & 0xC000) == 0xC000 && (s->sys[SYS_INT_PRIORITY1] >> 6 & 1) == fiq);
+}
+
+// The IRQ lines: DACs (IRQ0), PPU (IRQ5), sound (IRQ4), TimeBaseA and B and the RTC's events (IRQ7), TimeBaseC and the
 // scheduler (IRQ6), DMA and SPI (IRQ3)
 static unsigned gplIrq(struct Gpl* m) {
 	struct GplState* const s = &m->s;
@@ -301,6 +326,9 @@ static unsigned gplIrq(struct Gpl* m) {
 	// The sound block's beat counter and channels, on IRQ4 with the timers (MAME's lead) unless FIQ is chosen
 	if (!(s->sys[SYS_INT_PRIORITY3] & 4) && (gplSoundIrq(&s->sound) || gplSoundFiq(&s->sound))) {
 		lines |= 1u << 4;
+	}
+	if (dacLines(s, false)) {
+		lines |= 1;
 	}
 	if (timerLines(s, false)) {
 		lines |= 1u << 4;
@@ -332,7 +360,7 @@ static unsigned gplIrq(struct Gpl* m) {
 // on FIQ and none on IRQ4
 static bool gplFiq(struct Gpl* m) {
 	return ((m->s.sys[SYS_INT_PRIORITY3] & 4) && (gplSoundIrq(&m->s.sound) || gplSoundFiq(&m->s.sound))) ||
-	       timerLines(&m->s, true);
+	       timerLines(&m->s, true) || dacLines(&m->s, true);
 }
 
 // Where the chip-select space's word a falls on a board with RAM: the devices follow each other, each
@@ -392,6 +420,93 @@ void gplGraphicsWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 	}
 }
 
+// Whether pin (1 + port * 16 + pin) is an output driven low
+static bool drivenLow(const struct GplState* s, unsigned pin) {
+	const uint16_t* const io = &s->sys[SYS_IOA + (pin - 1) / 16 * 8];
+	return (io[2] & ~io[1]) >> (pin - 1) % 16 & 1;
+}
+
+// The spot of a touch panel the stick points at, a pin of each side; false without a panel
+static bool touched(const struct PlugPorts* p, const int16_t aim[2], unsigned pin[2]) {
+	for (unsigned side = 0; side < 2; side++) {
+		uint8_t const* const pins = side ? p->down : p->across;
+		unsigned n = 0;
+		while (n < 8 && pins[n]) {
+			n++;
+		}
+		if (!n) {
+			return false;
+		}
+		pin[side] = pins[(unsigned) (aim[side] + 32768) * n >> 16];
+	}
+	return true;
+}
+
+// The port's pins that pressed keys of a matrix pull low: a key joins two pins, and one has to be driven low
+static uint16_t matrixLow(const struct Gpl* m, unsigned port) {
+	uint16_t low = 0;
+	for (unsigned i = 0; i < 12; i++) {
+		unsigned const row = m->ports->row[i];
+		if (row && (m->buttons >> i & 1) && m->ports->port[i] == port && drivenLow(&m->s, row)) {
+			low |= m->ports->mask[i];
+		}
+	}
+	unsigned pin[2];
+	if ((m->buttons & PLUG_A) && touched(m->ports, m->aim, pin)) {
+		for (unsigned side = 0; side < 2; side++) {
+			if ((pin[side] - 1) / 16 == port && drivenLow(&m->s, pin[!side])) {
+				low |= (uint16_t) (1u << (pin[side] - 1) % 16);
+			}
+		}
+	}
+	return low;
+}
+
+// A Bosch BMA250 accelerometer (its data sheet's SPI and register map) on port B: chip select 12, clock 13,
+// in 15, out 14. A read's command bit and seven of address, then eight bits out, each after the clock falls.
+enum { TILT_CS = 1 << 12, TILT_CLK = 1 << 13, TILT_OUT = 1 << 14, TILT_IN = 1 << 15 };
+
+static uint8_t tiltRegister(const struct Gpl* m, unsigned r) {
+	// 256 steps to 1 g in ten bits, the top eight in the second register. Held level, tilted by the stick to
+	// 1 g each way.
+	int g[3] = { m->aim[0] / 128, m->aim[1] / 128, 0 };
+	int const left = 65536 - g[0] * g[0] - g[1] * g[1];
+	while (g[2] < 255 && (g[2] + 1) * (g[2] + 1) <= left) {
+		g[2]++;
+	}
+	if (r >= 2 && r < 8) {
+		unsigned const v = (unsigned) g[(r - 2) / 2] << 6 & 0xFFC0;
+		return (uint8_t) ((r & 1) ? v >> 8 : (v & 0xC0) | 1);
+	}
+	return r == 0 ? 3 : 0;
+}
+
+// Port B's outputs changed from before
+static void tiltStep(struct Gpl* m, uint16_t before) {
+	struct GplState* const s = &m->s;
+	uint16_t const now = s->sys[SYS_IOB + 1] & s->sys[SYS_IOB + 2];
+	if (now & TILT_CS) {
+		s->tiltCount = 0;
+	} else if ((now & ~before & TILT_CLK) && s->tiltCount < 16) {
+		if (s->tiltCount++ < 8) {
+			s->tiltCmd = (uint8_t) (s->tiltCmd << 1 | ((now & TILT_IN) != 0));
+		}
+	} else if ((before & ~now & TILT_CLK) && s->tiltCount >= 8) {
+		s->tiltOut = s->tiltCount == 8 ? tiltRegister(m, s->tiltCmd & 0x7F) : (uint8_t) (s->tiltOut << 1);
+	}
+}
+
+// A save EEPROM's two lines, pulled up where the chip lets go of them. Its clock may be on another port than its data
+static bool eepromLine(const struct GplState* s, unsigned pin) {
+	const uint16_t* const io = &s->sys[SYS_IOA + pin / 16 * 8];
+	return !(io[2] >> (pin & 15) & 1) || (io[1] >> (pin & 15) & 1);
+}
+
+static void eepromStep(struct Gpl* m) {
+	const struct PlugBoard* const b = m->board;
+	i2cMemLines(&m->s.eeprom, eepromLine(&m->s, b->eepromScl), eepromLine(&m->s, b->eepromPort * 16u + b->eepromSda));
+}
+
 static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 	struct GplState* const s = &m->s;
 	unsigned const base = SYS_IOA + port * 8;
@@ -400,6 +515,13 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		uint16_t const dir = s->sys[base + 2];
 		// Port E's bits 15-14 are the boot pins the boot ROM reads: both low on a NAND board, for the flash
 		uint16_t pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
+		pins &= (uint16_t) ~matrixLow(m, port);
+		if (port == 1 && m->ports->tilt && (s->tiltCmd & 0x80) && s->tiltCount >= 8 && !(s->tiltOut & 0x80)) {
+			pins &= (uint16_t) ~TILT_OUT;
+		}
+		if (m->board->eeprom && port == m->board->eepromPort) {
+			pins = (uint16_t) ((pins & ~(1u << m->board->eepromSda)) | (unsigned) s->eeprom.out << m->board->eepromSda);
+		}
 		return (uint16_t) ((s->sys[base + 1] & dir) | (pins & ~dir));
 	}
 	return s->sys[base + r];
@@ -522,6 +644,8 @@ static uint8_t nandRead(struct Gpl* m) {
 	return 0xFF;
 }
 
+static int dacChannel(const struct GplState* s, unsigned ch);
+
 static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	struct GplState* const s = &m->s;
 	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && (r & 7) < 5) {
@@ -529,6 +653,15 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	}
 	if (r >= SYS_TIMER_A && r < SYS_TIMER_A + 32 && (r & 7) == 4) {
 		return timerCount(s, (r - SYS_TIMER_A) / 8);
+	}
+	if (r == SYS_CHA + 2 || r == SYS_CHB + 2) {
+		unsigned const n = s->dac[r == SYS_CHB + 2].count;
+		return (uint16_t) (s->sys[r] | n | (n == 15 ? 0x8000 : 0) | (n ? 0 : 0x4000));
+	}
+	if (r >= SYS_DMA && r < SYS_DMA + 0x20 && !(r & 7)) {
+		unsigned const ch = (r - SYS_DMA) >> 3;
+		bool const busy = dacChannel(s, ch) >= 0 && (s->sys[r + 3] | (s->sys[r + 6] & 0x3FF));
+		return (uint16_t) (s->sys[r] | (busy ? 2 : 0) | (s->dmaQueued >> ch & 1) << 3);
 	}
 	if (r == SYS_MADC_DATA) {
 		// Nothing is wired to the converter: every channel reads full scale, as a full battery would
@@ -613,7 +746,19 @@ static void dmaWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 	}
 }
 
+static int16_t mixed(int a, int b) {
+	int const v = a + b;
+	return (int16_t) (v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+
+// The sound block's output with the DACs' on top: channel A on both sides, or with B on for stereo (bit 12 of
+// P_CHB_Ctrl) A on the left and B on the right
 static void soundOut(struct Gpl* m, int16_t left, int16_t right) {
+	struct GplState const* const s = &m->s;
+	int const a = (s->sys[SYS_CHA] & 0x2000) ? s->dac[0].level : 0;
+	bool const stereo = (s->sys[SYS_CHB] & 0x3400) == 0x3000;
+	left = mixed(left, a);
+	right = mixed(right, stereo ? s->dac[1].level : a);
 	if (m->soundFrames < m->soundMax) {
 		m->sound[2 * m->soundFrames] = left;
 		m->sound[2 * m->soundFrames + 1] = right;
@@ -737,18 +882,135 @@ static void spiDma(struct Gpl* m) {
 	}
 }
 
+// The DAC a channel's transfers go to at the DAC's own pace, or -1
+static int dacChannel(const struct GplState* s, unsigned ch) {
+	unsigned const from = s->sys[SYS_DMA_SEL] >> (4 * ch) & 0xF;
+	return (s->sys[SYS_DMA + ch * 8] & 5) != 5 ? -1 : from == 1 ? 0 : from == 7 ? 1 : -1;
+}
+
+static void dmaNextUp(struct GplState* s, unsigned ch) {
+	memcpy(&s->sys[SYS_DMA + ch * 8 + 1], &s->dmaNext[ch][1], 6 * sizeof(uint16_t));
+	s->dmaQueued &= (uint8_t) ~(1u << ch);
+}
+
+static void dacPut(struct GplState* s, unsigned x, uint16_t v) {
+	struct GplDac* const d = &s->dac[x];
+	if (d->count < 15) {
+		d->fifo[(d->at + d->count++) & 15] = v;
+	}
+}
+
+// Keeps the DACs' FIFOs full from the channels that feed them. A finished transfer interrupts if none is
+// queued behind it, or at every one with bit 3 of P_DMA_Ctrl written 1.
+static void dacFill(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	for (unsigned ch = 0; ch < 4; ch++) {
+		uint16_t* const d = &s->sys[SYS_DMA + ch * 8];
+		int const x = dacChannel(s, ch);
+		while (x >= 0 && (d[3] | (d[6] & 0x3FF)) && s->dac[x].count < 15) {
+			uint32_t const src = d[1] | (uint32_t) (d[4] & 0x3FF) << 16;
+			dacPut(s, (unsigned) x, dmaRead(m, src));
+			uint32_t const at = src + ((d[0] & 0x80) ? 0 : (d[0] & 0x20) ? 0xFFFFFFFFu : 1);
+			uint32_t const count = (d[3] | (uint32_t) (d[6] & 0x3FF) << 16) - 1;
+			d[1] = (uint16_t) at;
+			d[4] = (uint16_t) (at >> 16 & 0x3FF);
+			d[3] = (uint16_t) count;
+			d[6] = (uint16_t) (count >> 16);
+			if (!count) {
+				bool const queued = s->dmaQueued >> ch & 1;
+				if (!queued || (s->dmaEvery >> ch & 1)) {
+					s->sys[SYS_DMA_INT] |= (uint16_t) (1u << ch);
+				}
+				if (queued) {
+					dmaNextUp(s, ch);
+				}
+			}
+		}
+	}
+}
+
+static void dacStep(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	for (unsigned x = 0; x < 2; x++) {
+		struct GplDac* const d = &s->dac[x];
+		uint16_t* const ctrl = &s->sys[x ? SYS_CHB : SYS_CHA];
+		if ((*ctrl & 0x2000) && d->count) {
+			uint16_t const v = d->fifo[d->at];
+			d->at = (d->at + 1) & 15;
+			d->count--;
+			d->level = (int16_t) ((s->sys[SYS_CHA] & 0x800) ? v : v ^ 0x8000);
+		}
+	}
+	dacFill(m);
+	for (unsigned x = 0; x < 2; x++) {
+		uint16_t* const ctrl = &s->sys[x ? SYS_CHB : SYS_CHA];
+		if ((*ctrl & 0x2000) && s->dac[x].count < (ctrl[2] >> 4 & 15)) {
+			*ctrl |= 0x8000;
+		}
+	}
+}
+
+// The DACs' registers 0 to 2 written
+static void dacWrite(struct Gpl* m, unsigned x, unsigned k, uint16_t v) {
+	struct GplState* const s = &m->s;
+	uint16_t* const r = &s->sys[x ? SYS_CHB : SYS_CHA];
+	if (k == 0) {
+		r[0] = (uint16_t) ((r[0] & 0x8000 & ~v) | (v & (x ? 0x7FFF : 0x7DFF)));
+		dacSet(s);
+	} else if (k == 1) {
+		dacPut(s, x, v);
+	} else {
+		r[2] = v & 0xF0;
+		if (v & 0x100) {
+			memset(&s->dac[x], 0, sizeof s->dac[x]);
+		}
+	}
+}
+
 static void dmaWriteReg(struct Gpl* m, unsigned r, uint16_t v) {
 	struct GplState* const s = &m->s;
 	unsigned const ch = (r - SYS_DMA) >> 3, k = r & 7;
 	if (k == 0 && (v & 0x200)) {
 		// Software reset: the channel's registers back to 0
 		memset(&s->sys[SYS_DMA + ch * 8], 0, 8 * sizeof s->sys[0]);
+		s->dmaSets[ch] = 0;
+		s->dmaQueued &= (uint8_t) ~(1u << ch);
+		return;
+	}
+	uint16_t* const d = &s->sys[SYS_DMA + ch * 8];
+	if (k && k < 7 && dacChannel(s, ch) >= 0 && (d[3] | (d[6] & 0x3FF))) {
+		// One is running: these are the next one's, whole once its count's low word is written
+		s->dmaNext[ch][k] = v;
+		if (k == 3) {
+			s->dmaQueued |= (uint8_t) (1u << ch);
+		}
 		return;
 	}
 	// BS (bit 1) and DBF (bit 3) only read
 	s->sys[r] = k == 0 ? (uint16_t) (v & ~0xA) : v;
+	if (k == 3 && !(d[0] & 1)) {
+		// A second set before the channel starts waits behind the first
+		if (s->dmaSets[ch] < 2 && ++s->dmaSets[ch] == 1) {
+			memcpy(&s->dmaNext[ch][1], &d[1], 6 * sizeof(uint16_t));
+		}
+	}
+	if (k == 0) {
+		s->dmaEvery = (uint8_t) ((s->dmaEvery & ~(1u << ch)) | (v >> 3 & 1) << ch);
+		if ((v & 1) && dacChannel(s, ch) >= 0 && s->dmaSets[ch] == 2) {
+			for (unsigned i = 1; i < 7; i++) {
+				uint16_t const first = s->dmaNext[ch][i];
+				s->dmaNext[ch][i] = d[i];
+				d[i] = first;
+			}
+			s->dmaQueued |= (uint8_t) (1u << ch);
+		}
+		if (v & 1) {
+			s->dmaSets[ch] = 0;
+		}
+	}
 	if (k == 0 || k == 3 || k == 6) {
 		dmaRun(m, ch);
+		dacFill(m);
 		spiDma(m);
 	}
 }
@@ -759,7 +1021,16 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		dmaWriteReg(m, r, v);
 		return;
 	}
+	if ((r >= SYS_CHA && r < SYS_CHA + 3) || (r >= SYS_CHB && r < SYS_CHB + 3)) {
+		dacWrite(m, r >= SYS_CHB, r & 7, v);
+		return;
+	}
 	switch (r) {
+	case SYS_TIMER_E:
+	case SYS_TIMER_E + 2:
+		s->sys[r] = v;
+		dacSet(s);
+		return;
 	case SYS_MADC_CTRL:
 		// A manual conversion is ready at once (bits 15 and 7); bit 15 clears on writing 1
 		s->sys[r] = (uint16_t) ((s->sys[r] & 0x8080 & ~(v & 0x8000)) | (v & 0x4007) | ((v & 0x40) ? 0x8080 : 0));
@@ -868,10 +1139,17 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		clockSet(s);
 		return;
 	}
+	uint16_t const portB = s->sys[SYS_IOB + 1] & s->sys[SYS_IOB + 2];
 	s->sys[r] = v;
 	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && !(r & 7)) {
 		// A write to a port's data goes to its buffer, as on the SPG2xx
 		s->sys[r + 1] = v;
+	}
+	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && m->board->eeprom) {
+		eepromStep(m);
+	}
+	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->tilt) {
+		tiltStep(m, portB);
 	}
 	if (r >= SYS_IOB && r < SYS_IOB + 5 && !flashSelected(m)) {
 		// The SPI flash's command ends as its chip select rises
@@ -1041,6 +1319,9 @@ static void ticked(struct Gpl* m, unsigned which) {
 	case GPL_TICK_SOUND:
 		gplSoundSample(m);
 		break;
+	case GPL_TICK_DAC:
+		dacStep(m);
+		break;
 	case GPL_TICK_DRAW:
 		s->tick[which].period = 0;
 		return;
@@ -1092,6 +1373,8 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
 	}
 	m->romMask = size - 1;
 	memcpy(m->pins, ports->idle, sizeof m->pins);
+	// A new EEPROM comes erased
+	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
 	m->width = 320;
 	m->height = 240;
 	if (board->flags & (PLUG_BOARD_CS1_RAM | PLUG_BOARD_NAND | PLUG_BOARD_SPI)) {
@@ -1176,8 +1459,12 @@ void gplFree(struct Gpl* m) {
 void gplReset(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	uint64_t const clock = s->clock;
+	uint8_t eeprom[I2CMEM_MAX];
+	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
 	memset(s, 0, sizeof *s);
 	s->clock = clock;
+	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
+	i2cMemReset(&s->eeprom, m->board->eeprom ? m->board->eeprom : 512);
 	// TimeBaseA is on after reset (guide page 80), and the CPU runs at 12 MHz, P_PLLN at 16 (page 17)
 	s->sys[SYS_TB_A] = 0x2000;
 	s->sys[SYS_PLLN] = 0x10;
@@ -1200,10 +1487,11 @@ void gplReset(struct Gpl* m) {
 }
 
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
+	m->buttons = buttons;
 	memcpy(m->aim, stick, sizeof m->aim);
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	for (unsigned i = 0; i < 12; i++) {
-		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
+		if ((buttons >> i & 1) && m->ports->port[i] < 3 && !m->ports->row[i]) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
 		}
 	}
@@ -1275,8 +1563,13 @@ void gplLoaded(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	gplCpuLoaded(&s->cpu);
 	gplSoundLoaded(&s->sound);
+	i2cMemLoaded(&s->eeprom);
 	if (s->line >= 525) {
 		s->line = 0;
+	}
+	for (unsigned x = 0; x < 2; x++) {
+		s->dac[x].at &= 15;
+		s->dac[x].count &= 15;
 	}
 	scaleSet(s);
 	for (unsigned i = 0; i < GPL_TICKS; i++) {

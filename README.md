@@ -12,8 +12,9 @@ families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
 - **SPG110**: runs, with picture, sound and saves.
 - **GPL16250**: partly. Boards that boot from ROM, or from NAND flash, mostly run, and so do the
   handhelds. The light-gun games run, but the gun's camera is a stand-in that the left stick aims.
-  Boards that boot from SPI flash load, and most reach a title screen or menu. Their buttons were found by
-  trial, so some are missing or in odd places. Some NAND boards stop before their title screen.
+  Boards that boot from SPI flash load, and most reach a title screen or menu. Touch panels work with a
+  mouse, a touch screen or the left stick and A. Some buttons may be in odd places. Some NAND boards stop
+  before their title screen.
 - **XaviX, Elan and VT1682**: not yet.
 
 Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The

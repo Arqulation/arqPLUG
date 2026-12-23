@@ -564,19 +564,62 @@ SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
 
 # The boards that boot from SPI flash, whose inputs aren't in MAME: every pin rests high and a button pulls it low.
 # Each button's place (up, down, left, right, A, B, X, Y, L, R, Start, Select) and its port and pin, found by pressing
-# each pin in turn
+# each pin in turn; with another port and pin after it, the button joins the two in a key matrix
 SPI_BUTTONS = {
-	"jspodred": {4: (2, 12)},
-	"wildking": {4: (2, 11)},
+	"jspodred": {5: (4, 8, 4, 1), 6: (4, 8, 4, 2), 10: (2, 12)},
+	"wildking": {5: (4, 8, 4, 1), 6: (4, 8, 4, 2), 10: (2, 11)},
 	"bkrankp": {0: (0, 13), 1: (0, 12), 2: (0, 11), 3: (0, 10), 4: (1, 10), 5: (1, 11), 6: (0, 14), 7: (0, 15), 8: (1, 3)},
-	"pokegach": {3: (1, 11), 4: (1, 8)},
-	"pokegac2": {3: (1, 11), 4: (1, 8), 5: (1, 9)},
-	"pokegac2y": {3: (1, 11), 4: (1, 8), 5: (1, 9)},
-	"prailpls": {2: (1, 10), 3: (1, 11), 4: (2, 10), 5: (2, 11), 6: (2, 5)},
-	"anpaneng": {0: (2, 5), 1: (2, 6), 2: (0, 8), 3: (0, 9), 4: (2, 7), 5: (2, 8), 6: (2, 9), 7: (2, 10), 8: (2, 11), 9: (2, 12),
-	             10: (0, 10), 11: (0, 14)},
+	"anpaneng": {2: (0, 8), 3: (0, 9), 10: (0, 10), 11: (0, 14)},
+	"pokegach": {2: (1, 11), 3: (1, 12), 4: (1, 8), 5: (1, 9), 6: (1, 10)},
+	"pokegac2": {0: (2, 7), 1: (2, 8), 2: (2, 9), 3: (2, 10), 4: (1, 8), 5: (1, 9), 6: (1, 10), 8: (1, 11), 9: (1, 12)},
+	"pokegac2y": {0: (2, 7), 1: (2, 8), 2: (2, 9), 3: (2, 10), 4: (1, 8), 5: (1, 9), 6: (1, 10), 8: (1, 11), 9: (1, 12)},
+	"prailpls": {0: (1, 12), 1: (1, 13), 2: (1, 10), 3: (1, 11), 4: (2, 10), 5: (2, 11), 6: (2, 5), 7: (2, 6), 8: (1, 14), 9: (1, 15)},
 	"vmastspi": {0: (2, 9), 1: (2, 10), 4: (2, 8), 5: (2, 7), 6: (2, 6)},
 }
+
+# SPG2xx boards' save EEPROMs that MAME leaves out: bytes, the port and the bits of its data and clock
+OWN_EEPROMS = {"ban_tam2": (2048, 0, 12, 11)}
+# GPL16250 boards' save EEPROMs, which MAME leaves out: bytes, and the pins of its data and clock as port * 16 + pin
+GPL_EEPROMS = {
+	"fpsport": (2048, 20, 21),
+	"pokegac2": (2048, 38, 52),
+	"pokegac2y": (2048, 38, 52),
+}
+
+# Other boards whose inputs MAME leaves blank, from what their programs test: what ports A, B and C rest at, and
+# the buttons as above
+HIGH = (0xFFFF,) * 3
+OWN_BUTTONS = {
+	"ban_tam2": (HIGH, {0: (2, 1), 1: (2, 0), 4: (0, 0), 5: (0, 1), 6: (0, 2), 7: (0, 4), 8: (0, 5), 9: (0, 6)}),
+	"dinothun": (HIGH, {0: (0, 4), 1: (0, 5), 2: (0, 6), 3: (0, 7), 4: (0, 1), 5: (0, 2), 6: (0, 3), 11: (0, 0)}),
+	"genitvp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
+	"vtechtvssp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
+	"vtechtvsgr": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
+	"lexiart": ((0xFEFF, 0xFFFF, 0xFFFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 4), 5: (0, 5), 6: (0, 6), 7: (0, 7)}),
+	"lexibds": (HIGH, {4: (0, 5), 5: (0, 7), 6: (0, 8)}),
+	"wfart": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
+	"wfcentro": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
+	"fpsport": ((0, 0x0003, 0), {4: (1, 0), 5: (1, 1)}),
+	"wrlshunt": ((0x0001, 0x00FF, 0), {0: (1, 0), 1: (1, 1), 2: (1, 2), 3: (1, 3), 4: (1, 4), 5: (1, 5), 6: (1, 6), 7: (1, 7)}),
+}
+
+# The ones whose buttons drive their pins high instead: what ports A, B and C rest at
+SPI_RESTING = {
+	"pokegach": (0xFFFF, 0xE0FF, 0xFFFF),
+	"pokegac2": (0xFFFF, 0xE0FF, 0xF87F),
+	"pokegac2y": (0xFFFF, 0xE0FF, 0xF87F),
+}
+
+# The touch panels among them: the port and pins of their columns left to right and rows top to bottom, as the
+# picture has them
+TOUCH_PANELS = {
+	"jspodred": ((4, (10, 7, 6, 9)), (4, (2, 1, 0))),
+	"wildking": ((4, (10, 7, 6, 9)), (4, (2, 1, 0))),
+	"anpaneng": ((2, (5, 6, 7, 8, 9, 10, 11, 12)), (1, (10, 11, 12, 13, 14, 15))),
+}
+
+# And the ones with an accelerometer on port B
+TILTED = {"vmastspi"}
 
 # Pins a set's board holds low where MAME's ports rest them high: the port (0-2) and pins. A wireless
 # receiver's data-ready line reads low with nothing to pass on; a USB cable's sense line reads low with
@@ -682,9 +725,19 @@ def main():
 				         tuple(v | pins if i == port else v for i, v in enumerate(entry[1]))) + entry[2:]
 			if "_gpspispi" in machine:
 				buttons = [(0xFF, 0)] * 12
-				for b, (port, pin) in SPI_BUTTONS.get(name, {}).items():
+				rows = [0] * 12
+				for b, (port, pin, *row) in SPI_BUTTONS.get(name, {}).items():
 					buttons[b] = (port, 1 << pin)
-				entry = ((0xFFFF,) * 3, (0xFFFF,) * 3, tuple(buttons))
+					if row:
+						rows[b] = 1 + row[0] * 16 + row[1]
+				sides = [tuple(1 + port * 16 + pin for pin in pins) for port, pins in TOUCH_PANELS.get(name, ())]
+				entry = (SPI_RESTING.get(name, (0xFFFF,) * 3), (0xFFFF,) * 3, tuple(buttons)) + ((tuple(rows), *(sides or [(0,), (0,)]), (int(name in TILTED),)),)
+			if name in OWN_BUTTONS:
+				resting, places = OWN_BUTTONS[name]
+				buttons = [(0xFF, 0)] * 12
+				for b, (port, pin) in places.items():
+					buttons[b] = (port, 1 << pin)
+				entry = (resting, (0xFFFF,) * 3, tuple(buttons))
 			if name in GUN_BUTTONS:
 				buttons = list(entry[2])
 				buttons[4:7] = [(0, 0x0002), (0, 0x0001), (0, 0x0004)]
@@ -699,6 +752,9 @@ def main():
 				board["eeprom"] = board["eeprom"] or I2C_REGISTERS.get(cls, 0)
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] or board["microwire"] else (2, 0, 1, 0, 0)
 				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text, resolve_ports(blocks, ports) if ports in blocks else {}), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
+				if name in OWN_EEPROMS:
+					size, *lines = OWN_EEPROMS[name]
+					board = board[:4] + (size,) + board[5:-6] + (*lines, 0, 0) + board[-1:]
 			else:
 				flags = ("PLUG_BOARD_CUSTOM",)
 				# Sprites take the first 256 colours whatever the palette control's bank bit says
@@ -725,7 +781,8 @@ def main():
 				# with a 160x128 LCD, which shows the picture's top left
 				if cls == "gameu_handheld_game_state":
 					flags += ("PLUG_BOARD_PORTD_BANK", "PLUG_BOARD_LCD_160")
-				board = (0x400000, True, 0, ram_words, 0, 0, 0, 0, 0, 0, 0, 256, flags, 2, 0, 1, 0, 0, NO_BANK)
+				eeprom, sda, scl = GPL_EEPROMS.get(name, (0, 32, 1))
+				board = (0x400000, True, 0, ram_words, eeprom, 0, 0, 0, 0, 0, 0, 256, flags, sda // 16, sda % 16, scl, 0, 0, NO_BANK)
 			if board not in board_table:
 				board_table.append(board)
 			if name not in roms:
@@ -816,9 +873,10 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugPorts plugPorts[] = {")
-	for idle, driven, buttons in port_table:
-		out("\t{{0x%04x, 0x%04x, 0x%04x}, {0x%04x, 0x%04x, 0x%04x}, {%s}, {%s}}," % (idle + driven + (
-			", ".join("%d" % b[0] for b in buttons), ", ".join("0x%04x" % b[1] for b in buttons))))
+	for idle, driven, buttons, *matrix in port_table:
+		out("\t{{0x%04x, 0x%04x, 0x%04x}, {0x%04x, 0x%04x, 0x%04x}, {%s}, {%s}%s}," % (idle + driven + (
+			", ".join("%d" % b[0] for b in buttons), ", ".join("0x%04x" % b[1] for b in buttons),
+			"".join(", {%s}" % ", ".join("%d" % v for v in part) for part in (matrix[0][:3] if matrix else ((0,),) * 3)) + ", " + ("true" if matrix and matrix[0][3][0] else "false"))))
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
