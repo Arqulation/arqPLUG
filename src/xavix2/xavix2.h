@@ -1,0 +1,67 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+// The XaviX 2: SSD's 32-bit chip, a RISC-like CPU with no 6502 in it, a draw-list picture painted into a
+// large canvas, DMA, an interrupt controller, 32 PIO pins and an EEPROM on two of them
+
+#include "../i2cmem.h"
+#include "../i2cmem64.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+	X2_WIDTH = 640, X2_HEIGHT = 400,
+	X2_CLOCK = 98000000, // MAME's guess: nothing is known of the real clock
+	X2_SOUND_RATE = 48000,
+	X2_ROM_SIZE = 0x1000000,
+	X2_RAM_SIZE = 0x10000,
+	X2_CRAM_SIZE = 0x20000, // 0xC0000000 up: the palette's 2 KB, then RAM nothing is known about
+};
+
+struct X2Cpu {
+	uint32_t r[8];   // r6 is the stack pointer, r7 the link register
+	uint32_t hr[64]; // 0 and 1 the product, 2 the quotient, 3 the remainder, 4 the flags
+	uint32_t pc;
+	uint32_t ilr;    // the return address an interrupt saves
+	uint8_t iflags;  // the flags an interrupt saves
+	uint8_t eiDelay; // instructions to go after ei before an interrupt can be taken, plus one
+	bool wait;       // in wait, until an interrupt
+};
+
+struct X2State {
+	struct X2Cpu cpu;
+	uint8_t ram[X2_RAM_SIZE];
+	uint8_t cram[X2_CRAM_SIZE];
+	uint8_t io[0x2000];          // 0xFFFFE000 up, as last written
+	uint64_t clock;              // CPU cycles since power-on
+	uint64_t dmaAt;              // when the DMA's interrupt is due, 0 for none
+	uint32_t frameRest;          // the part-cycles carried between frames, in sixtieths
+	uint16_t active, enable, nmi; // the interrupt controller's levels
+	struct I2cMem eeprom;        // the Bandai boards' 24C08
+	struct I2cMem64 eeprom64;    // the fitness cartridges' 24C64
+};
+
+struct X2 {
+	struct X2State s;
+	uint8_t* rom;    // 16 MB, the set's ROM from offset 0, zeros after it
+	uint8_t board;   // 0 plain, 1 the Bandai boards, 2 the fitness cartridges
+	uint8_t sdaPin, sclPin;
+	uint16_t buttons;
+	uint32_t screen[X2_WIDTH * X2_HEIGHT]; // the canvas's visible window: cleared each vblank, so not kept
+	uint32_t order[0x10000];             // a draw list's sort keys
+	bool debug;                          // print the debug port's text to stderr (XAVIX2_DEBUG set)
+};
+
+// Takes the set's ROM and its input ports' name CRC, which tells the board
+bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t portsName);
+void x2Free(struct X2* m);
+void x2Reset(struct X2* m);
+void x2Buttons(struct X2* m, uint16_t buttons);
+size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max);
+void x2Loaded(struct X2* m);
+// Its EEPROM's bytes, NULL for none
+uint8_t* x2Eeprom(struct X2* m, size_t* size);

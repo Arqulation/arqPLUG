@@ -8,6 +8,7 @@
 #include "spg2xx/spg2xx.h"
 #include "xavix/xavix.h"
 #include "elan/elan.h"
+#include "xavix2/xavix2.h"
 #include "vt1682/vt1682.h"
 
 #include <stdio.h>
@@ -24,7 +25,7 @@ static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_ELAN] = { "Elan", ELAN_WIDTH, ELAN_HEIGHT, 60.0, ELAN_SOUND_RATE },
 	[PLUG_FAMILY_VT1682] = { "VT1682", VT_WIDTH, VT_HEIGHT, 60.0, 48000 },
 	[PLUG_FAMILY_SPG29X] = { "SPG29x", 320, 240, 60.0, 48000 },
-	[PLUG_FAMILY_XAVIX2] = { "XaviX 2", 320, 240, 60.0, 48000 },
+	[PLUG_FAMILY_XAVIX2] = { "XaviX 2", X2_WIDTH, X2_HEIGHT, 60.0, X2_SOUND_RATE },
 	[PLUG_FAMILY_GPARM] = { "GeneralPlus ARM", 320, 240, 60.0, 48000 },
 	[PLUG_FAMILY_OTHER] = { "plug-and-play", 320, 240, 60.0, 48000 },
 };
@@ -194,6 +195,18 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = p->elan->fps;
+	} else if (p->family == PLUG_FAMILY_XAVIX2) {
+		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINCPU];
+		if (rom->size < 0x100) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		p->x2 = malloc(sizeof *p->x2);
+		if (!p->x2 || !x2Init(p->x2, rom->data, rom->size, p->game.set->ports)) {
+			free(p->x2);
+			p->x2 = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = 60.0;
 	}
 	plugReset(p);
 	return true;
@@ -225,6 +238,11 @@ void plugUnload(struct Plug* p) {
 	}
 	free(p->elan);
 	p->elan = NULL;
+	if (p->x2) {
+		x2Free(p->x2);
+	}
+	free(p->x2);
+	p->x2 = NULL;
 	free(p->bootRom);
 	p->bootRom = NULL;
 	plugGameFree(&p->game);
@@ -251,6 +269,9 @@ void plugReset(struct Plug* p) {
 	}
 	if (p->elan) {
 		elanReset(p->elan);
+	}
+	if (p->x2) {
+		x2Reset(p->x2);
 	}
 }
 
@@ -285,6 +306,12 @@ void plugRunFrame(struct Plug* p) {
 	if (p->elan) {
 		elanButtons(p->elan, p->buttons);
 		p->soundFrames = elanRunFrame(p->elan, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->frame++;
+		return;
+	}
+	if (p->x2) {
+		x2Buttons(p->x2, p->buttons);
+		p->soundFrames = x2RunFrame(p->x2, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;
 	}
@@ -352,6 +379,13 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = sizeof p->vt->s.ram;
 		return p->vt->s.ram;
 	}
+	if (p->x2) {
+		if (which == PLUG_MEMORY_SAVE) {
+			return x2Eeprom(p->x2, size);
+		}
+		*size = sizeof p->x2->s.ram;
+		return p->x2->s.ram;
+	}
 	if (p->elan && which != PLUG_MEMORY_SAVE) {
 		*size = sizeof p->elan->s.ram;
 		return p->elan->s.ram;
@@ -372,7 +406,7 @@ size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
 	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
-	       (p->elan ? sizeof p->elan->s : 0);
+	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -413,6 +447,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	}
 	if (p->elan) {
 		memcpy(data + STATE_SIZE, &p->elan->s, sizeof p->elan->s);
+	}
+	if (p->x2) {
+		memcpy(data + STATE_SIZE, &p->x2->s, sizeof p->x2->s);
 	}
 }
 
@@ -455,6 +492,10 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	if (p->elan) {
 		memcpy(&p->elan->s, data + STATE_SIZE, sizeof p->elan->s);
 		elanLoaded(p->elan);
+	}
+	if (p->x2) {
+		memcpy(&p->x2->s, data + STATE_SIZE, sizeof p->x2->s);
+		x2Loaded(p->x2);
 	}
 	return true;
 }

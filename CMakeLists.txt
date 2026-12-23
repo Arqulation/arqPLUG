@@ -28,6 +28,7 @@ set(CORE_SOURCES
 	src/vt1682/video.c
 	src/elan/elan.c
 	src/elan/video.c
+	src/xavix2/xavix2.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
