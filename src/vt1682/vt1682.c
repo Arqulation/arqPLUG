@@ -684,7 +684,7 @@ static void soundRelease(struct Vt1682* m) {
 // ---- Running
 
 static void soundEmit(struct Vt1682* m) {
-	while (m->soundTick <= (double) m->s.scycles) {
+	while (m->s.soundTick <= (double) m->s.scycles) {
 		if (m->soundOut && m->soundPos < m->soundMax) {
 			int const l = ((int) m->s.dac[0] - 2048) * 8, r = ((int) m->s.dac[1] - 2048) * 8;
 			int16_t* const o = m->soundOut + 2 * m->soundPos;
@@ -696,7 +696,7 @@ static void soundEmit(struct Vt1682* m) {
 			}
 			m->soundPos++;
 		}
-		m->soundTick += m->soundStep;
+		m->s.soundTick += m->soundStep;
 	}
 }
 
@@ -789,14 +789,18 @@ void vtReset(struct Vt1682* m) {
 	m->s.random = 0x1682;
 	m->s.cpu.s = 0xFD;
 	vtMainReset(m, &m->s.cpu);
-	m->soundTick = (double) m->s.scycles;
+	m->s.soundTick = (double) m->s.scycles;
 }
 
 void vtLoaded(struct Vt1682* m) {
 	vtMainLoaded(&m->s.cpu);
 	vtSoundLoaded(&m->s.scpu);
 	i2cMemLoaded(&m->s.eeprom);
-	m->soundTick = (double) m->s.scycles;
+	// The next sample is never far from the sound CPU's clock: a crafted state's is brought back to it
+	double const ahead = m->s.soundTick - (double) m->s.scycles;
+	if (!(ahead > -4 * m->soundStep && ahead < 4 * m->soundStep)) {
+		m->s.soundTick = (double) m->s.scycles;
+	}
 }
 
 bool vtInit(struct Vt1682* m, const uint8_t* rom, uint32_t size, uint32_t machine, uint32_t init,

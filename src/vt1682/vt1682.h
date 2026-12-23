@@ -54,6 +54,7 @@ struct VtState {
 	struct I2cMem eeprom;
 	uint8_t boardRam[0x20000];
 	uint32_t random;
+	double soundTick; // the sound CPU's cycle the next sample is taken at
 };
 
 struct Vt1682 {
@@ -81,7 +82,7 @@ struct Vt1682 {
 	// Sound, sampled from the DACs at 48 kHz
 	int16_t* soundOut;
 	size_t soundMax, soundPos;
-	double soundTick, soundStep;
+	double soundStep;
 	uint32_t* picture;
 };
 
