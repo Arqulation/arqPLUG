@@ -123,7 +123,7 @@ struct Spg2xx {
 	uint32_t romMask;   // the ROM's words (to a power of two) less one
 	bool bankUpper;     // some bank lines move only the window's upper half
 	uint8_t serialPort; // the port a serial ID chip is on plus one, 0 for none
-	uint8_t portChip;   // enum PlugPortChip flags
+	uint16_t portChip;  // enum PlugPortChip flags
 	uint16_t keyPressed; // the buttons it reports, as its two bytes
 	uint16_t held;       // the buttons held last frame
 	const struct PlugPulse* pulse; // a square-wave device, NULL for none
@@ -140,7 +140,7 @@ struct Spg2xx {
 
 // The machine on a set's board with its ROM; false when the board's RAM can't be had
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip,
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint16_t portChip,
              bool spg110);
 void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);

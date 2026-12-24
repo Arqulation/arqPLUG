@@ -554,7 +554,7 @@ BANKS = {
 NO_BANK = ()
 
 # The V-Tac sets' serial ID chips (docs/notes/serial-id.md): the port each one's on (0-2)
-SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2}
+SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2, "jouet": 2}
 
 # The boards with a key chip on port A (docs/notes/key-chip.md)
 KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
@@ -608,7 +608,9 @@ OWN_BUTTONS = {
 	"fpsport": ((0, 0x0003, 0), {4: (1, 0), 5: (1, 1)}),
 	# the arrows, the mouse's button, and on the keyboard its three menu keys, the decide key and three more the games test
 	"anpantv": ((0x00FF, 0xFFFF, 0xFFFF), {0: (0, 3), 1: (0, 2), 2: (0, 0), 3: (0, 1), 4: (0, 12), 5: (1, 7, 2, 8), 6: (1, 6, 2, 5), 7: (1, 6, 2, 4), 8: (1, 6, 2, 3), 9: (1, 1, 2, 8), 10: (1, 6, 2, 1), 11: (1, 5, 2, 2)}),
-	"rad_jib": (HIGH, {0: (0, 4), 1: (0, 5), 2: (0, 8), 3: (0, 9), 4: (0, 2), 5: (0, 1), 6: (0, 0), 7: (0, 3), 10: (0, 10)}),
+	"wiii3spt": (HIGH, {0: (0, 14), 1: (0, 13), 2: (0, 12), 3: (0, 11), 4: (0, 7), 5: (0, 10), 6: (0, 9), 7: (0, 8)}),
+	"jouet": (HIGH, {0: (0, 4), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 0), 5: (0, 5)}),
+	"rad_jib": (HIGH, {10: (0, 1), 11: (0, 2)}),
 	"tvtchsw": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"tvtchspd": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"tvtchsb": ((0, 0, 0xF7FF), {4: (2, 11)}),
@@ -691,6 +693,18 @@ CONTROLLER_CHIPS = {"sentx6p_state"}
 
 # The ones with a mouse on port A (docs/notes/keyboard.md)
 MICE = {"anpantv"}
+
+# The boards whose buttons sit behind a check chip (docs/notes/check-chip.md)
+CHECK_CHIPS = {"wiii3spt"}
+
+# The ones with a camera (docs/notes/camera.md)
+MOTION_CAMERAS = {"tiktokmm"}
+
+# The ones that hear spoken words (docs/notes/voice.md)
+VOICES = {"rad_jib"}
+
+# The ones with a pen on a resistive touch panel (docs/notes/pen-panel.md)
+PEN_PANELS = {"jouet"}
 
 # The MAME state classes whose boards have a touch panel on the SPI port (docs/notes/touch-panel.md)
 TOUCH_CHIPS = {"jakks_tvtouch_state"}
@@ -875,7 +889,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 0,
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else 1024 if name in PEN_PANELS else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:

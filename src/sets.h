@@ -78,7 +78,7 @@ struct PlugSet {
 	uint8_t scramble;      // enum PlugScramble: how its board crosses the ROM's lines
 	uint8_t serialPort;    // the port its serial ID chip is on plus one, 0 for none
 	uint8_t pulse;         // its square-wave device in plugPulses, 0 for none
-	uint8_t portChip;      // enum PlugPortChip flags: chips on the ports
+	uint16_t portChip;     // enum PlugPortChip flags: chips on the ports
 };
 
 enum {
@@ -196,6 +196,10 @@ enum PlugPortChip {
 	PLUG_CHIP_CONTROLLERS = 1 << 4,
 	PLUG_CHIP_TOUCH = 1 << 5, // a touch panel on the SPI port
 	PLUG_CHIP_MOUSE = 1 << 6, // a mouse's phases on port A pins 8 to 11
+	PLUG_CHIP_CHECK = 1 << 7, // a chip on port A that has to answer before the buttons count
+	PLUG_CHIP_CAMERA = 1 << 8, // a camera, whose moving parts the video chip marks
+	PLUG_CHIP_VOICE = 1 << 9, // a chip on the UART that hears spoken words: buttons A, B, X, Y, L, R say them
+	PLUG_CHIP_PEN = 1 << 10, // a touch panel on ADC channels 1 and 0, which the stick moves a pen over
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

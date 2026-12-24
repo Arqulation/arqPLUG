@@ -83,6 +83,9 @@ static uint8_t const keyAnswers[16] = { 4, 13, 10, 8, 7, 6, 11, 15, 2, 12, 5, 14
 // A sequence chip's value before its first request and after each, and how long pin 0 must be high
 // before a fall counts as a request (docs/notes/sequence-chip.md)
 static uint8_t const sequenceValues[7] = { 0x20, 0x15, 0x20, 0x2A, 0x09, 0x20, 0x20 };
+// A check chip's clock edges, from its first rise: those it takes the word's bytes on, the first with its answer, and
+// all of them
+enum { CHECK_LOW = 1, CHECK_HIGH, CHECK_ANSWER = 4, CHECK_EDGES };
 // A 93C66's write or erase: 2 ms (its datasheet gives only a 5 ms maximum)
 enum { MICROWIRE_BUSY = CLOCK / 500 };
 enum { KEY_BUSY = CLOCK / 50000, SEQUENCE_HELD = CLOCK / 500000, CONTROLLER_TURN = CLOCK / 10000 };
@@ -160,6 +163,13 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 		} else if (!busy && !s->keyAsked && s->keyEdges >= 2 && s->keyEdges <= 5) {
 			in = (uint16_t) ((in & ~0xFu) | (~m->keyPressed >> 4 * (s->keyEdges - 2) & 0xF));
 		}
+	}
+	if ((m->portChip & PLUG_CHIP_CHECK) && port == 0 && !m->s.keyClock) {
+		in |= 0x7F80;  // the second player's buttons, which nothing presses
+	}
+	if ((m->portChip & PLUG_CHIP_CHECK) && port == 0 && m->s.keyEdges >= CHECK_ANSWER) {
+		unsigned const byte = m->s.keyEdges == CHECK_ANSWER ? m->s.replyOut & 0xFF : m->s.replyOut >> 8;
+		in = (uint16_t) ((in & ~0x7F80u) | byte << 7);
 	}
 	if (m->pulse && port == m->pulse->port && m->s.pulseRunning) {
 		struct SpgState* const s = &m->s;
@@ -288,6 +298,32 @@ static void keyWritten(struct Spg2xx* m) {
 	if (s->keyEdges == (s->keyAsked ? 14 : 6)) {
 		s->keyBusy = s->clock + KEY_BUSY;
 	}
+}
+
+// A check chip (docs/notes/check-chip.md): while port B pin 4 is low, pin 6 clocks a word in from port A pins 7-14
+// (low byte as it falls, high byte as it rises) and then the answer out the same way.
+static uint16_t checkAnswer(uint16_t asked) {
+	uint16_t const v = asked ^ 0x9999;
+	return (uint16_t) (v << 3 | v >> 13);
+}
+
+static void checkWritten(struct SpgState* s) {
+	uint16_t const* const a = &s->io[1];
+	uint16_t const* const b = &s->io[6];
+	uint16_t const level = (uint16_t) (b[1] ^ (b[2] & ~b[3]));
+	bool const clock = !(level & 0x40);
+	if (!(b[2] & 0x10) || (level & 0x10)) {
+		s->keyEdges = 0;
+	} else if (clock != s->keyClock && s->keyEdges < CHECK_EDGES && (!clock || s->keyEdges)) {
+		uint8_t const byte = (uint8_t) ((a[1] ^ (a[2] & ~a[3])) >> 7);
+		if (s->keyEdges == CHECK_LOW) {
+			s->keyQuery = byte;
+		} else if (s->keyEdges == CHECK_HIGH) {
+			s->replyOut = checkAnswer((uint16_t) (byte << 8 | s->keyQuery));
+		}
+		s->keyEdges++;
+	}
+	s->keyClock = clock;
 }
 
 // A reply chip on port C (docs/notes/reply-chip.md): a change on C10 starts a word, each rising edge of
@@ -503,6 +539,128 @@ static void touchMoved(struct SpgState* s, bool press, const int stick[2]) {
 	s->touchDown = true;
 }
 
+// A chip that hears spoken words, on the UART (docs/notes/voice.md). It uses the keyboard's fields and tick: the
+// bytes still to come of a command, the reply being sent and how far, and whether it's listening
+enum { VOICE_HZ = 500, VOICE_WORD = 0xC0, VOICE_OK = 0x90, VOICE_WORDS = 6 };
+#define voiceTaking keyboardByte
+#define voiceReply keyboardQueue
+#define voiceLeft keyboardWaiting
+#define voiceListening keyboardClock
+
+static void voiceSend(struct SpgState* s, unsigned first, unsigned count) {
+	memset(s->voiceReply, 0, sizeof s->voiceReply);
+	s->voiceReply[0] = (uint8_t) first;
+	s->voiceLeft = (uint8_t) count;
+	tickSet(s, SPG_TICK_KEYBOARD, VOICE_HZ);
+}
+
+static void voiceTook(struct SpgState* s, uint8_t v) {
+	if (s->voiceTaking) {
+		s->voiceTaking--;
+		if (!s->voiceTaking) {
+			voiceSend(s, VOICE_OK, 1);
+		}
+		return;
+	}
+	s->voiceListening = v == 0x60 || v == 0xB0;
+	switch (v) {
+	case 0x60: case 0xB0:  // listen, for the words of the list named next
+		s->voiceTaking = 1;
+		break;
+	case 0x80:
+		s->voiceTaking = 2;
+		break;
+	case 0xA0:  // its clock
+		s->voiceTaking = 3;
+		break;
+	case 0x50:
+		voiceSend(s, 0xA0, 5);
+		break;
+	case 0x00:
+		voiceSend(s, 0x70, 4);
+		break;
+	case 0xD0:
+		voiceSend(s, 0xE0, 1);
+		break;
+	case 0xE0:  // stop listening
+		s->voiceLeft = 0;
+		break;
+	default:
+		voiceSend(s, VOICE_OK, 1);
+	}
+}
+
+static void voiceTicked(struct SpgState* s) {
+	if (!s->voiceLeft) {
+		s->tick[SPG_TICK_KEYBOARD].period = 0;
+		return;
+	}
+	s->io[IO_UART_RX] = s->voiceReply[0];
+	s->voiceReply[0] = 0;
+	s->voiceLeft--;
+	s->io[IO_UART_STATUS] |= 1;
+	s->io[IO_INT_STATUS] |= 0x0100;
+}
+
+static void voiceHeard(struct SpgState* s, uint16_t pressed) {
+	static uint16_t const says[VOICE_WORDS] = { PLUG_A, PLUG_B, PLUG_X, PLUG_Y, PLUG_L, PLUG_R };
+	for (unsigned i = 0; i < VOICE_WORDS && s->voiceListening && !s->voiceTaking && !s->voiceLeft; i++) {
+		if (pressed & says[i]) {
+			s->voiceListening = false;
+			voiceSend(s, VOICE_WORD + i, 1);
+		}
+	}
+}
+
+// A camera (docs/notes/camera.md). The video chip compares its pictures and marks each 8x8 cell that changed, two to
+// a word; the hand moving in front of it is the touch panel's finger
+enum { V_MOTION_AT = 0x95, V_MOTION = 0x9D, MOTION_ACROSS = 40, MOTION_DOWN = 30, HAND = 3 };
+
+static void spgWrite(struct Spg2xx* m, uint32_t a, uint16_t v);
+
+static void motionMarked(struct Spg2xx* m) {
+	struct SpgState* const s = &m->s;
+	int const x = s->touchX * MOTION_ACROSS / (TOUCH_ACROSS * TOUCH_CELL);
+	int const y = s->touchY * MOTION_DOWN / (TOUCH_DOWN * TOUCH_CELL);
+	for (int i = 0; i < MOTION_ACROSS * MOTION_DOWN; i += 2) {
+		int const down = i / MOTION_ACROSS - y, across = i % MOTION_ACROSS - x;
+		bool const left = across * across + down * down < HAND * HAND;
+		bool const right = (across + 1) * (across + 1) + down * down < HAND * HAND;
+		spgWrite(m, s->video[V_MOTION_AT] + (unsigned) i / 2, s->touchDown ? (uint16_t) (left << 1 | right) : 0);
+	}
+}
+
+// A pen on a touch panel (docs/notes/pen-panel.md): X on ADC channel 1 and Y on 0, both nothing while it's up. The
+// stick slides it from where it was last, and it stays down a little after, as the game averages its place. A touch
+// puts it there, then presses A once the game has read the place, however short the touch. touchX and touchY are from
+// the middle, X halved
+#define touchStays keyboardHalf
+
+static void penMoved(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
+	enum { REST = 8192, X_LEFT = 154, Y_TOP = 160, TAP_PRESS = 16, TAP_END = 24, STAYS = 16 };
+	struct SpgState* const s = &m->s;
+	uint8_t* const at[2] = { &s->touchX, &s->touchY };
+	int const most[2] = { SPG_WIDTH / 4 - 1, SPG_HEIGHT / 2 - 1 };
+	bool const point = buttons & PLUG_POINT;
+	if (point || s->touchAt) {
+		s->touchAt = (uint8_t) (s->touchAt < TAP_END ? s->touchAt + 1 : point ? TAP_END : 0);
+	}
+	bool const slid = !s->touchAt && (abs(stick[0]) > REST || abs(stick[1]) > REST);
+	for (unsigned i = 0; i < 2 && (point || slid); i++) {
+		int const v = point ? stick[i] * most[i] / 32767 : (int8_t) *at[i] + stick[i] * (i ? 4 : 2) / 32767;
+		*at[i] = (uint8_t) (v > most[i] ? most[i] : v < -most[i] ? -most[i] : v);
+	}
+	if (s->touchAt && (s->touchAt >= TAP_PRESS) != ((buttons & PLUG_A) != 0)) {
+		m->pins[m->ports->port[4]] ^= m->ports->mask[4];
+	}
+	s->touchStays = (uint8_t) (slid ? STAYS : s->touchStays ? s->touchStays - 1 : 0);
+	s->touchDown = s->touchAt || s->touchStays;
+	// The game's scales: 1.82 pixels to a step of X and 1.4 to one of Y, in the ADC's upper 9 bits
+	int const x = SPG_WIDTH / 2 + 2 * (int8_t) s->touchX, y = SPG_HEIGHT / 2 + (int8_t) s->touchY;
+	m->adc[1] = (uint16_t) (s->touchDown ? (X_LEFT + x * 100 / 182) << 3 : 0);
+	m->adc[0] = (uint16_t) (s->touchDown ? (Y_TOP + y * 10 / 14) << 3 : 0);
+}
+
 // A mouse the stick moves, on a board with a keyboard of its own (docs/notes/keyboard.md). It uses the other
 // keyboard's fields and tick: each axis's phase, its speed and what's left toward its next step
 enum { MOUSE_HZ = 240, MOUSE_STEP = 127 };
@@ -541,6 +699,9 @@ static void portWritten(struct Spg2xx* m, unsigned port) {
 	}
 	if ((m->portChip & PLUG_CHIP_KEY) && port == 0) {
 		keyWritten(m);
+	}
+	if ((m->portChip & PLUG_CHIP_CHECK) && port == 1) {
+		checkWritten(&m->s);
 	}
 	if ((m->portChip & PLUG_CHIP_CONTROLLERS) && port == 0) {
 		controllerWritten(&m->s);
@@ -742,8 +903,18 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 	case IO_TIMER_B_CLEAR:
 		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0400;
 		return;
+	case IO_UART_STATUS:
+		if (m->portChip & PLUG_CHIP_VOICE) {
+			s->io[r] &= (uint16_t) ~(v & 3);
+			return;
+		}
+		break;
 	case IO_UART_TX:
-		// The UART sends at once; only the controllers listen
+		// The UART sends at once; only the controllers and the voice chip listen
+		if (m->portChip & PLUG_CHIP_VOICE) {
+			voiceTook(s, (uint8_t) v);
+			return;
+		}
 		if (m->portChip & PLUG_CHIP_CONTROLLERS) {
 			controllerTook(s, (uint8_t) v);
 			return;
@@ -779,6 +950,9 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		unsigned const at = ((s->io[0x5B] & 6u) << 7 | (s->io[0x5C] & 0xFFu)) & (size ? size - 1 : 0);
 		if (v & 0x40) {
 			s->io[0x5E] = size ? s->eeprom.data[at] : 0xFF;
+			if ((m->portChip & PLUG_CHIP_CAMERA) && (m->held & PLUG_START)) {
+				s->io[0x5E] = 0;  // a hand over the lens: the camera's brightness readings are dark
+			}
 		} else if (size) {
 			s->eeprom.data[at] = (uint8_t) s->io[0x5D];
 		}
@@ -1106,6 +1280,8 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 			spiTicked(s);
 		} else if (m->portChip & PLUG_CHIP_MOUSE) {
 			mouseTicked(s);
+		} else if (m->portChip & PLUG_CHIP_VOICE) {
+			voiceTicked(s);
 		} else {
 			keyboardTicked(s);
 		}
@@ -1390,7 +1566,7 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 }
 
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint8_t portChip,
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint16_t portChip,
              bool spg110) {
 	memset(m, 0, sizeof *m);
 	m->spg110 = spg110;
@@ -1494,6 +1670,9 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 			m->s.controllerLatch = 0;
 		}
 	}
+	if (m->portChip & PLUG_CHIP_VOICE) {
+		voiceHeard(&m->s, (uint16_t) (buttons & ~m->held));
+	}
 	m->held = buttons;
 	m->keyPressed = 0;
 	for (unsigned i = 0; i < 8; i++) {
@@ -1510,7 +1689,7 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	if (m->portChip & PLUG_CHIP_MOUSE) {
 		mouseMoved(&m->s, stick);
 	}
-	if (m->portChip & PLUG_CHIP_TOUCH) {
+	if (m->portChip & (PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA)) {
 		touchMoved(&m->s, buttons & PLUG_A, (int const[2]) { x, y });
 	}
 	const struct PlugBoard* const b = m->board;
@@ -1523,7 +1702,10 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 			// A pedal or plunger follows the stick (or the D-pad) pulled down
 			m->adc[i] = (uint16_t) (y > 0 ? (uint32_t) y * b->pedalMost / 32767 : 0);
 		}
+	}	if (m->portChip & PLUG_CHIP_PEN) {
+		penMoved(m, buttons, stick);
 	}
+
 }
 
 size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t soundMax) {
@@ -1552,6 +1734,9 @@ size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t s
 				spg110DrawLine(m, line);
 			}
 			continue;
+		}
+		if (line == SPG_HEIGHT && (m->portChip & PLUG_CHIP_CAMERA) && (s->video[V_MOTION] & 1)) {
+			motionMarked(m);
 		}
 		if (line == 0) {
 			s->video[V_INT_STATUS] &= (uint16_t) ~1;

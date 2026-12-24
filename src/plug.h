@@ -32,6 +32,7 @@ enum {
 	PLUG_UP = 1 << 0, PLUG_DOWN = 1 << 1, PLUG_LEFT = 1 << 2, PLUG_RIGHT = 1 << 3,
 	PLUG_A = 1 << 4, PLUG_B = 1 << 5, PLUG_X = 1 << 6, PLUG_Y = 1 << 7,
 	PLUG_L = 1 << 8, PLUG_R = 1 << 9, PLUG_START = 1 << 10, PLUG_SELECT = 1 << 11,
+	PLUG_POINT = 1 << 12,  // the stick is a touch's place on the picture
 };
 
 // The memories a frontend keeps or looks into
