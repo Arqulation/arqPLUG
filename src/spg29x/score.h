@@ -37,6 +37,9 @@ void scoreReset(struct Score* c, uint32_t pc);
 void scoreIrq(struct Score* c, unsigned line);
 // Debugging: when set, the last 64 jumps (from, to) are kept in scoreJumps, newest at scoreJumpAt - 1
 extern int scoreTrace;
+// And when scoreWatched is set, it is called at each jump to one of these addresses
+extern uint32_t scoreWatch[4];
+extern void (*scoreWatched)(const struct Score*, uint32_t from);
 extern void (*scoreSemihostOut)(const char* text, uint32_t length);
 extern uint32_t scoreJumps[64][2];
 extern unsigned scoreJumpAt;

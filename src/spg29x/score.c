@@ -543,6 +543,8 @@ static void exec16(struct Run* x, uint32_t op) {
 }
 
 int scoreTrace;
+uint32_t scoreWatch[4];
+void (*scoreWatched)(const struct Score*, uint32_t from);
 uint32_t scoreJumps[64][2];
 unsigned scoreJumpAt;
 
@@ -583,6 +585,7 @@ int scoreRun(struct Score* c, void* bus, int cycles) {
 			exec32(&x, (w & 0x7FFF) | ((w >> 1) & 0x3FFF8000));
 			break;
 		}
+		if (scoreWatched && c->pc != x.npc && (c->pc == scoreWatch[0] || c->pc == scoreWatch[1] || c->pc == scoreWatch[2] || c->pc == scoreWatch[3])) scoreWatched(c, ia);
 		if (scoreTrace && c->pc != x.npc &&
 		    (scoreJumps[(scoreJumpAt - 1) & 63][0] != ia || scoreJumps[(scoreJumpAt - 1) & 63][1] != c->pc)) {
 			scoreJumps[scoreJumpAt & 63][0] = ia;

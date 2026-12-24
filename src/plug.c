@@ -217,12 +217,14 @@ bool plugLoad(struct Plug* p, const char* path) {
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
 		struct PlugRegionData const* const ext = &p->game.region[PLUG_R_EXTROM];
 		struct PlugRegionData const* const in = &p->game.region[PLUG_R_SPG290];
+		struct PlugRegionData const* const seeprom = &p->game.region[PLUG_R_SEEPROM];
 		if (!bios->size && !nand->size && !ext->size) {
 			return loadFail(p, "the set has no program ROM");
 		}
 		p->s29 = malloc(sizeof *p->s29);
 		if (!p->s29 || !s29Init(p->s29, bios->size ? bios->data : NULL, bios->size, nand->size ? nand->data : NULL,
-		                        nand->size, ext->size ? ext->data : NULL, ext->size, in->size ? in->data : NULL, in->size)) {
+		                        nand->size, ext->size ? ext->data : NULL, ext->size, in->size ? in->data : NULL, in->size,
+		                        seeprom->size ? seeprom->data : NULL, seeprom->size)) {
 			free(p->s29);
 			p->s29 = NULL;
 			return loadFail(p, "out of memory");
@@ -423,8 +425,8 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = sizeof p->x2->s.ram;
 		return p->x2->s.ram;
 	}
-	if (p->s29 && which == PLUG_MEMORY_SAVE && p->s29->i2cBytes) {   // the light-gun units' EEPROM
-		*size = sizeof p->s29->s.eeprom.data;
+	if (p->s29 && which == PLUG_MEMORY_SAVE && (p->s29->i2cBytes || p->s29->eepromB)) {   // the boards with an EEPROM
+		*size = p->s29->s.eeprom.size;
 		return p->s29->s.eeprom.data;
 	}
 	if (p->s29 && which != PLUG_MEMORY_SAVE) {

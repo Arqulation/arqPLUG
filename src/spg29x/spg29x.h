@@ -90,6 +90,7 @@ struct S29 {
 	uint32_t ftlStart;   // a dump saved in logical order: the first page of its file area (0 = none)
 	bool codePads;   // pads on port I: pin 1 latches, pin 0 clocks, pins 2 and 3 give each its button code
 	bool i2cBytes;   // the I2C master is driven a byte at a time (start, bytes, stop)
+	uint16_t eepromB;   // an EEPROM on port pins +0x24 (its size), from the set's dump
 	uint32_t gpioLow;   // port A pins tied low on the board
 	uint8_t gpioLowG;   // and those of the port read at +0x78
 	bool copies;
@@ -104,9 +105,11 @@ struct S29 {
 	bool debug;
 };
 
-// Loads from the set's regions; any may be NULL
-bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t* nand, size_t nandSize,
-             const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize);
+// Loads from the set's regions; any may be NULL. A NAND dump's single wrong bits are corrected in place
+// from its spare area
+bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, uint8_t* nand, size_t nandSize,
+             const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize,
+             const uint8_t* eeprom, size_t eepromSize);
 void s29Free(struct S29* m);
 void s29Reset(struct S29* m);
 uint16_t s29SoundRead(struct S29* m, unsigned a);

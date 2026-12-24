@@ -318,7 +318,7 @@ struct GpioPort {
 static const struct GpioPort ports[] = {
 	{ 0x14, 0x18, 0x1C, 0x20, 0x64, 4 }, { 0x2C, 0x2E, 0x30, 0x32, 0x6C, 2 }, { 0x34, 0x35, 0x36, 0x37, 0x70, 1 },
 	{ 0x38, 0x39, 0x3A, 0x3B, 0x74, 1 }, { 0x3C, 0x3D, 0x3E, 0x3F, 0x75, 1 }, { 0x40, 0x41, 0x42, 0x43, 0x76, 1 },
-	{ 0x48, 0x49, 0x4A, 0x4B, 0x78, 1 },
+	{ 0x48, 0x49, 0x4A, 0x4B, 0x78, 1 }, { 0x24, 0x26, 0x28, 0x2A, 0x68, 2 },
 };
 // A code pad's byte: a clear bit for each button held. Each was found by what it does in the program's
 // name entry; Start is the controller's Menu and Select its Enter.
@@ -344,10 +344,20 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 			uint8_t tied = i == 0 ? (uint8_t) (m->gpioLow >> (k * 8)) : i == 6 ? m->gpioLowG : 0;
 			if (i == 6 && m->i2cBytes && (m->buttons & PLUG_A)) tied |= 1u << 5;   // the gun's trigger
 			// The EEPROM's data line is open drain: it reads low while the chip pulls it low, even with
-			// the pin's output on (the programs leave it on and write 1 to let go)
 			// the pin's output on (the programs leave it on and write 1 to let go). The board pulls it up.
 			if (i == 6 && m->codePads) return (uint8_t) ((g[p->out + k] & en & 3) | (m->s.codePad >> 7) << 2 | 8);   // the second pad idle
+			if (i == 6 && m->eepromB) return (uint8_t) ((g[p->out + k] & en) | (g[p->up + k] & ~en) | (~en & 1));   // pin 0: the battery is good
 			bool const eeprom = i == 6 && m->i2cBytes;
+			// The other board that has one: data on pin 9 of the port at +0x24, clock on pin 6. Its buttons
+			// pull the other pins low; the board pulls the port up. With them all low it starts its factory test.
+			if (i == 7 && m->eepromB) {
+				static const uint16_t held[2][8] = { { PLUG_A, PLUG_LEFT, PLUG_RIGHT, PLUG_UP, PLUG_DOWN, PLUG_B, 0, PLUG_START }, { PLUG_SELECT } };
+				uint8_t v = (uint8_t) ((g[0x24 + k] & en) | ~en);
+				for (unsigned b = 0; b < 8; b++) {
+					if (m->buttons & held[k][b] & (en >> b & 1 ? 0 : 0xFFFF)) v &= (uint8_t) ~(1u << b);
+				}
+				return k == 1 && !m->s.eeprom.out ? v & ~2 : v;
+			}
 			uint8_t const pulled = eeprom && !m->s.eeprom.out ? 1 : 0, up = eeprom ? 1 : 0;
 			return (uint8_t) ((((g[p->out + k] & en) | ((g[p->up + k] | up) & ~en)) & ~(tied & ~en)) & ~pulled);
 		}
@@ -798,6 +808,9 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 			if (mask & (0xFFu << (k * 8))) s->gpio[(a & 0x1FF) + k] = (uint8_t) (v >> (k * 8));
 		}
 		if (m->codePads) padLines(m, was, s->gpio[0x48]);
+		if (m->eepromB && (a & 0x1FC) == 0x24) {
+			i2cMemLines(&s->eeprom, !(s->gpio[0x26] & 0x40) || (s->gpio[0x24] & 0x40), !(s->gpio[0x27] & 2) || (s->gpio[0x25] & 2));
+		}
 		if (m->i2cBytes && (a & 0x1FC) == 0x48) {   // an open-drain line: high unless driven low
 			uint8_t const out = s->gpio[0x48], en = s->gpio[0x49];
 			i2cMemLines(&s->eeprom, !(en & 2) || (out & 2), !(en & 1) || (out & 1));
@@ -1387,7 +1400,7 @@ void s29Reset(struct S29* m) {
 	m->s.tve = 1u << 2;   // VGA until the program says
 	m->s.random = 1;
 	s29SoundReset(&m->s.sound);
-	i2cMemReset(&m->s.eeprom, 2048);
+	i2cMemReset(&m->s.eeprom, m->eepromB ? m->eepromB : 2048);
 	memcpy(m->s.eeprom.data, m->eepromKept, sizeof m->s.eeprom.data);
 	m->s.sd[5] = 0x0000000C;
 	m->s.sd[6] = 0x02000954;
@@ -1475,13 +1488,98 @@ static void semihostPrint(const char* text, uint32_t length) {
 	fprintf(stderr, "s29: host: %.*s\n", (int) length, text);
 }
 
-bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t* nand, size_t nandSize,
-             const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize) {
+// The spare area's error-correcting code, as the units' own loaders use it: for each 256 bytes, 16 line
+// parity bits then 6 column parity bits (inverted), at +13 for the first half of each 512 bytes and +8
+// for the second. It says which bit of a half is wrong when one is. Checked against a dump: 98.7% of
+// its halves match, and nearly all the rest are one bit out, one of them in its program.
+static uint32_t nandEcc(const uint8_t* d, const uint8_t* table) {   // table: each byte's parity (bit 3) and column (bits 2-0)
+	unsigned line = 0, lineNot = 0, sum = 0;
+	for (unsigned i = 0; i < 256; i++) {
+		uint8_t const t = table[d[i]];
+		sum ^= t;
+		if (t & 8) {
+			line ^= i;
+			lineNot ^= ~i & 0xFF;
+		}
+	}
+	unsigned const col = sum & 7, colNot = sum & 8 ? ~sum & 7 : col;
+	uint32_t ecc = 0;
+	for (unsigned k = 0; k < 8; k++) ecc |= (uint32_t) ((line >> k & 1) << 1 | (lineNot >> k & 1)) << (2 * k);
+	for (unsigned k = 0; k < 3; k++) ecc |= (uint32_t) (((col >> k & 1) << 1 | (colNot >> k & 1)) ^ 3) << (16 + 2 * k);
+	return ecc;
+}
+static void nandCorrect(uint8_t* nand, size_t pages, size_t page, size_t spare, bool debug) {
+	uint8_t table[256];
+	for (unsigned v = 0; v < 256; v++) {
+		uint8_t t = 0;
+		for (unsigned k = 0; k < 8; k++) {
+			if (v >> k & 1) t ^= (uint8_t) (8 | k);
+		}
+		table[v] = t;
+	}
+	// First a sample from all through the dump, to see that it has this code; then every page
+	size_t const step = pages / 1024 ? pages / 1024 : 1;
+	unsigned long checked = 0, right = 0, fixed = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		if (pass && (checked < 64 || right * 10 < checked * 9)) return;
+		for (size_t i = 0; i < pages; i += pass ? 1 : step) {
+			uint8_t* const p = nand + i * (page + spare);
+			for (size_t h = 0; h < page / 256; h++) {
+				uint8_t const* const e = p + page + (h / 2) * 16 + (h & 1 ? 8 : 13);
+				if ((e[0] & e[1] & e[2]) == 0xFF) continue;   // never written
+				uint32_t const d = nandEcc(p + h * 256, table) ^ (e[0] | (uint32_t) e[1] << 8 | (uint32_t) (e[2] & 0x3F) << 16);
+				if (!pass) {
+					checked++;
+					right += !d;
+				} else if (d && ((d ^ d >> 1) & 0x155555) == 0x155555) {   // one of each pair: a single bit
+					unsigned at = 0, bit = 0;
+					for (unsigned k = 0; k < 8; k++) at |= (d >> (2 * k + 1) & 1) << k;
+					for (unsigned k = 0; k < 3; k++) bit |= (d >> (17 + 2 * k) & 1) << k;
+					p[h * 256 + at] ^= (uint8_t) (1u << bit);
+					fixed++;
+				}
+			}
+		}
+	}
+	if (debug) fprintf(stderr, "s29: nand: %lu bits corrected\n", fixed);
+}
+
+static const struct S29* watchMachine;
+static void watchText(uint32_t a, char text[64]) {
+	uint32_t const at = a & 0x1FFFFFF;
+	unsigned n = 0;
+	if ((a >> 28) == 0xA && at + 64 < watchMachine->ramSize) {
+		while (n < 63 && watchMachine->ram[at + n] >= 32 && watchMachine->ram[at + n] < 127) {
+			text[n] = (char) watchMachine->ram[at + n];
+			n++;
+		}
+	}
+	text[n] = 0;
+}
+static void watched(const struct Score* c, uint32_t from) {   // SPG29X_CALLS=address,...: who jumps there, with what
+	char text[2][64];
+	watchText(c->r[4], text[0]);
+	watchText(c->r[5], text[1]);
+	fprintf(stderr, "s29: call %08x from %08x r4 %08x r5 %08x r6 %08x r7 %08x \"%s\" \"%s\"\n", c->pc, from, c->r[4], c->r[5], c->r[6], c->r[7], text[0], text[1]);
+}
+
+bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, uint8_t* nand, size_t nandSize,
+             const uint8_t* extrom, size_t extromSize, const uint8_t* internal, size_t internalSize,
+             const uint8_t* eeprom, size_t eepromSize) {
 	memset(m, 0, sizeof *m);
 	m->debug = getenv("SPG29X_DEBUG") != NULL;
 	scoreTrace = getenv("SPG29X_DUMP") != NULL;
 	if (m->debug) scoreSemihostOut = semihostPrint;
 	if (m->debug && getenv("SPG29X_IOLOG")) ioLogFrame = (unsigned) strtoul(getenv("SPG29X_IOLOG"), NULL, 0);
+	if (m->debug && getenv("SPG29X_CALLS")) {
+		char* at = getenv("SPG29X_CALLS");
+		for (unsigned i = 0; i < 4 && *at; i++) {
+			scoreWatch[i] = (uint32_t) strtoul(at, &at, 16);
+			if (*at == ',') at++;
+		}
+		watchMachine = m;
+		scoreWatched = watched;
+	}
 	if (m->debug && getenv("SPG29X_IORANGE")) {   // lo:hi
 		char* end;
 		ioLogLo = (uint32_t) strtoul(getenv("SPG29X_IORANGE"), &end, 16);
@@ -1522,6 +1620,7 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 		m->spare = (uint32_t) spare;
 		// The ID of a part of the dump's size (small pages: 64 MB; large: 128 MB or 512 MB)
 		memcpy(m->nandId, page == 0x200 ? "\xAD\x76\x00\x00\x00" : nandSize == 0x8400000 ? "\xAD\xF1\x80\x1D\x00" : "\xAD\xDC\x80\x95\x00", 5);
+		nandCorrect(nand, pages, page, spare, m->debug);
 		m->image = malloc(pages * page);
 		if (!m->image) {
 			free(m->ram);
@@ -1577,6 +1676,10 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 		m->copies = true;
 	}
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // a blank chip
+	if (eeprom && eepromSize && eepromSize <= sizeof m->s.eeprom.data) {   // or the set's dump of it
+		m->eepromB = (uint16_t) eepromSize;
+		memcpy(m->s.eeprom.data, eeprom, eepromSize);
+	}
 	if (m->debug && getenv("SPG29X_EEPROM")) {   // debug runs can keep it in a file
 		FILE* const f = fopen(getenv("SPG29X_EEPROM"), "rb");
 		if (f) {
