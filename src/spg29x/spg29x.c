@@ -98,8 +98,28 @@ static void dmaStart(struct S29* m, unsigned n) {
 	unsigned const unit = ((set >> 4) & 3) == 0 ? 1 : ((set >> 4) & 3) == 1 ? 2 : 4;
 	uint32_t a = r[(0x08 / 4) + n], p = r[(0x28 / 4) + n];
 	uint32_t const end = r[(0x18 / 4) + n];
+	// The flash's data register holds four bytes, and narrower units take them in turn (a program reads
+	// flash a byte at a time when the memory address isn't a multiple of four)
+	bool const packed = unit < 4 && (set & 4) && (p & 0x1FFFFFFF) == 0x08190010;
+	uint32_t word = 0;
+	unsigned lane = 0;
 	for (unsigned guard = 0; a <= end && guard < 0x1000000; guard++) {
 		uint32_t v;
+		if (packed) {
+			if (set & 1) {
+				if (!lane) word = scoreRead32(m, p);
+				if (unit == 1) scoreWrite8(m, a, (uint8_t) (word >> lane * 8));
+				else scoreWrite16(m, a, (uint16_t) (word >> lane * 8));
+			} else {
+				if (!lane) word = 0xFFFFFFFF;   // bytes past the end stay unprogrammed
+				v = unit == 1 ? scoreRead8(m, a) : scoreRead16(m, a);
+				word &= ~((unit == 1 ? 0xFFu : 0xFFFFu) << lane * 8) | v << lane * 8;
+				if (lane + unit == 4 || a + unit > end) scoreWrite32(m, p, word);
+			}
+			lane = (lane + unit) & 3;
+			a += unit;
+			continue;
+		}
 		if (set & 1) {
 			v = unit == 1 ? scoreRead8(m, p) : unit == 2 ? scoreRead16(m, p) : scoreRead32(m, p);
 			if (unit == 1) scoreWrite8(m, a, (uint8_t) v);
