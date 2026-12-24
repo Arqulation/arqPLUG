@@ -30,6 +30,7 @@ struct S29Timer {
 struct S29State {
 	struct Score cpu;
 	uint8_t sram[0x4000];
+	uint8_t ldm[0x2000];   // the CPU's local memory
 	uint32_t ppu[0x40];
 	uint32_t charPalette[512], spritePalette[512], hOffset[512], vOffset[512], spriteRam[1024];
 	uint32_t tve, fade, fbStart[3], bufSelect, blanked;

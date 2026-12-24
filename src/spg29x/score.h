@@ -11,7 +11,7 @@
 // and 63 interrupt lines vectored one slot each
 
 enum {
-	SCORE_PSR = 0, SCORE_CR = 1, SCORE_ECR = 2, SCORE_EXCPVEC = 3, SCORE_EPC = 5, SCORE_EMA = 6,
+	SCORE_PSR = 0, SCORE_CR = 1, SCORE_ECR = 2, SCORE_EXCPVEC = 3, SCORE_CCR = 4, SCORE_EPC = 5, SCORE_EMA = 6, SCORE_LDMPFN = 16,
 	SCORE_V = 1, SCORE_C = 2, SCORE_Z = 4, SCORE_N = 8, SCORE_T = 16,
 	SCORE_STEP_CYCLES = 6   // every step, as the model this is compared with charges
 };

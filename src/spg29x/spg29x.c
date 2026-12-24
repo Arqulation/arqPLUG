@@ -349,9 +349,10 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 			if (i == 6 && m->eepromB) return (uint8_t) ((g[p->out + k] & en) | (g[p->up + k] & ~en) | (~en & 1));   // pin 0: the battery is good
 			bool const eeprom = i == 6 && m->i2cBytes;
 			// The other board that has one: data on pin 9 of the port at +0x24, clock on pin 6. Its buttons
-			// pull the other pins low; the board pulls the port up. With them all low it starts its factory test.
+			// pull the other pins low (pins 0 and 5 choose, 3 confirms, 4 goes back; pins 1 and 2 are read as a
+			// pair, taken as a lever's two ways, and 7 and 8 are a guess); the board pulls the port up. With them all low it starts its factory test.
 			if (i == 7 && m->eepromB) {
-				static const uint16_t held[2][8] = { { PLUG_A, PLUG_LEFT, PLUG_RIGHT, PLUG_UP, PLUG_DOWN, PLUG_B, 0, PLUG_START }, { PLUG_SELECT } };
+				static const uint16_t held[2][8] = { { PLUG_LEFT, PLUG_UP, PLUG_DOWN, PLUG_A, PLUG_B, PLUG_RIGHT, 0, PLUG_START }, { PLUG_SELECT } };
 				uint8_t v = (uint8_t) ((g[0x24 + k] & en) | ~en);
 				for (unsigned b = 0; b < 8; b++) {
 					if (m->buttons & held[k][b] & (en >> b & 1 ? 0 : 0xFFFF)) v &= (uint8_t) ~(1u << b);
@@ -993,6 +994,11 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 // The bus
 static inline uint8_t* memAt(struct S29* m, uint32_t a, bool write) {
 	if (a < 0x08000000) {
+		// The CPU's local memory lies over the RAM where the program put it, while cache control bit 3
+		// is on. Its size is taken as 8 KB: one program uses 0x1200 bytes of it
+		if (!((a ^ m->s.cpu.cr[SCORE_LDMPFN]) & 0x1FFFE000) && (m->s.cpu.cr[SCORE_CCR] & 8)) {
+			return m->s.ldm + (a & 0x1FFF);
+		}
 		return m->ram + (a & (m->ramSize - 1));
 	}
 	if (a >= 0x0A000000 && a < 0x0A004000) {
@@ -1161,22 +1167,27 @@ static void drawLayer(struct S29* m, unsigned n) {
 		return;
 	}
 	unsigned const bpp = ((attr & 3) + 1) * 2, tw = 8u << ((attr >> 4) & 3), th = 8u << ((attr >> 6) & 3);
-	unsigned const bank = ((attr >> 8) & 31) * 16, perRow = 1024 / tw;
+	unsigned const bank = ((attr >> 8) & 31) * 16;
+	// The map is as wide as the next power of two past the picture, and wraps round when it scrolls
+	unsigned const mapWidth = m->width > 512 ? 1024 : 512, perRow = mapWidth / tw;
 	uint32_t const tileBytes = tw * th * bpp / 8, rowBytes = tw * bpp / 8;
 	for (int y = 0; y < h; y++) {
 		int const v = y + sy;
 		if (v < 0) continue;
 		unsigned const mapRow = single ? 0 : (unsigned) v / th, cy = (unsigned) v % th;
 		for (int x = 0; x < w; x++) {
-			int const u = x + sx;
-			if (u < 0) continue;
-			unsigned const col = (unsigned) u / tw, cx = (unsigned) u % tw;
+			unsigned const u = (unsigned) (x + sx) & (mapWidth - 1);
+			unsigned const col = u / tw, cx = u % tw;
 			uint32_t const at = nptr + (mapRow * perRow + col) * 2;
 			uint32_t const mw = vram32(m, at);
 			uint32_t const tile = (at & 2) ? mw >> 16 : mw & 0xFFFF;
 			uint32_t const bit = cx * bpp;
-			uint32_t const word = vram32(m, buf + tile * tileBytes + cy * rowBytes + bit / 8);
-			unsigned const pen = (word >> ((cx % (32 / bpp)) * bpp)) & ((1u << bpp) - 1);
+			uint32_t const from = buf + tile * tileBytes + cy * rowBytes;
+			unsigned pen = 0;
+			for (unsigned k = 0; k < bpp; k += 2) {   // a bitstream, most significant first, as the sprites are
+				uint32_t const a = from + (bit + k) / 8;
+				pen = pen << 2 | ((vram32(m, a) >> ((a & 3) * 8 + 6 - (bit + k) % 8)) & 3);
+			}
 			uint32_t const c = m->s.charPalette[(bank + pen) & 0x1FF] & 0xFFFF;
 			if (layerColour(m, c, rgb565, &colour)) plot(m, x, y, colour, blend);
 		}
@@ -1192,7 +1203,8 @@ static void drawSprite(struct S29* m, unsigned i) {
 		return;
 	}
 	uint32_t const number = w0 & 0xFFFF;
-	bool const direct = w0 & (1u << 26), rgb565 = direct && (w0 & (1u << 27));
+	// Six high bits all set are the sign of an x left of the screen, as one program writes it, not flags
+	bool const direct = (w0 & (1u << 26)) && w0 >> 26 != 0x3F, rgb565 = direct && (w0 & (1u << 27));
 	unsigned const bpp = direct ? 16 : ((w1 & 3) + 1) * 2, sw = 8u << ((w1 >> 4) & 3), sh = 8u << ((w1 >> 6) & 3);
 	unsigned const bank = ((w1 >> 8) & 31) * 16;
 	bool const fx = w1 & 4, fy = w1 & 8;
@@ -1229,7 +1241,10 @@ static void render(struct S29* m) {
 	// TVE control bit 11 is on while a program plays a movie, and off when it goes back to the PPU with
 	// the same buffer selected (seen in one program; what the bit is called isn't known)
 	bool const movieOut = m->s.tve & 0x800;
-	if (m->s.bufSelect < 3 && (movieOut || m->s.fbStart[m->s.bufSelect])) {   // the TV encoder's own RGB565 frame
+	// A buffer the PPU itself draws into (+0xC4 on) holds its picture, which is drawn straight to the screen here
+	uint32_t const shown = m->s.bufSelect < 3 ? m->s.fbStart[m->s.bufSelect] : 0;
+	bool const drawn = shown && (shown == m->s.ppu[0xC4 / 4] || shown == m->s.ppu[0xC8 / 4] || shown == m->s.ppu[0xCC / 4]);
+	if (m->s.bufSelect < 3 && (movieOut || (shown && !drawn))) {   // the TV encoder's own RGB565 frame
 		uint32_t start = m->s.fbStart[m->s.bufSelect];
 		// With none set, it shows the video decoder's frames, whose three buffers are elsewhere
 		static const uint8_t movie[3] = { 0x44, 0x48, 0x64 };

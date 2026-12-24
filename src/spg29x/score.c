@@ -431,7 +431,9 @@ static void exec32(struct Run* x, uint32_t ins) {
 	case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
 		loadStore(x, group & 7, rD, r[rA] + sext(ins, 15));
 		break;
-	case 0x18: break;   // cache
+	case 0x18:   // a cache operation (none is modelled); 0x0B places the local memory, as two programs' start-ups use it
+		if (rD == 0x0B) c->cr[SCORE_LDMPFN] = (r[rA] + sext(ins, 15)) & ~0xFFFu;
+		break;
 	default: exception(x, CAUSE_RI); break;
 	}
 }
