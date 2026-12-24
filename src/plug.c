@@ -91,6 +91,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->spg = NULL;
 			return loadFail(p, "out of memory");
 		}
+		p->touch = p->game.set->portChip & PLUG_CHIP_TOUCH;
 		// Battery-kept RAM that the set gives first contents for, as a board leaves the factory
 		struct PlugRegionData const* const nvram = &p->game.region[PLUG_R_NVRAM];
 		if (nvram->size && p->spg->ram) {

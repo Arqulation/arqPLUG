@@ -156,7 +156,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
       accepts, not a datasheet.
     - `0x78a3` (P_INT_Status3) isn't in the guide. It reads bit 2 for the sound block, the bit that sends
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
-    - One NAND game still stops on a black screen.
+    - One gun game with its own RAM never shows a picture; MAME marks it not working.
     - Turned layers (control bits 5 and 6) come from one game, which sets both pairs of points the same. Which pair is
       the layer's and which the screen's, and which way it turns, are guesses.
     - The wireless remote answers half a millisecond after it is asked. Its ID and resting tilt are made up, only the
@@ -167,9 +167,11 @@ evidence (Arqulators' docs/STRUCTURE.md).
 
 15. **Buttons MAME leaves blank** (OWN_BUTTONS in tools/mksets.py) come from the pins a program tests and from
     what each does on screen. Which is which on the real unit is a guess.
-    - Still without controls: the touch-screen TV games (a panel on the SPI port), one unit with its own
-      keyboard, a globe, a music camera, one clock whose keys sit behind a serial chip, and two
-      multi-game sets.
+    - Still without controls: one unit with its own keyboard, a music camera, one clock whose keys sit behind a
+      serial chip, and one multi-game set.
+    - One talking toy's program reads nine keys on port A, but only pin 1 has done anything so far.
+    - The globe's seven continent keys and the phone's number pad have no button: there are more keys than buttons.
+    - The touch panel's strengths (docs/notes/touch-panel.md) are made up to suit the games' own thresholds.
     - The drawing studios have a few of their buttons, but no pen.
 
 ## Decided

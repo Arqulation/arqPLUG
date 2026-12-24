@@ -15,7 +15,8 @@ enum {
 	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_TIMER_B_COUNT = 0x1B, IO_LINE = 0x1C,
 	IO_INT_ENABLE = 0x21, IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_ADC_CTRL = 0x25, IO_ADC_PAD = 0x26,
 	IO_ADC_DATA = 0x27, IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
-	IO_DS = 0x2F, IO_UART_STATUS = 0x31, IO_UART_TX = 0x35, IO_UART_RX = 0x36, IO_SIO_SETUP = 0x50,
+	IO_DS = 0x2F, IO_UART_STATUS = 0x31, IO_UART_TX = 0x35, IO_UART_RX = 0x36, IO_SPI_CTRL = 0x40, IO_SPI_TX_STATUS = 0x41,
+	IO_SPI_TX = 0x42, IO_SPI_RX_STATUS = 0x43, IO_SPI_RX = 0x44, IO_SPI_MISC = 0x45, IO_SIO_SETUP = 0x50,
 	IO_SIO_STATUS = 0x51,
 	// Video registers (0x2800 on)
 	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
@@ -40,6 +41,12 @@ static void tickSet(struct SpgState* s, unsigned which, uint32_t hz) {
 	s->tickArmed = true;
 }
 
+// The SPI port's interrupt: a status word's flag (bit 15) with its own enable (bit 14). The games with a touch panel
+// take it with 0x3D21 at zero
+static bool spiInterrupt(const struct SpgState* s) {
+	return (s->io[IO_SPI_RX_STATUS] & 0xC000) == 0xC000 || (s->io[IO_SPI_TX_STATUS] & 0xC000) == 0xC000;
+}
+
 // The CPU's interrupt lines from the I/O and video blocks' status and enables
 static unsigned irqLines(const struct Spg2xx* m, bool* fiq) {
 	const struct SpgState* const s = &m->s;
@@ -56,7 +63,7 @@ static unsigned irqLines(const struct Spg2xx* m, bool* fiq) {
 		return lines;
 	}
 	lines |= (io & 0x0C00) ? 1u << 2 : 0;
-	lines |= (io & 0x6100) ? 1u << 3 : 0;
+	lines |= (io & 0x6100) || ((m->portChip & PLUG_CHIP_TOUCH) && spiInterrupt(s)) ? 1u << 3 : 0;
 	lines |= (io & 0x1200) ? 1u << 5 : 0;
 	lines |= (io & 0x0070) ? 1u << 6 : 0;
 	lines |= (io & 0x008B) ? 1u << 7 : 0;
@@ -89,6 +96,17 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	// attribute bit floats it (GPL162002A guide, section 5.3)
 	uint16_t const driven = m->ports->driven[port];
 	uint16_t in = (uint16_t) ((m->pins[port] & driven) | (~driven & ((buffer & ~attr) | (m->pins[port] & attr))));
+	for (unsigned i = 0; i < 12; i++) {
+		// A key on a grid pulls its pin low while the pin across it is driven low
+		unsigned const row = m->ports->row[i];
+		if (row && (m->held >> i & 1) && m->ports->port[i] == port) {
+			uint16_t const* const across = &m->s.io[1 + 5 * ((row - 1) / 16)];
+			uint16_t const level = (uint16_t) (across[1] ^ (across[2] & ~across[3]));
+			if ((across[2] & ~level) >> (row - 1) % 16 & 1) {
+				in &= (uint16_t) ~m->ports->mask[i];
+			}
+		}
+	}
 	const struct PlugBoard* const b = m->board;
 	if (port == b->eepromPort && (b->flags & PLUG_BOARD_MICROWIRE)) {
 		in = (uint16_t) ((in & ~(1u << b->eepromDo)) | (mwMemOut(&m->s.microwire, m->s.clock) ? 1u << b->eepromDo : 0));
@@ -415,6 +433,68 @@ static void controllerTook(struct SpgState* s, uint8_t v) {
 	}
 }
 
+// A touch panel on the SPI port (docs/notes/touch-panel.md). No board has it together with a keyboard or the
+// controllers, whose fields and tick it uses: how far into its report it is, and the finger, down at X, Y
+enum { TOUCH_ACROSS = 12, TOUCH_DOWN = 8, TOUCH_WORDS = 21, TOUCH_ASK = 0xF3, TOUCH_CELL = 16 };
+#define touchAt keyboardWaiting
+#define touchDown controllerSelected
+#define touchX controllerReply
+#define touchY controllerLatch
+
+static uint16_t touchLine(const struct SpgState* s, unsigned cell, unsigned finger) {
+	int const away = abs((int) (cell * TOUCH_CELL + TOUCH_CELL / 2) - (int) finger);
+	return (uint16_t) (s->touchDown && away < 30 ? 60 - 2 * away : 0);
+}
+
+static uint8_t touchByte(struct SpgState* s, uint8_t v) {
+	// The order the panel sends its lines in: rows with 0x40 on
+	static uint8_t const order[TOUCH_WORDS - 1] = {
+		0x44, 0x45, 0x46, 0x47, 0, 1, 2, 3, 0x40, 0x41, 0x42, 0x43, 11, 10, 9, 8, 4, 5, 6, 7
+	};
+	if (v == TOUCH_ASK) {
+		s->touchAt = s->touchAt == 1 ? 2 : 1;
+		return s->touchAt == 1 ? 0x40 : 0xC0;
+	}
+	unsigned const at = s->touchAt - 2u;
+	if (at >= 2 * TOUCH_WORDS) {
+		return 0;
+	}
+	s->touchAt++;
+	unsigned const line = at / 2 < TOUCH_WORDS - 1 ? order[at / 2] : 0;
+	uint16_t const word = at / 2 == TOUCH_WORDS - 1 ? 0xC0C0 : touchLine(s, line & 0x3F, (line & 0x40) ? s->touchY : s->touchX);
+	return (uint8_t) ((at & 1) ? word >> 8 : word);
+}
+
+static void spiTicked(struct SpgState* s) {
+	s->tick[SPG_TICK_KEYBOARD].period = 0;
+	s->io[IO_SPI_RX] = touchByte(s, (uint8_t) s->io[IO_SPI_TX]);
+	s->io[IO_SPI_MISC] |= 4;
+	s->io[IO_SPI_RX_STATUS] |= 0x8000;
+	s->io[IO_SPI_TX_STATUS] |= 0x8000;
+}
+
+// The panel follows a finger the stick moves: it lands in the middle and slides out, as the games read swipes. A
+// press with no finger down lands where the stick points
+static void touchMoved(struct SpgState* s, bool press, const int stick[2]) {
+	enum { STEP = 16, MOVED = 4096 };
+	if (!press && abs(stick[0]) < MOVED && abs(stick[1]) < MOVED) {
+		s->touchDown = false;
+		return;
+	}
+	int const middle[2] = { TOUCH_ACROSS * TOUCH_CELL / 2, TOUCH_DOWN * TOUCH_CELL / 2 };
+	uint8_t* const at[2] = { &s->touchX, &s->touchY };
+	for (unsigned i = 0; i < 2; i++) {
+		int const to = middle[i] + stick[i] * (middle[i] - TOUCH_CELL / 2) / 32768;
+		int const from = s->touchDown ? *at[i] : press ? to : middle[i];
+		*at[i] = (uint8_t) (to > from + STEP ? from + STEP : to < from - STEP ? from - STEP : to);
+	}
+	if (!s->touchDown && !press) {
+		s->touchX = (uint8_t) middle[0];
+		s->touchY = (uint8_t) middle[1];
+	}
+	s->touchDown = true;
+}
+
 static void portWritten(struct Spg2xx* m, unsigned port) {
 	const struct PlugBoard* const b = m->board;
 	if (m->serialPort && port == m->serialPort - 1u) {
@@ -503,6 +583,18 @@ static uint16_t ioRead(struct Spg2xx* m, unsigned r) {
 		s->io[r] = (uint16_t) (((v << 1) | (((v >> 14) ^ (v >> 13)) & 1)) & 0x7FFF);
 		return v;
 	}
+	case IO_SPI_MISC:
+		if (!(m->portChip & PLUG_CHIP_TOUCH)) {
+			return s->io[r];
+		}
+		// Busy while a byte goes out; a byte waiting until it is read; and room to send
+		return (uint16_t) ((s->io[r] & 0x0300) | (s->tick[SPG_TICK_KEYBOARD].period ? 0x10 : 1) | 2 |
+		                   ((s->io[r] & 4) ? 4 : 0));
+	case IO_SPI_RX:
+		if (m->portChip & PLUG_CHIP_TOUCH) {
+			s->io[IO_SPI_MISC] &= (uint16_t) ~4;
+		}
+		return s->io[r];
 	case IO_DS:
 		return (uint16_t) (s->cpu.r[UNSP_SR] >> 10);
 	}
@@ -618,6 +710,22 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 			return;
 		}
 		break;
+	case IO_SPI_CTRL: case IO_SPI_TX_STATUS: case IO_SPI_TX: case IO_SPI_RX_STATUS: case IO_SPI_MISC:
+		if (!(m->portChip & PLUG_CHIP_TOUCH)) {
+			break;
+		}
+		if (r == IO_SPI_TX_STATUS || r == IO_SPI_RX_STATUS) {
+			// Writing the flag clears it
+			s->io[r] = (uint16_t) ((v & 0x40F0) | (s->io[r] & ~v & 0x8000));
+		} else if (r == IO_SPI_MISC) {
+			s->io[r] = (uint16_t) ((v & 0x0300) | (s->io[r] & 4));
+		} else {
+			s->io[r] = v;
+			if (r == IO_SPI_TX && (s->io[IO_SPI_CTRL] & 0x8000)) {
+				tickSet(s, SPG_TICK_KEYBOARD, CLOCK / (16u << (s->io[IO_SPI_CTRL] & 7)));
+			}
+		}
+		return;
 	case IO_SIO_SETUP:
 		// The serial interface: bit 10 starts it, and it's ready (status bit 15) at once
 		s->io[r] = v;
@@ -955,7 +1063,11 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 		spgSoundSample(m);
 		break;
 	case SPG_TICK_KEYBOARD:
-		keyboardTicked(s);
+		if (m->portChip & PLUG_CHIP_TOUCH) {
+			spiTicked(s);
+		} else {
+			keyboardTicked(s);
+		}
 		break;
 	case SPG_TICK_VIDEO_DMA:
 		s->tick[which].period = 0;
@@ -1347,13 +1459,16 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 		m->keyPressed |= (uint16_t) ((buttons & keyButtons[i]) ? 1u << i : 0);
 	}
 	for (unsigned i = 0; i < 12; i++) {
-		if ((buttons >> i & 1) && m->ports->port[i] < 3) {
+		if ((buttons >> i & 1) && m->ports->port[i] < 3 && !m->ports->row[i]) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
 		}
 	}
 	// The D-pad, held, pushes the stick all the way over
 	int const x = (buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0];
 	int const y = (buttons & PLUG_UP) ? -32768 : (buttons & PLUG_DOWN) ? 32767 : stick[1];
+	if (m->portChip & PLUG_CHIP_TOUCH) {
+		touchMoved(&m->s, buttons & PLUG_A, (int const[2]) { x, y });
+	}
 	const struct PlugBoard* const b = m->board;
 	for (unsigned i = 0; i < 4; i++) {
 		if ((b->stickX | b->stickY) >> i & 1) {

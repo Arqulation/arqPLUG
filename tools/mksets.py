@@ -578,7 +578,7 @@ SPI_BUTTONS = {
 }
 
 # SPG2xx boards' save EEPROMs that MAME leaves out: bytes, the port and the bits of its data and clock
-OWN_EEPROMS = {"ban_tam2": (2048, 0, 12, 11)}
+OWN_EEPROMS = {"ban_tam2": (2048, 0, 12, 11), "rad_jib": (256, 0, 11, 12)}
 # GPL16250 boards' save EEPROMs, which MAME leaves out: bytes, and the pins of its data and clock as port * 16 + pin
 GPL_EEPROMS = {
 	"jak_sinv": (2048, 1, 2),
@@ -606,11 +606,24 @@ OWN_BUTTONS = {
 	"wfart": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
 	"wfcentro": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
 	"fpsport": ((0, 0x0003, 0), {4: (1, 0), 5: (1, 1)}),
+	"rad_jib": (HIGH, {0: (0, 4), 1: (0, 5), 2: (0, 8), 3: (0, 9), 4: (0, 2), 5: (0, 1), 6: (0, 0), 7: (0, 3), 10: (0, 10)}),
+	"tvtchsw": ((0, 0, 0xF7FF), {4: (2, 11)}),
+	"tvtchspd": ((0, 0, 0xF7FF), {4: (2, 11)}),
+	"tvtchsb": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"jak_sinv": (HIGH, {0: (0, 5), 1: (0, 6), 2: (0, 7), 3: (0, 8), 4: (0, 9), 5: (0, 10), 11: (0, 11)}),
 	"jak_tsm": ((0xFFF8, 0xFFFF, 0xFFFF), {4: (0, 2), 5: (0, 0), 6: (0, 1)}),
 	"tomycar": (HIGH, {2: (2, 8), 3: (2, 9), 4: (2, 11), 5: (2, 10), 6: (2, 6), 7: (2, 7), 8: (2, 5)}),
 	"wrlshunt": ((0x0001, 0x00FF, 0), {0: (1, 0), 1: (1, 1), 2: (1, 2), 3: (1, 3), 4: (1, 4), 5: (1, 5), 6: (1, 6), 7: (1, 7)}),
 }
+
+# SPG2xx boards with a key grid, by MAME's name for their ports: the buttons on it as the pin on port A a key reads on
+# and the pin on port B that has to be low. The seven continents on the globe and the phone's number pad have no
+# button
+GRIDS = {
+	"doraglobe": {0: (0, 5), 1: (3, 5), 2: (1, 5), 3: (2, 5), 4: (2, 2), 5: (3, 2), 6: (2, 3), 7: (2, 1), 8: (3, 4), 9: (3, 1), 10: (3, 3)},
+	"doraphone": {4: (1, 4), 5: (1, 5), 6: (2, 5), 7: (1, 6), 8: (0, 6), 9: (2, 6), 11: (3, 6)},
+}
+GRIDS["doraphonep"] = GRIDS["doraphone"]
 
 # The ones whose buttons drive their pins high instead: what ports A, B and C rest at
 SPI_RESTING = {
@@ -673,6 +686,9 @@ REPLY_CHIPS = {"spg2xx_game_ordentv_state"}
 # The MAME state classes whose boards have controllers on port A and the UART
 # (docs/notes/poker-controllers.md)
 CONTROLLER_CHIPS = {"sentx6p_state"}
+
+# The MAME state classes whose boards have a touch panel on the SPI port (docs/notes/touch-panel.md)
+TOUCH_CHIPS = {"jakks_tvtouch_state"}
 
 # Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
 # state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and
@@ -763,6 +779,15 @@ def main():
 						rows[b] = 1 + row[0] * 16 + row[1]
 				sides = [tuple(1 + port * 16 + pin for pin in pins) for port, pins in TOUCH_PANELS.get(name, ())]
 				entry = (SPI_RESTING.get(name, (0xFFFF,) * 3), (0xFFFF,) * 3, tuple(buttons)) + ((tuple(rows), *(sides or [(0,), (0,)]), (int(name in TILTED), 0, 0, 0)),)
+			if ports in GRIDS:
+				buttons = [(0xFF, 0) if i in range(4, 12) and i != 10 or ports == "doraglobe" else v for i, v in enumerate(entry[2])]
+				rows = [0] * 12
+				for b, (pin, row) in GRIDS[ports].items():
+					buttons[b] = (0, 1 << pin)
+					rows[b] = 1 + 16 + row
+				if ports != "doraglobe":
+					buttons[10] = (0, 0x0080)  # lifts the handset
+				entry = ((entry[0][0] | 0xF,) + entry[0][1:], (entry[1][0] | 0xF,) + entry[1][1:], tuple(buttons)) + ((tuple(rows), (0,), (0,), (0, 0, 0, 0)),)
 			if name in OWN_BUTTONS:
 				resting, places = OWN_BUTTONS[name]
 				buttons = [(0xFF, 0)] * 12
@@ -843,7 +868,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 0,
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:
