@@ -1468,26 +1468,20 @@ static void render(struct S29* m) {
 // dark but for the two lamps beside the screen. They
 // sit in the middle of the view when the gun points at the middle of the screen and move against the
 // aim. How far, and how the lamps look, is a guess to be tuned against the programs' calibration.
-enum { CAM_W = 128, CAM_H = 96, CAM_LIT = 0x0FE0, CAM_REACH_X = 40, CAM_REACH_Y = 30, CAM_GAP = 12 };
+enum { CAM_W = 128, CAM_H = 96, CAM_LIT = 0x0FE0, CAM_REACH_X = 40, CAM_REACH_Y = 30, CAM_GAP = 12, CAM_LAMP_R = 3 };
 static void camFrame(struct S29* m) {
 	uint32_t const at = m->s.csi[0x20 / 4] & (m->ramSize - 1);
 	if (at + CAM_W * CAM_H * 2 > m->ramSize) return;
 	uint8_t* const p = m->ram + at;
 	memset(p, 0, CAM_W * CAM_H * 2);
 	int const cx = CAM_W / 2 - m->aim[0] * CAM_REACH_X / 32768, cy = CAM_H / 2 - m->aim[1] * CAM_REACH_Y / 32768;
-	static int lit = -1, rad = 3, lamps = 2;
-	if (lit < 0) {
-		lit = getenv("CAM_LIT") ? (int) strtol(getenv("CAM_LIT"), NULL, 0) : CAM_LIT;
-		if (getenv("CAM_R")) rad = atoi(getenv("CAM_R"));
-		if (getenv("CAM_N")) lamps = atoi(getenv("CAM_N"));
-	}
-	for (int lamp = 0; lamp < lamps; lamp++) {
-		int const lx = lamps == 1 ? cx : cx + (lamp * 2 - 1) * CAM_GAP;
-		for (int y = cy - rad; y <= cy + rad; y++) {
-			for (int x = lx - rad; x <= lx + rad; x++) {
+	for (int lamp = 0; lamp < 2; lamp++) {
+		int const lx = cx + (lamp * 2 - 1) * CAM_GAP;
+		for (int y = cy - CAM_LAMP_R; y <= cy + CAM_LAMP_R; y++) {
+			for (int x = lx - CAM_LAMP_R; x <= lx + CAM_LAMP_R; x++) {
 				if (x < 1 || y < 1 || x >= CAM_W - 1 || y >= CAM_H - 1) continue;
-				p[(y * CAM_W + x) * 2] = (uint8_t) lit;
-				p[(y * CAM_W + x) * 2 + 1] = (uint8_t) (lit >> 8);
+				p[(y * CAM_W + x) * 2] = (uint8_t) CAM_LIT;
+				p[(y * CAM_W + x) * 2 + 1] = (uint8_t) (CAM_LIT >> 8);
 			}
 		}
 	}
