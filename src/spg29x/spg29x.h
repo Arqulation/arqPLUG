@@ -50,6 +50,7 @@ struct S29State {
 	uint32_t nfAt;         // the chip's read pointer, a byte in its raw image (pages with their spares)
 	uint8_t nfCommand, nfIdAt;
 	uint16_t padLatch[2][4];
+	uint8_t codePad;       // the first code pad's bits still to go out, the next in bit 7
 	uint32_t cd[0x20];   // the CD servo's registers, by word
 	uint8_t dspReg[16];
 	uint16_t dspResult;
@@ -87,6 +88,7 @@ struct S29 {
 	uint8_t** nandBlocks;   // owned: the blocks the program has written or erased, as they now read
 	uint32_t nandBlockCount, nandBlockBytes;
 	uint32_t ftlStart;   // a dump saved in logical order: the first page of its file area (0 = none)
+	bool codePads;   // pads on port I: pin 1 latches, pin 0 clocks, pins 2 and 3 give each its button code
 	bool i2cBytes;   // the I2C master is driven a byte at a time (start, bytes, stop)
 	uint32_t gpioLow;   // port A pins tied low on the board
 	uint8_t gpioLowG;   // and those of the port read at +0x78

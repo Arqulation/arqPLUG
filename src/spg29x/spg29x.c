@@ -320,6 +320,20 @@ static const struct GpioPort ports[] = {
 	{ 0x38, 0x39, 0x3A, 0x3B, 0x74, 1 }, { 0x3C, 0x3D, 0x3E, 0x3F, 0x75, 1 }, { 0x40, 0x41, 0x42, 0x43, 0x76, 1 },
 	{ 0x48, 0x49, 0x4A, 0x4B, 0x78, 1 },
 };
+// A code pad's byte: a clear bit for each button held, directions in the low half (from the program's own
+// table; which direction and button is which is still a guess)
+static uint8_t padCode(const struct S29* m) {
+	static const uint16_t held[8] = { PLUG_RIGHT, PLUG_LEFT, PLUG_UP, PLUG_DOWN, PLUG_A, PLUG_B, PLUG_X, PLUG_START };
+	uint8_t code = 0xFF;
+	for (unsigned i = 0; i < 8; i++) {
+		if (m->buttons & held[i]) code &= (uint8_t) ~(1u << i);
+	}
+	return code;
+}
+static void padLines(struct S29* m, uint8_t was, uint8_t now) {
+	if (now & ~was & 2) m->s.codePad = padCode(m);
+	else if (now & ~was & 1) m->s.codePad = (uint8_t) (m->s.codePad << 1 | 1);
+}
 static uint8_t gpioByte(struct S29* m, uint32_t o) {
 	uint8_t const* const g = m->s.gpio;
 	for (unsigned i = 0; i < sizeof ports / sizeof *ports; i++) {
@@ -332,6 +346,7 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 			// The EEPROM's data line is open drain: it reads low while the chip pulls it low, even with
 			// the pin's output on (the programs leave it on and write 1 to let go)
 			// the pin's output on (the programs leave it on and write 1 to let go). The board pulls it up.
+			if (i == 6 && m->codePads) return (uint8_t) ((g[p->out + k] & en & 3) | (m->s.codePad >> 7) << 2 | 8);   // the second pad idle
 			bool const eeprom = i == 6 && m->i2cBytes;
 			uint8_t const pulled = eeprom && !m->s.eeprom.out ? 1 : 0, up = eeprom ? 1 : 0;
 			return (uint8_t) ((((g[p->out + k] & en) | ((g[p->up + k] | up) & ~en)) & ~(tied & ~en)) & ~pulled);
@@ -700,6 +715,8 @@ static uint32_t ioReadInner(struct S29* m, uint32_t a) {
 	case 0x08070000: case 0x08070004: case 0x08070008: return s->fbStart[(a & 15) / 4];
 	case 0x0807006C: return 1;
 	default:
+		// Programs change the fade and swap buffers only while this isn't 0: taken as the vertical blank
+		if (a == 0x0809002C) return s->line >= m->height;
 		if (a >= 0x08070000 && a < 0x08070100) return s->miu[(a & 0xFF) / 4];
 		break;
 	case 0x082100E4: return s->timerClock;
@@ -777,9 +794,11 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 		return;
 	}
 	if (a >= 0x08200000 && a < 0x08200150) {
+		uint8_t const was = s->gpio[0x48];
 		for (unsigned k = 0; k < 4; k++) {
 			if (mask & (0xFFu << (k * 8))) s->gpio[(a & 0x1FF) + k] = (uint8_t) (v >> (k * 8));
 		}
+		if (m->codePads) padLines(m, was, s->gpio[0x48]);
 		if (m->i2cBytes && (a & 0x1FC) == 0x48) {   // an open-drain line: high unless driven low
 			uint8_t const out = s->gpio[0x48], en = s->gpio[0x49];
 			i2cMemLines(&s->eeprom, !(en & 2) || (out & 2), !(en & 1) || (out & 1));
@@ -1090,7 +1109,30 @@ static void drawLayer(struct S29* m, unsigned n) {
 	unsigned const blend = (ctrl & (1u << 8)) ? level : 0;
 	int const w = (int) m->width, h = (int) m->height;
 	uint32_t colour;
-	if (ctrl & 1) {   // bitmap: a row table of halfword offsets
+	// A bitmap: a row table of halfword offsets, to 16-bit colours when control bit 7 or 12 is set
+	// (emu293's notes), else to palette pixels as the sprites have them
+	bool const direct = ctrl & (1u << 7 | 1u << 12);
+	if ((ctrl & 1) && !direct) {
+		unsigned const bits = ((attr & 3) + 1) * 2, bank = ((attr >> 8) & 31) * 16;
+		for (int y = 0; y < h; y++) {
+			int const v = y + sy;
+			if (v < 0) continue;
+			uint32_t const row = buf + vram32(m, nptr + (single ? 0 : (uint32_t) v) * 4) * 2;
+			for (int x = 0; x < w; x++) {
+				int const u = x + sx;
+				if (u < 0) continue;
+				unsigned pen = 0;
+				for (unsigned k = 0; k < bits; k += 2) {
+					uint32_t const at = (uint32_t) u * bits + k, a = row + at / 8;
+					pen = pen << 2 | ((vram32(m, a) >> ((a & 3) * 8 + 6 - at % 8)) & 3);
+				}
+				uint32_t const c = m->s.charPalette[(bank + pen) & 0x1FF] & 0xFFFF;
+				if (layerColour(m, c, false, &colour)) plot(m, x, y, colour, blend);
+			}
+		}
+		return;
+	}
+	if (ctrl & 1) {
 		for (int y = 0; y < h; y++) {
 			int const v = y + sy;
 			if (v < 0) continue;
@@ -1171,8 +1213,14 @@ static void drawSprite(struct S29* m, unsigned i) {
 static void render(struct S29* m) {
 	size_t const n = (size_t) m->width * m->height;
 	memset(m->screen, 0, n * sizeof *m->screen);
-	if (m->s.bufSelect < 3) {   // the TV encoder's own RGB565 frame
-		uint32_t const start = m->s.fbStart[m->s.bufSelect];
+	// TVE control bit 11 is on while a program plays a movie, and off when it goes back to the PPU with
+	// the same buffer selected (seen in one program; what the bit is called isn't known)
+	bool const movieOut = m->s.tve & 0x800;
+	if (m->s.bufSelect < 3 && (movieOut || m->s.fbStart[m->s.bufSelect])) {   // the TV encoder's own RGB565 frame
+		uint32_t start = m->s.fbStart[m->s.bufSelect];
+		// With none set, it shows the video decoder's frames, whose three buffers are elsewhere
+		static const uint8_t movie[3] = { 0x44, 0x48, 0x64 };
+		if (!start) start = m->s.miu[movie[m->s.bufSelect] / 4];
 		bool const interlaced = m->s.tve & 1;
 		for (unsigned y = 0; y < m->height; y++) {
 			unsigned const sy = interlaced ? y : y & ~1u;
@@ -1305,6 +1353,7 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 		for (unsigned i = 0; i < 0x100 / 4; i++) {
 			if (m->s.ppu[i]) fprintf(stderr, "s29: ppu %02x = %08x\n", i * 4, m->s.ppu[i]);
 		}
+		fprintf(stderr, "s29: fade %08x\n", m->s.fade);
 		fprintf(stderr, "s29: eeprom");
 		for (unsigned i = 0; i < 32; i++) fprintf(stderr, " %02x", m->s.eeprom.data[i]);
 		fprintf(stderr, "\n");
@@ -1452,6 +1501,7 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, const uint8_t*
 		m->ramSize = S29_RAM;   // its program keeps buffers in the second 16 MB
 		m->nand = bios;   // it is also what its loader reads through the NAND controller
 		m->nandSize = biosSize;
+		m->codePads = true;   // the one 32 MB board has two pads of its own kind
 		m->page = 512;
 		m->spare = 0;
 		memcpy(m->nandId, "\xEC\x75\xA5\xBD\x00", 5);   // a 32 MB small-page part
