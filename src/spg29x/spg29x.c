@@ -320,10 +320,10 @@ static const struct GpioPort ports[] = {
 	{ 0x38, 0x39, 0x3A, 0x3B, 0x74, 1 }, { 0x3C, 0x3D, 0x3E, 0x3F, 0x75, 1 }, { 0x40, 0x41, 0x42, 0x43, 0x76, 1 },
 	{ 0x48, 0x49, 0x4A, 0x4B, 0x78, 1 },
 };
-// A code pad's byte: a clear bit for each button held, directions in the low half (from the program's own
-// table; which direction and button is which is still a guess)
+// A code pad's byte: a clear bit for each button held. Each was found by what it does in the program's
+// name entry; Start is the controller's Menu and Select its Enter.
 static uint8_t padCode(const struct S29* m) {
-	static const uint16_t held[8] = { PLUG_RIGHT, PLUG_LEFT, PLUG_UP, PLUG_DOWN, PLUG_A, PLUG_B, PLUG_X, PLUG_START };
+	static const uint16_t held[8] = { PLUG_RIGHT, PLUG_LEFT, PLUG_DOWN, PLUG_UP, PLUG_START, PLUG_SELECT, PLUG_A, PLUG_B };
 	uint8_t code = 0xFF;
 	for (unsigned i = 0; i < 8; i++) {
 		if (m->buttons & held[i]) code &= (uint8_t) ~(1u << i);
@@ -715,8 +715,7 @@ static uint32_t ioReadInner(struct S29* m, uint32_t a) {
 	case 0x08070000: case 0x08070004: case 0x08070008: return s->fbStart[(a & 15) / 4];
 	case 0x0807006C: return 1;
 	default:
-		// Programs change the fade and swap buffers only while this isn't 0: taken as the vertical blank
-		if (a == 0x0809002C) return s->line >= m->height;
+		if (a == 0x0809002C) return s->blanked;
 		if (a >= 0x08070000 && a < 0x08070100) return s->miu[(a & 0xFF) / 4];
 		break;
 	case 0x082100E4: return s->timerClock;
@@ -901,6 +900,7 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 		return;
 	case 0x0803000C: merge(&s->fade, v, mask & 0xFF); return;
 	case 0x08070000: case 0x08070004: case 0x08070008: merge(&s->fbStart[(a & 15) / 4], v, mask); return;
+	case 0x0809002C: merge(&s->blanked, v, mask); return;
 	case 0x08090020: merge(&s->bufSelect, v, mask & 3); return;
 	default:
 		if (a >= 0x08070000 && a < 0x08070100) {
@@ -1239,7 +1239,8 @@ static void render(struct S29* m) {
 				}
 			}
 			if (m->s.ppu[1] & 1) {
-				unsigned const count = m->s.ppu[2] & 0x1FF;   // sprites 0 to count - 1
+				// Sprites 0 to count - 1, or all of them when it is 0 (two programs never set it)
+				unsigned const count = m->s.ppu[2] & 0x1FF ? m->s.ppu[2] & 0x1FF : 512;
 				for (unsigned i = 0; i < count; i++) {
 					if (((m->s.spriteRam[i * 2 + 1] >> 13) & 3) == depth) {
 						drawSprite(m, i);
@@ -1313,6 +1314,9 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 			}
 		}
 		if (line == m->height) {
+			// Programs change the fade and swap buffers when they find this set, then write 0: taken as
+			// a mark each vertical blank leaves
+			m->s.blanked = 1;
 			render(m);
 			if (m->s.ppu[0x80 / 4] & 1) {
 				m->s.ppu[0x84 / 4] |= 1;

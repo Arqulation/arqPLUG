@@ -32,7 +32,7 @@ struct S29State {
 	uint8_t sram[0x4000];
 	uint32_t ppu[0x40];
 	uint32_t charPalette[512], spritePalette[512], hOffset[512], vOffset[512], spriteRam[1024];
-	uint32_t tve, fade, fbStart[3], bufSelect;
+	uint32_t tve, fade, fbStart[3], bufSelect, blanked;
 	uint32_t miu[0x40];   // the memory controller's other registers, as written
 	struct S29Timer timer[6];
 	uint32_t timerClock;
