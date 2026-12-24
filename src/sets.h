@@ -195,6 +195,7 @@ enum PlugPortChip {
 	PLUG_CHIP_KEYBOARD = 1 << 3,
 	PLUG_CHIP_CONTROLLERS = 1 << 4,
 	PLUG_CHIP_TOUCH = 1 << 5, // a touch panel on the SPI port
+	PLUG_CHIP_MOUSE = 1 << 6, // a mouse's phases on port A pins 8 to 11
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

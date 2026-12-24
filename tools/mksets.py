@@ -606,6 +606,8 @@ OWN_BUTTONS = {
 	"wfart": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
 	"wfcentro": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
 	"fpsport": ((0, 0x0003, 0), {4: (1, 0), 5: (1, 1)}),
+	# the arrows, the mouse's button, and on the keyboard its three menu keys, the decide key and three more the games test
+	"anpantv": ((0x00FF, 0xFFFF, 0xFFFF), {0: (0, 3), 1: (0, 2), 2: (0, 0), 3: (0, 1), 4: (0, 12), 5: (1, 7, 2, 8), 6: (1, 6, 2, 5), 7: (1, 6, 2, 4), 8: (1, 6, 2, 3), 9: (1, 1, 2, 8), 10: (1, 6, 2, 1), 11: (1, 5, 2, 2)}),
 	"rad_jib": (HIGH, {0: (0, 4), 1: (0, 5), 2: (0, 8), 3: (0, 9), 4: (0, 2), 5: (0, 1), 6: (0, 0), 7: (0, 3), 10: (0, 10)}),
 	"tvtchsw": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"tvtchspd": ((0, 0, 0xF7FF), {4: (2, 11)}),
@@ -686,6 +688,9 @@ REPLY_CHIPS = {"spg2xx_game_ordentv_state"}
 # The MAME state classes whose boards have controllers on port A and the UART
 # (docs/notes/poker-controllers.md)
 CONTROLLER_CHIPS = {"sentx6p_state"}
+
+# The ones with a mouse on port A (docs/notes/keyboard.md)
+MICE = {"anpantv"}
 
 # The MAME state classes whose boards have a touch panel on the SPI port (docs/notes/touch-panel.md)
 TOUCH_CHIPS = {"jakks_tvtouch_state"}
@@ -790,10 +795,12 @@ def main():
 				entry = ((entry[0][0] | 0xF,) + entry[0][1:], (entry[1][0] | 0xF,) + entry[1][1:], tuple(buttons)) + ((tuple(rows), (0,), (0,), (0, 0, 0, 0)),)
 			if name in OWN_BUTTONS:
 				resting, places = OWN_BUTTONS[name]
-				buttons = [(0xFF, 0)] * 12
-				for b, (port, pin) in places.items():
+				buttons, rows = [(0xFF, 0)] * 12, [0] * 12
+				for b, (port, pin, *across) in places.items():
 					buttons[b] = (port, 1 << pin)
-				entry = (resting, (0xFFFF,) * 3, tuple(buttons))
+					if across:
+						rows[b] = 1 + across[0] * 16 + across[1]
+				entry = (resting, (0xFFFF,) * 3, tuple(buttons)) + (((tuple(rows), (0,), (0,), (0, 0, 0, 0)),) if any(rows) else ())
 			if name in GUN_BUTTONS:
 				buttons = list(entry[2])
 				buttons[4:7] = [(0, 0x0002), (0, 0x0001), (0, 0x0004)]
@@ -868,7 +875,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 0,
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
 			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:

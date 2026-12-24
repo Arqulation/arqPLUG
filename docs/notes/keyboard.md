@@ -15,3 +15,12 @@ keyboard protocol, which the games' own code matches.
   and anything else with 0xFA.
 
 At start the games reset the keyboard and turn it on. Keys aren't wired to Plug's buttons yet.
+
+## A keyboard and mouse of the unit's own
+
+One learning unit has its keys on a plain grid: port C pins 0-10 go low one at a time and port B pins 1-7 read the
+keys, low when pressed. Eight more, the arrows for two players, are on port A pins 0-7, low when pressed.
+
+Its mouse is on port A as well: pins 8-9 are the phases across, 10-11 the phases down (0, 1, 3, 2 going right or
+down), and pin 12 is its button, high when pressed. The program takes a step in the key change interrupt (`0x3D22`
+bit 7), so each change of a phase raises it. How fast the stick moves it here is made up.

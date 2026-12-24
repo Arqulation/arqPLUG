@@ -167,8 +167,9 @@ evidence (Arqulators' docs/STRUCTURE.md).
 
 15. **Buttons MAME leaves blank** (OWN_BUTTONS in tools/mksets.py) come from the pins a program tests and from
     what each does on screen. Which is which on the real unit is a guess.
-    - Still without controls: one unit with its own keyboard, a music camera, one clock whose keys sit behind a
-      serial chip, and one multi-game set.
+    - Still without controls: a music camera, one clock whose keys sit behind a serial chip, and one multi-game set.
+    - The learning unit with its own keyboard has a dozen of its keys on buttons, enough to reach and play its
+      activities but not to type a name.
     - One talking toy's program reads nine keys on port A, but only pin 1 has done anything so far.
     - The globe's seven continent keys and the phone's number pad have no button: there are more keys than buttons.
     - The touch panel's strengths (docs/notes/touch-panel.md) are made up to suit the games' own thresholds.

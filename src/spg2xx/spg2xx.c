@@ -88,6 +88,11 @@ enum { MICROWIRE_BUSY = CLOCK / 500 };
 enum { KEY_BUSY = CLOCK / 50000, SEQUENCE_HELD = CLOCK / 500000, CONTROLLER_TURN = CLOCK / 10000 };
 enum { CONTROLLER_IDLE, CONTROLLER_REPLYING, CONTROLLER_SENT };
 
+static uint16_t mousePins(const struct SpgState* s) {
+	static uint8_t const phases[4] = { 0, 1, 3, 2 };
+	return (uint16_t) (phases[s->keyboardQueue[0] & 3] << 8 | phases[s->keyboardQueue[1] & 3] << 10);
+}
+
 static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
@@ -115,6 +120,9 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	}
 	if (m->serialPort && port == m->serialPort - 1u) {
 		in = (uint16_t) ((in & ~1u) | m->s.serialOut);
+	}
+	if ((m->portChip & PLUG_CHIP_MOUSE) && port == 0) {
+		in = (uint16_t) ((in & ~0x0F00u) | mousePins(&m->s));
 	}
 	if ((m->portChip & PLUG_CHIP_KEYBOARD) && port == 2) {
 		in = (uint16_t) ((in & ~3u) | m->s.keyboardClock | m->s.keyboardData << 1);
@@ -493,6 +501,37 @@ static void touchMoved(struct SpgState* s, bool press, const int stick[2]) {
 		s->touchY = (uint8_t) middle[1];
 	}
 	s->touchDown = true;
+}
+
+// A mouse the stick moves, on a board with a keyboard of its own (docs/notes/keyboard.md). It uses the other
+// keyboard's fields and tick: each axis's phase, its speed and what's left toward its next step
+enum { MOUSE_HZ = 240, MOUSE_STEP = 127 };
+
+static void mouseMoved(struct SpgState* s, const int16_t stick[2]) {
+	bool moving = false;
+	for (unsigned i = 0; i < 2; i++) {
+		int const v = stick[i] / 258;
+		s->keyboardQueue[2 + i] = (uint8_t) (abs(v) < 16 ? 0 : v);
+		moving |= s->keyboardQueue[2 + i] != 0;
+	}
+	if (!moving) {
+		s->tick[SPG_TICK_KEYBOARD].period = 0;
+	} else if (!s->tick[SPG_TICK_KEYBOARD].period) {
+		tickSet(s, SPG_TICK_KEYBOARD, MOUSE_HZ);
+	}
+}
+
+static void mouseTicked(struct SpgState* s) {
+	for (unsigned i = 0; i < 2; i++) {
+		int const v = (int8_t) s->keyboardQueue[2 + i];
+		unsigned left = (s->keyboardByte >> 8 * i & 0xFF) + (unsigned) abs(v);
+		if (left >= MOUSE_STEP) {
+			left -= MOUSE_STEP;
+			s->keyboardQueue[i] = (uint8_t) (s->keyboardQueue[i] + (v < 0 ? 3 : 1));
+			s->io[IO_INT_STATUS] |= 0x0080;  // a pin on port A changed
+		}
+		s->keyboardByte = (uint16_t) ((s->keyboardByte & ~(0xFFu << 8 * i)) | (left & 0xFF) << 8 * i);
+	}
 }
 
 static void portWritten(struct Spg2xx* m, unsigned port) {
@@ -1065,6 +1104,8 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 	case SPG_TICK_KEYBOARD:
 		if (m->portChip & PLUG_CHIP_TOUCH) {
 			spiTicked(s);
+		} else if (m->portChip & PLUG_CHIP_MOUSE) {
+			mouseTicked(s);
 		} else {
 			keyboardTicked(s);
 		}
@@ -1466,6 +1507,9 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	// The D-pad, held, pushes the stick all the way over
 	int const x = (buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0];
 	int const y = (buttons & PLUG_UP) ? -32768 : (buttons & PLUG_DOWN) ? 32767 : stick[1];
+	if (m->portChip & PLUG_CHIP_MOUSE) {
+		mouseMoved(&m->s, stick);
+	}
 	if (m->portChip & PLUG_CHIP_TOUCH) {
 		touchMoved(&m->s, buttons & PLUG_A, (int const[2]) { x, y });
 	}
