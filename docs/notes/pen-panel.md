@@ -1,6 +1,9 @@
 # Pen panel (SPG2xx, analog inputs)
 
-One set of ten games has a pen on a four-wire resistive touch panel, plus a pad. This comes from the games' code.
+Four units have a pen on a four-wire resistive touch panel. This comes from their programs' code. plugPens has what
+each one's ADC reads at the picture's edges.
+
+## The set of ten games
 
 - Port B pins 0-3 power the panel one way or the other. The game takes three readings, using the top 9 bits of each.
 - X is analog channel 1: 154 at the left, one step every 1.82 pixels.
@@ -14,3 +17,19 @@ One set of ten games has a pen on a four-wire resistive touch panel, plus a pad.
 In the menu, confirm picks the game under the pen, and starts it with the pen on the knob of the TV set. In arqPLUG the
 stick slides the pen and A confirms. A touch on the screen does both: the pen goes down there and A follows 16 frames
 later.
+
+## The drawing studios
+
+Three units share one routine. An interrupt steps it, each step setting port B and reading the ADC at the next:
+
+| Port B | Channel | Reading |
+|---|---|---|
+| 0x1C | 0 | 199 or less with the pen down |
+| 0x24 | 1 | X |
+| 0x18 | 0 | Y |
+
+- It checks that the pen is down before, between and after the two, and averages 16 places.
+- One unit throws away the two lowest bits of each reading and the others don't, so its readings are four times larger.
+- Port A pin 6 picks and draws, low when pressed. It may be a switch in the pen, so a touch in arqPLUG presses it.
+- Two of them have arrows on port A pins 0-3. The third has none, but has a grid of keys on port A (pins 12-15 by
+  0-3) and one on port C (pins 4-6 by 0-3), and its port A pin 8 is a PAL strap.

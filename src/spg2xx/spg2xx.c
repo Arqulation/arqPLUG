@@ -633,32 +633,36 @@ static void motionMarked(struct Spg2xx* m) {
 // A pen on a touch panel (docs/notes/pen-panel.md): X on ADC channel 1 and Y on 0, both nothing while it's up. The
 // stick slides it from where it was last, and it stays down a little after, as the game averages its place. A touch
 // puts it there, then presses A once the game has read the place, however short the touch. touchX and touchY are from
-// the middle, X halved
+// the middle, X halved with its odd pixel apart
 #define touchStays keyboardHalf
+#define touchOdd keyboardByte
 
-static void penMoved(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
-	enum { REST = 8192, X_LEFT = 154, Y_TOP = 160, TAP_PRESS = 16, TAP_END = 24, STAYS = 16 };
+static void penMoved(struct Spg2xx* m, uint16_t buttons, const int stick[2]) {
+	enum { REST = 8192, TAP_PRESS = 16, TAP_END = 24, STAYS = 16 };
 	struct SpgState* const s = &m->s;
-	uint8_t* const at[2] = { &s->touchX, &s->touchY };
-	int const most[2] = { SPG_WIDTH / 4 - 1, SPG_HEIGHT / 2 - 1 };
+	int at[2] = { 2 * (int8_t) s->touchX + s->touchOdd, (int8_t) s->touchY };
+	int const most[2] = { SPG_WIDTH / 2 - 1, SPG_HEIGHT / 2 - 1 };
 	bool const point = buttons & PLUG_POINT;
 	if (point || s->touchAt) {
 		s->touchAt = (uint8_t) (s->touchAt < TAP_END ? s->touchAt + 1 : point ? TAP_END : 0);
 	}
 	bool const slid = !s->touchAt && (abs(stick[0]) > REST || abs(stick[1]) > REST);
 	for (unsigned i = 0; i < 2 && (point || slid); i++) {
-		int const v = point ? stick[i] * most[i] / 32767 : (int8_t) *at[i] + stick[i] * (i ? 4 : 2) / 32767;
-		*at[i] = (uint8_t) (v > most[i] ? most[i] : v < -most[i] ? -most[i] : v);
+		int const v = point ? stick[i] * most[i] / 32767 : at[i] + stick[i] * 4 / 32767;
+		at[i] = v > most[i] ? most[i] : v < -most[i] ? -most[i] : v;
 	}
+	s->touchOdd = at[0] & 1;
+	s->touchX = (uint8_t) ((at[0] - s->touchOdd) / 2);
+	s->touchY = (uint8_t) at[1];
 	if (s->touchAt && (s->touchAt >= TAP_PRESS) != ((buttons & PLUG_A) != 0)) {
 		m->pins[m->ports->port[4]] ^= m->ports->mask[4];
 	}
 	s->touchStays = (uint8_t) (slid ? STAYS : s->touchStays ? s->touchStays - 1 : 0);
 	s->touchDown = s->touchAt || s->touchStays;
-	// The game's scales: 1.82 pixels to a step of X and 1.4 to one of Y, in the ADC's upper 9 bits
-	int const x = SPG_WIDTH / 2 + 2 * (int8_t) s->touchX, y = SPG_HEIGHT / 2 + (int8_t) s->touchY;
-	m->adc[1] = (uint16_t) (s->touchDown ? (X_LEFT + x * 100 / 182) << 3 : 0);
-	m->adc[0] = (uint16_t) (s->touchDown ? (Y_TOP + y * 10 / 14) << 3 : 0);
+	const struct PlugPen* const p = m->pen;
+	int const x = SPG_WIDTH + 2 * at[0] + 1, y = SPG_HEIGHT + 2 * at[1] + 1; // in half pixels
+	m->adc[1] = (uint16_t) (s->touchDown ? p->left + x * (p->right - p->left) / (2 * SPG_WIDTH) : 0);
+	m->adc[0] = (uint16_t) (s->touchDown ? p->top + y * (p->bottom - p->top) / (2 * SPG_HEIGHT) : 0);
 }
 
 // A mouse the stick moves, on a board with a keyboard of its own (docs/notes/keyboard.md). It uses the other
@@ -1296,6 +1300,9 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 			s->tick[SPG_TICK_ADC].period = 0;
 		}
 		s->io[IO_ADC_DATA] = (uint16_t) (m->adc[s->io[IO_ADC_CTRL] >> 4 & 3] | 0x8000);
+		if (m->pen && m->pen->sensed && !(s->io[IO_ADC_CTRL] & 0x30) && (s->io[7] & 4)) {
+			s->io[IO_ADC_DATA] = s->touchDown ? 0x8000 : 0x8FFF;
+		}
 		s->io[IO_ADC_CTRL] |= 0x2000;
 		if (s->io[IO_ADC_CTRL] & 0x0200) {
 			s->io[IO_INT_STATUS] |= 0x2000;
@@ -1567,7 +1574,7 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint16_t portChip,
-             bool spg110) {
+             const struct PlugPen* pen, bool spg110) {
 	memset(m, 0, sizeof *m);
 	m->spg110 = spg110;
 	m->board = board;
@@ -1576,6 +1583,7 @@ bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugB
 	m->serialPort = serialPort;
 	m->portChip = portChip;
 	m->pulse = pulse;
+	m->pen = pen;
 	m->flash = (board->flags & PLUG_BOARD_FLASH) ? rom : NULL;
 	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it; a
 	// banked board's ROM goes on through its banks
@@ -1702,8 +1710,11 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 			// A pedal or plunger follows the stick (or the D-pad) pulled down
 			m->adc[i] = (uint16_t) (y > 0 ? (uint32_t) y * b->pedalMost / 32767 : 0);
 		}
-	}	if (m->portChip & PLUG_CHIP_PEN) {
-		penMoved(m, buttons, stick);
+	}
+	if (m->pen) {
+		// The D-pad moves the pen too, unless the unit has arrows of its own
+		bool const arrows = m->ports->port[0] < 3 && !(buttons & PLUG_POINT);
+		penMoved(m, buttons, arrows ? (int const[2]) { stick[0], stick[1] } : (int const[2]) { x, y });
 	}
 
 }

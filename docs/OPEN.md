@@ -173,7 +173,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The talking toy hears its words from buttons (docs/notes/voice.md), not a microphone.
     - The globe's seven continent keys and the phone's number pad have no button: there are more keys than buttons.
     - The touch panel's strengths (docs/notes/touch-panel.md) are made up to suit the games' own thresholds.
-    - The drawing studios have a few of their buttons, but no pen.
+    - The drawing studios' pens work (docs/notes/pen-panel.md). One has two grids of keys, and only a few are on
+      buttons.
 
 ## Decided
 

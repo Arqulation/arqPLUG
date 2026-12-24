@@ -601,10 +601,10 @@ OWN_BUTTONS = {
 	"genitvp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
 	"vtechtvssp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
 	"vtechtvsgr": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
-	"lexiart": ((0xFEFF, 0xFFFF, 0xFFFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 4), 5: (0, 5), 6: (0, 6), 7: (0, 7)}),
-	"lexibds": (HIGH, {4: (0, 5), 5: (0, 7), 6: (0, 8)}),
-	"wfart": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
-	"wfcentro": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
+	"lexiart": ((0xFEFF, 0xFFFF, 0xFFFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7)}),
+	"lexibds": (HIGH, {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7)}),
+	"wfart": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
+	"wfcentro": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
 	"fpsport": ((0, 0x0003, 0), {4: (1, 0), 5: (1, 1)}),
 	# the arrows, the mouse's button, and on the keyboard its three menu keys, the decide key and three more the games test
 	"anpantv": ((0x00FF, 0xFFFF, 0xFFFF), {0: (0, 3), 1: (0, 2), 2: (0, 0), 3: (0, 1), 4: (0, 12), 5: (1, 7, 2, 8), 6: (1, 6, 2, 5), 7: (1, 6, 2, 4), 8: (1, 6, 2, 3), 9: (1, 1, 2, 8), 10: (1, 6, 2, 1), 11: (1, 5, 2, 2)}),
@@ -703,8 +703,16 @@ MOTION_CAMERAS = {"tiktokmm"}
 # The ones that hear spoken words (docs/notes/voice.md)
 VOICES = {"rad_jib"}
 
-# The ones with a pen on a resistive touch panel (docs/notes/pen-panel.md)
-PEN_PANELS = {"jouet"}
+# The ones with a pen on a resistive touch panel (docs/notes/pen-panel.md): what the ADC reads at the picture's left,
+# right, top and bottom edges, and whether port B pin 2 makes channel 0 tell if the pen is down
+PENS = {
+	"jouet": (1232, 2638, 1280, 2651, 0),
+	"lexiart": (36, 932, 0, 960, 1),
+	"lexibds": (44, 924, 46, 886, 1),
+	"wfart": (176, 3696, 184, 3544, 1),
+	"wfcentro": (176, 3696, 184, 3544, 1),
+}
+PEN_ORDER = sorted(set(PENS.values()))
 
 # The MAME state classes whose boards have a touch panel on the SPI port (docs/notes/touch-panel.md)
 TOUCH_CHIPS = {"jakks_tvtouch_state"}
@@ -889,8 +897,9 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else 1024 if name in PEN_PANELS else 0,
-				set_flags, first, len(steps), port_table.index(entry), board_table.index(board)))
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else 0,
+				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
+				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0))
 			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:
 					hosts[listed] = (name, sets[-1], board)
@@ -917,7 +926,7 @@ def main():
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
-				len(steps), host_set[13], board_table.index(board)))
+				len(steps), host_set[13], board_table.index(board), host_set[15]))
 
 	for listed in sorted({k[0] for k in xavix_hosts}):
 		for entry in ET.parse(os.path.join(sys.argv[1], "hash", listed + ".xml")).getroot().findall("software"):
@@ -939,7 +948,7 @@ def main():
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
-				len(steps), host_set[13], board_table.index(board)))
+				len(steps), host_set[13], board_table.index(board), host_set[15]))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
 	with open(os.path.join(sys.argv[2], "regions.h"), "w") as f:
@@ -986,16 +995,22 @@ def main():
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, ports, init, scramble, serial, pulse, key, flags, first, count, index, board in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d, %d}," % (
+	for name, parent, family, machine, ports, init, scramble, serial, pulse, key, flags, first, count, index, board, pen in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d}," % (
 			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board, scramble,
-			serial, pulse, key))
+			serial, pulse, key, pen))
 	out("};")
 	out()
 	out("const struct PlugPulse plugPulses[] = {")
 	out("\t{0},")
 	for p in PULSE_ORDER:
 		out("\t{%d, %d, %d, {%d, %d}, {%d, %d}}," % (p[0], p[1], p[2], p[3], p[5], p[4], p[6]))
+	out("};")
+	out()
+	out("const struct PlugPen plugPens[] = {")
+	out("\t{0},")
+	for p in PEN_ORDER:
+		out("\t{%d, %d, %d, %d, %s}," % (p[:4] + ("true" if p[4] else "false",)))
 	out("};")
 	out()
 

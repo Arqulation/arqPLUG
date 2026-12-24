@@ -79,6 +79,7 @@ struct PlugSet {
 	uint8_t serialPort;    // the port its serial ID chip is on plus one, 0 for none
 	uint8_t pulse;         // its square-wave device in plugPulses, 0 for none
 	uint16_t portChip;     // enum PlugPortChip flags: chips on the ports
+	uint8_t pen;           // its pen panel in plugPens, 0 for none
 };
 
 enum {
@@ -199,7 +200,6 @@ enum PlugPortChip {
 	PLUG_CHIP_CHECK = 1 << 7, // a chip on port A that has to answer before the buttons count
 	PLUG_CHIP_CAMERA = 1 << 8, // a camera, whose moving parts the video chip marks
 	PLUG_CHIP_VOICE = 1 << 9, // a chip on the UART that hears spoken words: buttons A, B, X, Y, L, R say them
-	PLUG_CHIP_PEN = 1 << 10, // a touch panel on ADC channels 1 and 0, which the stick moves a pen over
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,
@@ -210,4 +210,12 @@ struct PlugPulse {
 	uint16_t halfMs[2];
 };
 extern const struct PlugPulse plugPulses[];
+
+// A resistive touch panel with a pen, X on ADC channel 1 and Y on 0: what they read at the picture's edges, and
+// whether port B pin 2 high makes channel 0 tell if the pen is down (docs/notes/pen-panel.md)
+struct PlugPen {
+	uint16_t left, right, top, bottom;
+	bool sensed;
+};
+extern const struct PlugPen plugPens[];
 extern const size_t plugSetCount;

@@ -86,12 +86,13 @@ bool plugLoad(struct Plug* p, const char* path) {
 		             &plugPorts[p->game.set->input],
 		             p->game.set->serialPort,
 		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL, p->game.set->portChip,
+		             p->game.set->pen ? &plugPens[p->game.set->pen] : NULL,
 		             p->family == PLUG_FAMILY_SPG110)) {
 			free(p->spg);
 			p->spg = NULL;
 			return loadFail(p, "out of memory");
 		}
-		p->touch = p->game.set->portChip & (PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA | PLUG_CHIP_PEN);
+		p->touch = p->game.set->pen || (p->game.set->portChip & (PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA));
 		// Battery-kept RAM that the set gives first contents for, as a board leaves the factory
 		struct PlugRegionData const* const nvram = &p->game.region[PLUG_R_NVRAM];
 		if (nvram->size && p->spg->ram) {
