@@ -273,29 +273,47 @@ static unsigned tilePixel(struct Trk* m, uint32_t at, unsigned bpp, unsigned wid
 	return value;
 }
 
+// A scroll register pair: the high byte a tile, bits 7-5 of the low byte the pixel within it
+static unsigned scrollOf(const uint8_t* r) {
+	return (unsigned) r[1] * 8 + (r[0] >> 5);
+}
+
+// The map is 41 by 30 tiles, and wraps both ways. Layer 0's screen is cut into three bands of tile rows,
+// each with its own horizontal scroll: rows above the register at +0 use +6, rows from there to the one
+// at +1 use +8, and rows from the one at +1 to the one at +2 use +10 (a split-screen race uses the first
+// two, a whole-screen event the third). Its vertical scroll is at +0x10. Layer 1 scrolls (by +8 and
+// +0x10) only inside its window: rows +1 to +2, columns +4 to +5.
 static void drawLayer(struct Trk* m, uint8_t* pens, unsigned which) {
 	struct TrkState* const s = &m->s;
+	uint8_t const* const r = s->regs + (which ? 0x32 : 0x20);
 	bool const deep = s->regs[0x10] & 1;   // 8 bits a pixel, else 6
 	unsigned const bpp = deep ? 8 : 6, tileBytes = deep ? 64 : 48;
 	uint32_t const map = (uint32_t) s->regs[0x54 + which] << 8;
 	uint32_t const bank = s->regs[which ? 0x13 : 0x11];
-	for (unsigned ty = 0; ty < 30; ty++) {
-		for (unsigned tx = 0; tx < 41; tx++) {
-			uint32_t const e = map + (ty * 41 + tx) * 2;
+	unsigned const ys = scrollOf(r + 0x10);
+	for (unsigned py = 0; py < VISIBLE_LINES; py++) {
+		unsigned const row = py / 8;
+		unsigned xs = 0, yy = py;
+		if (!which) {
+			if (row < r[0]) xs = scrollOf(r + 6);
+			else if (row < r[1]) xs = scrollOf(r + 8);
+			else if (row < r[2]) xs = scrollOf(r + 10);
+			yy = py + ys;
+		}
+		for (unsigned px = 0; px < WIDTH; px++) {
+			unsigned x = px + xs, y = yy;
+			if (which && row >= r[1] && row < r[2] && px / 8 >= r[4] && px / 8 < r[5]) {
+				x = px + scrollOf(r + 8);
+				y = py + ys;
+			}
+			x %= 41 * 8;
+			y %= 30 * 8;
+			uint32_t const e = map + ((y / 8) * 41 + x / 8) * 2;
 			uint16_t const t = (uint16_t) (busRead(m, e) | busRead(m, e + 1) << 8);
 			bool const flip = t & 0x8000;
-			unsigned const pal = deep ? 0 : (t >> 13 & 3) * 64;
 			uint32_t const at = (bank * 0x2000 + (t & 0x1FFF)) * tileBytes;
-			for (unsigned y = 0; y < 8; y++) {
-				unsigned const py = ty * 8 + y;
-				if (py >= VISIBLE_LINES) break;
-				for (unsigned x = 0; x < 8; x++) {
-					unsigned const px = tx * 8 + x;
-					if (px >= WIDTH) break;
-					unsigned const c = tilePixel(m, at, bpp, 8, flip ? 7 - x : x, y);
-					if (c) pens[py * WIDTH + px] = (uint8_t) (pal + c);
-				}
-			}
+			unsigned const c = tilePixel(m, at, bpp, 8, flip ? 7 - (x & 7) : x & 7, y & 7);
+			if (c) pens[py * WIDTH + px] = (uint8_t) ((deep ? 0 : (t >> 13 & 3) * 64) + c);
 		}
 	}
 }
