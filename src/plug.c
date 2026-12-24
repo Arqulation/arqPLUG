@@ -230,6 +230,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->s29 = NULL;
 			return loadFail(p, "out of memory");
 		}
+		p->touch = p->s29->i2cBytes;   // the light-gun units: a press aims there and pulls the trigger
 		p->fps = 60000.0 / 1001;
 	}
 	plugReset(p);
