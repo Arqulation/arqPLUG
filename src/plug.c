@@ -11,6 +11,7 @@
 #include "spg29x/spg29x.h"
 #include "xavix2/xavix2.h"
 #include "vt1682/vt1682.h"
+#include "z80tv/z80tv.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -232,6 +233,21 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		p->touch = p->s29->i2cBytes;   // the light-gun units: a press aims there and pulls the trigger
 		p->fps = 60000.0 / 1001;
+	} else if (p->family == PLUG_FAMILY_OTHER && (p->game.set->machine == plugNameCrc("tvgame", 6) ||
+	                                              p->game.set->machine == plugNameCrc("mmahjong", 8))) {
+		bool const mahjong = p->game.set->machine == plugNameCrc("mmahjong", 8);
+		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINCPU];
+		struct PlugRegionData const* const tiles = &p->game.region[PLUG_R_TILES];
+		if (rom->size < 0x1000 || (mahjong && tiles->size < 0x800)) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		p->ztv = malloc(sizeof *p->ztv);
+		if (!p->ztv || !z80tvInit(p->ztv, mahjong ? Z80TV_MAHJONG : Z80TV_GAME, rom->data, rom->size, tiles->data, tiles->size)) {
+			free(p->ztv);
+			p->ztv = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = p->ztv->fps;
 	}
 	plugReset(p);
 	return true;
@@ -274,6 +290,8 @@ void plugUnload(struct Plug* p) {
 	}
 	free(p->s29);
 	p->s29 = NULL;
+	free(p->ztv);
+	p->ztv = NULL;
 	free(p->bootRom);
 	p->bootRom = NULL;
 	plugGameFree(&p->game);
@@ -306,6 +324,11 @@ void plugReset(struct Plug* p) {
 	}
 	if (p->x2) {
 		x2Reset(p->x2);
+	}
+	if (p->ztv) {
+		z80tvReset(p->ztv);
+		p->width = p->ztv->width;
+		p->height = p->ztv->height;
 	}
 }
 
@@ -354,6 +377,12 @@ void plugRunFrame(struct Plug* p) {
 		p->soundFrames = s29RunFrame(p->s29, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->s29->width;
 		p->height = p->s29->height;
+		p->frame++;
+		return;
+	}
+	if (p->ztv) {
+		z80tvButtons(p->ztv, p->buttons);
+		p->soundFrames = z80tvRunFrame(p->ztv, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;
 	}
@@ -436,6 +465,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = p->s29->ramSize;
 		return p->s29->ram;
 	}
+	if (p->ztv && which != PLUG_MEMORY_SAVE) {
+		*size = p->ztv->kind == Z80TV_GAME ? 0x4000 : 0x400;
+		return p->ztv->s.ram;
+	}
 	if (p->elan && which != PLUG_MEMORY_SAVE) {
 		*size = sizeof p->elan->s.ram;
 		return p->elan->s.ram;
@@ -461,7 +494,7 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
-	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0);
+	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -509,6 +542,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	if (p->s29) {
 		memcpy(data + STATE_SIZE, &p->s29->s, sizeof p->s29->s);
 		memcpy(data + STATE_SIZE + sizeof p->s29->s, p->s29->ram, p->s29->ramSize);
+	}
+	if (p->ztv) {
+		memcpy(data + STATE_SIZE, &p->ztv->s, sizeof p->ztv->s);
 	}
 }
 
@@ -560,6 +596,10 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 		memcpy(&p->s29->s, data + STATE_SIZE, sizeof p->s29->s);
 		memcpy(p->s29->ram, data + STATE_SIZE + sizeof p->s29->s, p->s29->ramSize);
 		s29Loaded(p->s29);
+	}
+	if (p->ztv) {
+		memcpy(&p->ztv->s, data + STATE_SIZE, sizeof p->ztv->s);
+		z80tvLoaded(p->ztv);
 	}
 	return true;
 }
