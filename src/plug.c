@@ -12,6 +12,7 @@
 #include "xavix2/xavix2.h"
 #include "vt1682/vt1682.h"
 #include "z80tv/z80tv.h"
+#include "trkfldch/trkfldch.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,6 +249,18 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = p->ztv->fps;
+	} else if (p->family == PLUG_FAMILY_OTHER && p->game.set->machine == plugNameCrc("trkfldch", 8)) {
+		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINCPU];
+		if (rom->size < 0x10000) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		p->trk = malloc(sizeof *p->trk);
+		if (!p->trk || !trkInit(p->trk, rom->data, rom->size, p->game.set->ports)) {
+			free(p->trk);
+			p->trk = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = 60.0;
 	}
 	plugReset(p);
 	return true;
@@ -292,6 +305,8 @@ void plugUnload(struct Plug* p) {
 	p->s29 = NULL;
 	free(p->ztv);
 	p->ztv = NULL;
+	free(p->trk);
+	p->trk = NULL;
 	free(p->bootRom);
 	p->bootRom = NULL;
 	plugGameFree(&p->game);
@@ -324,6 +339,9 @@ void plugReset(struct Plug* p) {
 	}
 	if (p->x2) {
 		x2Reset(p->x2);
+	}
+	if (p->trk) {
+		trkReset(p->trk);
 	}
 	if (p->ztv) {
 		z80tvReset(p->ztv);
@@ -377,6 +395,12 @@ void plugRunFrame(struct Plug* p) {
 		p->soundFrames = s29RunFrame(p->s29, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->s29->width;
 		p->height = p->s29->height;
+		p->frame++;
+		return;
+	}
+	if (p->trk) {
+		trkButtons(p->trk, p->buttons);
+		p->soundFrames = trkRunFrame(p->trk, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;
 	}
@@ -465,6 +489,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = p->s29->ramSize;
 		return p->s29->ram;
 	}
+	if (p->trk && which != PLUG_MEMORY_SAVE) {
+		*size = sizeof p->trk->s.ram;
+		return p->trk->s.ram;
+	}
 	if (p->ztv && which != PLUG_MEMORY_SAVE) {
 		*size = p->ztv->kind == Z80TV_GAME ? 0x4000 : 0x400;
 		return p->ztv->s.ram;
@@ -494,7 +522,8 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
-	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0);
+	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
+	       (p->trk ? sizeof p->trk->s : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -545,6 +574,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	}
 	if (p->ztv) {
 		memcpy(data + STATE_SIZE, &p->ztv->s, sizeof p->ztv->s);
+	}
+	if (p->trk) {
+		memcpy(data + STATE_SIZE, &p->trk->s, sizeof p->trk->s);
 	}
 }
 
@@ -600,6 +632,10 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	if (p->ztv) {
 		memcpy(&p->ztv->s, data + STATE_SIZE, sizeof p->ztv->s);
 		z80tvLoaded(p->ztv);
+	}
+	if (p->trk) {
+		memcpy(&p->trk->s, data + STATE_SIZE, sizeof p->trk->s);
+		trkLoaded(p->trk);
 	}
 	return true;
 }

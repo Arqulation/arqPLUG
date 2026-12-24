@@ -33,6 +33,7 @@ set(CORE_SOURCES
 	src/spg29x/spg29x.c
 	src/spg29x/sound.c
 	src/z80tv/z80tv.c
+	src/trkfldch/trkfldch.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")

@@ -45,6 +45,7 @@ struct Gpl;
 struct Xavix;
 struct Vt1682;
 struct Z80tv;
+struct Trk;
 
 struct Plug {
 	struct PlugGame game;
@@ -59,6 +60,7 @@ struct Plug {
 	struct X2* x2;
 	struct S29* s29;
 	struct Z80tv* ztv;
+	struct Trk* trk;
 	uint8_t* bootRom; // a GPL16250 NAND board's boot ROM, from its own archive
 	// The buttons held, for the next frame (the bits above), and the left stick: -32768 to 32767,
 	// right and down positive
