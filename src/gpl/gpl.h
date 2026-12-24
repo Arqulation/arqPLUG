@@ -38,6 +38,7 @@ struct GplState {
 	struct Unsp cpu;
 	uint16_t ram[0x7000];
 	uint16_t video[0x100], rowScroll[0x100], rowZoom[0x100];
+	uint16_t turns[0x200]; // the second bank of those two: layer 2's cosine and sine, for each line or the first for all
 	uint16_t palette[0x400]; // four banks of 256, the CPU's picked by P_Palette_Control
 	uint16_t sprites[0x800]; // two banks of 0x400, the CPU's picked by P_PPU_RAM_Bank
 	uint16_t sys[0x800];     // 0x7800-0x7FFF as written
@@ -46,6 +47,21 @@ struct GplState {
 	struct GplTick tick[GPL_TICKS];
 	struct GplDac dac[2];
 	struct I2cMem eeprom;
+	uint64_t guardAt;  // when the guard chip's lines fell, 0 for not yet
+	bool guardHigh;
+	struct I2cMem unit; // a remote's receiver with the clock in it, and when that was set
+	uint64_t unitSet;
+	uint8_t radio[128]; // a wireless chip's registers, and its serial port: the bits so far, the byte, the address
+	uint8_t radioBits, radioByte, radioAt, radioCount, radioAsked; // and the packet's bytes so far, and the last sent's kind
+	bool radioClock, radioOut;
+	uint8_t replyByte, replyBits, replyPhase; // the reply chip beside it (REPLY_IN and on)
+	bool replyClock;
+	// A remote's radio, an nRF24L01: its registers, the address it sends to, the packet to send, the command being
+	// done and the bytes since its select fell, a packet to send and one received, and when the remote answers
+	uint8_t airReg[32], airAddress[5], airPaired[5], airSent[32], airCmd, airN; // and the address the remote was given
+	bool airOut, airIn, airEnabled;
+	uint64_t airAt;
+	struct I2cMem camera; // the registers of a camera on the sensor port
 	uint8_t tiltCount, tiltCmd, tiltOut; // the accelerometer: clocks since its chip select fell, the command, its answer
 	// Each DMA channel's other transfer, from its registers 1 to 6: written while one waits or runs, it follows
 	// it. dmaSets counts the ones given before the channel starts; dmaQueued and dmaEvery are a bit a channel.

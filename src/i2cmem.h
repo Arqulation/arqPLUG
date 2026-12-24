@@ -28,5 +28,15 @@ struct I2cMem {
 void i2cMemReset(struct I2cMem* e, unsigned size);
 // The lines after a write of the chip's port
 void i2cMemLines(struct I2cMem* e, bool scl, bool sda);
+// The same for another chip whose registers sit behind one address byte: only its own device byte is
+// answered (its write one, even), and writes run on through all of it
+void i2cChipLines(struct I2cMem* e, uint8_t device, bool scl, bool sda);
+// And for one that has no address byte: each device byte it answers has 16 bytes of data of its own, at
+// i2cUnitPage: what is written lands in the first half, what is read comes from the second, whose last byte is
+// set for the ones that are answered. The memory is I2CMEM_MAX bytes.
+static inline unsigned i2cUnitPage(uint8_t device) {
+	return (unsigned) (device >> 1) * 16;
+}
+void i2cUnitLines(struct I2cMem* e, bool scl, bool sda);
 // After a save state is put back: a crafted one's fields brought into range
 void i2cMemLoaded(struct I2cMem* e);

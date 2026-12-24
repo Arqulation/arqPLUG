@@ -23,6 +23,7 @@ enum {
 	SYS_TB_A = 0xB0, SYS_TB_B = 0xB1, SYS_TB_C = 0xB2, SYS_TB_RESET = 0xB8,
 	SYS_TIMER_A = 0xC0, // TimerA-D: control, CCP control, preload, CCP, up-count, each 8 words on (chapter 7)
 	SYS_TIMER_E = 0xE0,
+	SYS_MINT_CTRL = 0xA8,                                       // P_MINT_Ctrl
 	SYS_INT_PRIORITY1 = 0xA4, SYS_INT_PRIORITY2 = 0xA5,
 	SYS_CHA = 0xF0, SYS_CHB = 0xF8,                             // the DACs: control, data, FIFO (guide chapter 10)
 	SYS_DMA = 0x280, SYS_DMA_SEL = 0x2BE, SYS_DMA_INT = 0x2BF,                       // four channels of eight, P_DMA_INT
@@ -41,7 +42,7 @@ enum {
 // The picture unit's registers by their address less 0x7000 (MAME's names for them, from GeneralPlus's
 // documents)
 enum {
-	V_LINE = 0x38, V_PAL_CTRL = 0x3A, V_IRQ_EN = 0x62, V_IRQ_STS = 0x63, V_DMA_SRC = 0x70, V_DMA_DST = 0x71,
+	V_IRQ_LINE = 0x36, V_LINE = 0x38, V_PAL_CTRL = 0x3A, V_IRQ_EN = 0x62, V_IRQ_STS = 0x63, V_DMA_SRC = 0x70, V_DMA_DST = 0x71,
 	V_DMA_SIZE = 0x72, V_FB_GO = 0x7C, V_RAM_BANK = 0x7E, V_PPU = 0x7F, V_RANDOM = 0xE0,
 	V_TG_CTRL1 = 0x90, V_TG_FBSADDR = 0x9E, V_TG_H_WIDTH = 0xA1, V_TG_V_WIDTH = 0xA2, // the sensor port
 };
@@ -116,21 +117,24 @@ static double timerHz(const struct GplState* s, uint16_t ctrl) {
 	return a < b ? a : b;
 }
 
-// A timer counts up from its preload and rolls over from 0xffff to it again: a tick at each roll-over
+// A timer counts up from its preload and rolls over from 0xffff to it again: a tick at each roll-over. One that
+// is running at the same rate goes on from where it is: its flag being cleared doesn't start it again.
 static void timerSet(struct GplState* s, unsigned x) {
 	struct GplTick* const t = &s->tick[GPL_TICK_TIMER_A + x];
 	uint16_t const* const r = &s->sys[SYS_TIMER_A + x * 8];
 	double const hz = timerHz(s, r[0]);
-	if (hz <= 0) {
-		t->period = 0;
-		return;
+	uint64_t period = 0;
+	if (hz > 0) {
+		period = (uint64_t) ((double) ((uint64_t) CLOCK << 16) * (65536 - r[2]) / hz);
+		if (!period) {
+			period = 1;
+		}
 	}
-	t->period = (uint64_t) ((double) ((uint64_t) CLOCK << 16) * (65536 - r[2]) / hz);
-	if (!t->period) {
-		t->period = 1;
+	if (period != t->period) {
+		t->period = period;
+		t->next = (s->clock << 16) + period;
+		s->tickArmed = true;
 	}
-	t->next = (s->clock << 16) + t->period;
-	s->tickArmed = true;
 }
 
 // The DACs' sample rate: TimerE's roll-overs, or with bit 10 of P_CHA_Ctrl one of the converter's own. The
@@ -209,6 +213,125 @@ static bool flashSelected(const struct Gpl* m) {
 	return m->flash && (m->s.sys[SYS_IOB + 2] & 0x10) && !(m->s.sys[SYS_IOB + 1] & 0x10);
 }
 
+// A remote's radio, an nRF24L01, which the console sends a packet to and gets the remote's answer from with the
+// acknowledgement. The answer is ten bytes: the remote's accelerometer in three, two more, the player, the
+// second half's stick and accelerometer in three, and the buttons, which are in the byte before the last while
+// the second half isn't plugged in, its bytes then 0. To pair, the console sends to an address they all know: first
+// AIR_PAIR and an address for the remote, which answers AIR_PAIR and its ID, then AIR_PAIRED, which it repeats.
+enum { AIR_ENABLE = 1, AIR_SELECT = 2, AIR_BYTES = 10, AIR_PAIR = 0x88, AIR_PAIRED = 0x89 };
+enum { AIR_CONFIG = 0, AIR_STATUS = 7, AIR_RX_ADDRESS = 0x0A, AIR_TX_ADDRESS = 0x10, AIR_FIFO = 0x17 };
+
+static bool airSelected(const struct Gpl* m) {
+	return m->ports->remote && (m->s.sys[SYS_IOA + 2] >> AIR_SELECT & 1) && !(m->s.sys[SYS_IOA + 1] >> AIR_SELECT & 1);
+}
+
+// Its registers' reset values, five address bytes among them. No remote is paired: all ones is nobody's address.
+static void airReset(struct GplState* s) {
+	static uint8_t const start[] = { 0x08, 0x3F, 0x03, 0x03, 0x03, 0x02, 0x0E };
+	memcpy(s->airReg, start, sizeof start);
+	memset(s->airPaired, 0xFF, sizeof s->airPaired);
+}
+
+static uint8_t airAnswer(const struct Gpl* m, unsigned at) {
+	unsigned held = 0;
+	if (m->s.airSent[5] == AIR_PAIR) {
+		return at == 6 ? AIR_PAIR : at == 7 || at == 8 ? 0x5A : 0;
+	}
+	switch (at) {
+	case 0: return (uint8_t) (110 + m->aim[0] / 1100);
+	case 1: return (uint8_t) (110 + m->aim[1] / 1100);
+	case 2: return 140;
+	case 5: return m->s.airSent[5] == AIR_PAIRED ? AIR_PAIRED : 0; // it stays in the console's packets from then on
+	case 8:
+	case 9:
+		for (unsigned i = 0; i < 12; i++) {
+			if (m->ports->port[i] == PLUG_PORT_UNIT && (m->buttons >> i & 1)) {
+				held |= m->ports->mask[i];
+			}
+		}
+		return (uint8_t) (~held & 0x7F); // low when pressed
+	}
+	return 0;
+}
+
+static uint8_t airByte(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
+	uint8_t const status = (s->airReg[AIR_STATUS] & 0x70) | (s->airIn ? 0 : 0x0E);
+	if (!s->airN) {
+		s->airCmd = v;
+		s->airN = 1;
+		if (v == 0xE1) {
+			s->airOut = false;
+		} else if (v == 0xE2) {
+			s->airIn = false;
+		}
+		return status;
+	}
+	unsigned const at = s->airN - 1u, r = s->airCmd & 0x1F;
+	bool const address = r == AIR_TX_ADDRESS || r == AIR_RX_ADDRESS;
+	s->airN += s->airN < 0xFF;
+	if (s->airCmd < 0x20) {
+		return r == AIR_STATUS ? status
+		     : r == AIR_FIFO   ? (uint8_t) ((s->airIn ? 0 : 1) | (s->airOut ? 0 : 0x10))
+		     : address         ? s->airAddress[at % 5]
+		                       : s->airReg[r];
+	}
+	if (s->airCmd < 0x40) {
+		if (r == AIR_STATUS) {
+			s->airReg[r] &= (uint8_t) ~(v & 0x70);
+		} else if (address) {
+			s->airAddress[at % 5] = v;
+		} else {
+			s->airReg[r] = v;
+		}
+	} else if (s->airCmd == 0x60) {
+		return AIR_BYTES;
+	} else if (s->airCmd == 0x61) {
+		s->airIn = s->airIn && at < AIR_BYTES - 1;
+		return airAnswer(m, at);
+	} else if (s->airCmd == 0xA0) {
+		s->airSent[at % sizeof s->airSent] = v;
+		s->airOut = true;
+	}
+	return status;
+}
+
+// Its select and enable pins: enabled with a packet to send and set to transmit, it has the answer half a
+// millisecond later
+static void airStep(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	bool const enabled = s->sys[SYS_IOA + 1] >> AIR_ENABLE & 1;
+	if (!airSelected(m)) {
+		s->airN = 0;
+	}
+	if (enabled && !s->airEnabled && s->airOut && (s->airReg[AIR_CONFIG] & 3) == 2) {
+		s->airAt = s->clock + CLOCK / 2000;
+	}
+	s->airEnabled = enabled;
+}
+
+static void airTick(struct GplState* s) {
+	static uint8_t const pairing[5] = { 0xE3, 0xC3, 0xAA, 0xE5, 0x53 };
+	if (!s->airAt || s->clock < s->airAt) {
+		return;
+	}
+	s->airAt = 0;
+	bool const pairs = !memcmp(s->airAddress, pairing, sizeof pairing);
+	uint8_t flags = 0x10; // nobody answered
+	if (pairs || !memcmp(s->airAddress, s->airPaired, sizeof s->airPaired)) {
+		flags = 0x60;
+		s->airOut = false;
+		s->airIn = true;
+		if (pairs && s->airSent[5] == AIR_PAIR) {
+			memcpy(s->airPaired, s->airSent, sizeof s->airPaired);
+		}
+	}
+	s->airReg[AIR_STATUS] |= flags;
+	if (flags & ~s->airReg[AIR_CONFIG]) {
+		s->sys[SYS_INT1] |= 1;
+	}
+}
+
 // A byte into the SPI flash and the one it gives back: the usual 25-series commands. It answers with
 // Macronix's ID and its size, whatever the maker, as the boot ROM takes only 0xC2 or 0xD2.
 static uint8_t flashByte(struct Gpl* m, uint8_t v) {
@@ -259,7 +382,7 @@ static void spiSend(struct Gpl* m, uint8_t v) {
 	if (!(ctrl & 0x8000) || (ctrl & 0x100)) {
 		return;
 	}
-	uint8_t const out = flashSelected(m) ? flashByte(m, v) : 0xFF, in = (ctrl & 0x2000) ? v : out;
+	uint8_t const out = flashSelected(m) ? flashByte(m, v) : airSelected(m) ? airByte(m, v) : 0xFF, in = (ctrl & 0x2000) ? v : out;
 	if (s->spiRxCount == 8) {
 		s->sys[SYS_SPI_RX_STS] |= 0x100;
 		if (!(s->sys[SYS_SPI_MISC] & 0x200)) {
@@ -330,6 +453,9 @@ static unsigned gplIrq(struct Gpl* m) {
 	if (dacLines(s, false)) {
 		lines |= 1;
 	}
+	if (s->sys[SYS_INT1] & s->sys[SYS_MINT_CTRL] & 1) { // external interrupt A
+		lines |= 1u << 2;
+	}
 	if (timerLines(s, false)) {
 		lines |= 1u << 4;
 	}
@@ -363,6 +489,8 @@ static bool gplFiq(struct Gpl* m) {
 	       timerLines(&m->s, true) || dacLines(&m->s, true);
 }
 
+static uint16_t portOut(const struct GplState* s, unsigned port);
+
 // Where the chip-select space's word a falls on a board with RAM: the devices follow each other, each
 // (CSnSIZE + 1) * 64K words from bits 15-8 of P_MCSn_Ctrl (guide chapter 3); NULL past CS1. Chip select 0
 // is the ROM and 1 the RAM, or on a NAND board the chip select of 64K words is its small RAM and the larger
@@ -394,6 +522,10 @@ uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 	uint32_t w = a & m->romMask;
 	if (m->board->flags & PLUG_BOARD_PORTD_BANK) {
 		w = ((a & 0xFFFFF) + (uint32_t) (m->s.sys[SYS_IOD + 1] >> 10) * 0x40000) & m->romMask;
+	}
+	if (m->board->flags & PLUG_BOARD_PORTA_BANK) {
+		unsigned const pins = portOut(&m->s, 0) & m->s.sys[SYS_IOA + 2];
+		w = ((a & 0x7FFFFF) | (uint32_t) (pins >> 13) << 23) & m->romMask;
 	}
 	return w < m->romWords ? m->rom[w] : 0;
 }
@@ -497,14 +629,230 @@ static void tiltStep(struct Gpl* m, uint16_t before) {
 }
 
 // A save EEPROM's two lines, pulled up where the chip lets go of them. Its clock may be on another port than its data
+// What a port's output pins drive: its buffer, turned over where the attribute bit is clear (GPL162002A guide,
+// section 5.3)
+static uint16_t portOut(const struct GplState* s, unsigned port) {
+	const uint16_t* const io = &s->sys[SYS_IOA + port * 8];
+	return (uint16_t) ((io[1] ^ ~io[3]) & io[2]);
+}
+
 static bool eepromLine(const struct GplState* s, unsigned pin) {
-	const uint16_t* const io = &s->sys[SYS_IOA + pin / 16 * 8];
-	return !(io[2] >> (pin & 15) & 1) || (io[1] >> (pin & 15) & 1);
+	unsigned const port = pin / 16;
+	return ((portOut(s, port) | ~s->sys[SYS_IOA + port * 8 + 2]) >> (pin & 15)) & 1;
 }
 
 static void eepromStep(struct Gpl* m) {
 	const struct PlugBoard* const b = m->board;
 	i2cMemLines(&m->s.eeprom, eepromLine(&m->s, b->eepromScl), eepromLine(&m->s, b->eepromPort * 16u + b->eepromSda));
+}
+
+// The camera's registers, as an OmniVision OV7670's: 0x0A and 0x0B say which chip it is, and register
+// 0x12's top bit puts them all back
+enum { CAMERA_DEVICE = 0x42, CAMERA_COM7 = 0x12 };
+
+static void cameraReset(struct I2cMem* c) {
+	memset(c->data, 0, sizeof c->data);
+	c->data[0x0A] = 0x76;
+	c->data[0x0B] = 0x73;
+}
+
+static void cameraStep(struct Gpl* m) {
+	struct I2cMem* const c = &m->s.camera;
+	i2cChipLines(c, CAMERA_DEVICE, eepromLine(&m->s, m->ports->camera[1] - 1u), eepromLine(&m->s, m->ports->camera[0] - 1u));
+	if (c->data[CAMERA_COM7] & 0x80) {
+		cameraReset(c);
+	}
+}
+
+// A remote's receiver on two lines of port A, which also has the console's clock and answers a check: the
+// device bytes are the buttons' (two bytes), the clock's (year from 2000, month, day, hour, minute, second) and
+// two pairs of three bytes, of which the first is given back changed as the program itself changes it
+enum { UNIT_BUTTONS = 0xF2, UNIT_CLOCK = 0x58, UNIT_CHECK = 0x62, UNIT_DECOY = 0x64 };
+
+static void unitReset(struct Gpl* m) {
+	static const uint8_t devices[] = { UNIT_BUTTONS, UNIT_CLOCK, UNIT_CHECK, UNIT_DECOY };
+	static const uint8_t date[6] = { 8, 1, 1, 0, 0, 0 };
+	struct I2cMem* const u = &m->s.unit;
+	i2cMemReset(u, I2CMEM_MAX);
+	for (unsigned i = 0; i < sizeof devices; i++) {
+		u->data[i2cUnitPage(devices[i]) + 15] = 1;
+	}
+	memcpy(&u->data[i2cUnitPage(UNIT_CLOCK)], date, sizeof date);
+	m->s.unitSet = m->s.clock;
+}
+
+static uint8_t unitMix(uint8_t v) {
+	for (unsigned n = (v & 15) + 1; n > 0; n--) {
+		v = (uint8_t) ((v + 1) ^ 5);
+		v ^= v >> 7;
+		v = (uint8_t) (v & 3 ? 0xAA - v : v + 0xBB);
+	}
+	return (uint8_t) (v + 1);
+}
+
+// The time since the clock was set, on top of what it was set to
+static void unitDate(const uint8_t* set, uint64_t seconds, uint8_t* now) {
+	static const uint8_t days[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	uint64_t const total = seconds + set[5] + set[4] * 60u + set[3] * 3600u;
+	unsigned year = set[0], month = set[1] % 12 ? set[1] % 12 : 12, day = set[2] ? set[2] : 1;
+	for (uint64_t left = total / 86400; left > 0; left--) {
+		if (++day > days[month - 1] + (month == 2 && year % 4 == 0 ? 1u : 0u)) {
+			day = 1;
+			if (++month > 12) {
+				month = 1;
+				year++;
+			}
+		}
+	}
+	now[0] = (uint8_t) year;
+	now[1] = (uint8_t) month;
+	now[2] = (uint8_t) day;
+	now[3] = (uint8_t) (total / 3600 % 24);
+	now[4] = (uint8_t) (total / 60 % 60);
+	now[5] = (uint8_t) (total % 60);
+}
+
+static void unitStep(struct Gpl* m) {
+	struct I2cMem* const u = &m->s.unit;
+	uint16_t const at = u->address;
+	bool const answering = !u->out;
+	i2cUnitLines(u, eepromLine(&m->s, m->ports->unit[1] - 1u), eepromLine(&m->s, m->ports->unit[0] - 1u));
+	if (u->address == at && answering == !u->out) {
+		return;
+	}
+	uint8_t* const clock = &u->data[i2cUnitPage(UNIT_CLOCK)];
+	uint8_t* const check = &u->data[i2cUnitPage(UNIT_CHECK)];
+	if (u->address == i2cUnitPage(UNIT_CLOCK) + 6 && at == u->address - 1) {
+		m->s.unitSet = m->s.clock;
+	} else if (u->address == i2cUnitPage(UNIT_CLOCK) + 8 && at != u->address) {
+		unitDate(clock, (m->s.clock - m->s.unitSet) / CLOCK, clock + 8);
+	} else if (u->address == i2cUnitPage(UNIT_CHECK) + 3 && at != u->address) {
+		check[8] = unitMix(check[0]);
+		check[9] = (uint8_t) (check[1] - unitMix((uint8_t) (check[8] + 1)));
+		check[10] = (uint8_t) (check[9] + unitMix((uint8_t) (check[2] - 1)) * 2);
+	} else if (u->address == i2cUnitPage(UNIT_BUTTONS) + 8 && at != u->address) {
+		uint8_t held = 0;
+		for (unsigned i = 0; i < 12; i++) {
+			if (m->ports->port[i] == PLUG_PORT_UNIT && (m->buttons >> i & 1)) {
+				held |= (uint8_t) m->ports->mask[i];
+			}
+		}
+		u->data[u->address] = held;
+	}
+}
+
+// The wireless chip: pin A8 low selects it, A9 is its clock, A10 its data in and A11 its data out. The first byte
+// is a register's address, with the top bit set to read; the bytes after it go to or come from that register,
+// which for RADIO_PACKET is the packet that came in.
+enum { RADIO_SELECT = 8, RADIO_CLOCK, RADIO_IN, RADIO_OUT, RADIO_PACKET = 0x7F };
+
+// The gun's end of it. It says hello until the console answers, confirms that, and then answers each poll: every
+// packet starts with its kind, the console's with the top bit set as well, and ends with the sum of its bytes.
+// The gun's camera sees a frame around the screen, so the screen is 640 by 480 of its 1024 by 768 steps, upside
+// down, and all ones is off the screen. The buttons are low when pressed.
+enum { GUN_HELLO = 0x0F, GUN_POLLED = 0x11, GUN_ID = 0x01, GUN_AWAY = 0x10 };
+
+static uint8_t gunByte(const struct Gpl* m, unsigned at) {
+	uint8_t packet[5] = { m->s.radioAsked, 0, 0, GUN_ID, 0 };
+	if (m->s.radioAsked == GUN_POLLED) {
+		unsigned held = 0;
+		for (unsigned i = 0; i < 12; i++) {
+			if (m->ports->port[i] == PLUG_PORT_UNIT && (m->buttons >> i & 1)) {
+				held |= m->ports->mask[i];
+			}
+		}
+		unsigned x = 0x0C0 + ((unsigned) (m->aim[0] + 32768) * 640 >> 16);
+		unsigned y = 0x270 - ((unsigned) (m->aim[1] + 32768) * 480 >> 16);
+		if (held & GUN_AWAY) {
+			x = y = 0x3FF;
+		}
+		packet[1] = (uint8_t) ((~held & 15) | x >> 8 << 4 | y >> 8 << 6);
+		packet[2] = (uint8_t) y;
+		packet[3] = (uint8_t) x;
+	}
+	packet[4] = (uint8_t) (packet[0] + packet[1] + packet[2] + packet[3]);
+	return at < sizeof packet ? packet[at] : 0;
+}
+
+static void radioStep(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	bool const clock = eepromLine(s, RADIO_CLOCK), was = s->radioClock;
+	s->radioClock = clock;
+	if (eepromLine(s, RADIO_SELECT)) {
+		s->radioBits = s->radioCount = 0;
+		s->radioOut = true;
+	} else if (clock && !was) {
+		s->radioByte = (uint8_t) (s->radioByte << 1 | eepromLine(s, RADIO_IN));
+		s->radioBits++;
+		if (s->radioBits == 8) {
+			s->radioAt = s->radioByte;
+		} else if (s->radioBits == 16) {
+			if (s->radioAt == RADIO_PACKET && s->radioCount == 0) {
+				s->radioAsked = s->radioByte & 0x7F;
+			} else if (s->radioAt < RADIO_PACKET) {
+				s->radio[s->radioAt] = s->radioByte;
+			}
+			s->radioCount++;
+		}
+	} else if (!clock && was && s->radioBits >= 8 && (s->radioAt & 0x80)) {
+		if (s->radioBits == 16) {
+			s->radioBits = 8;
+		}
+		uint8_t const v = s->radioAt == (0x80 | RADIO_PACKET) ? gunByte(m, s->radioCount) : s->radio[s->radioAt & 0x7F];
+		s->radioOut = v >> (15 - s->radioBits) & 1;
+	} else if (!clock && was && s->radioBits == 16) {
+		s->radioBits = 8;
+	}
+}
+
+// The reply chip on the wireless board: a clock on A3, what the clock means on A4 and A5, and data both ways on A7.
+// Both high open a byte in, then one of them says how it is answered, a clock with both low works it out, and both
+// high again open the byte out. The two answers are the byte turned by a constant and the next state of a shift
+// register.
+enum { REPLY_CLOCK = 3, REPLY_NEXT = 4, REPLY_TURN = 5, REPLY_DATA = 7 };
+enum { REPLY_IDLE, REPLY_IN, REPLY_WORK, REPLY_OUT };
+
+static void replyStep(struct GplState* s) {
+	bool const clock = eepromLine(s, REPLY_CLOCK), fell = s->replyClock && !clock;
+	bool const next = eepromLine(s, REPLY_NEXT), turn = eepromLine(s, REPLY_TURN);
+	uint8_t const v = s->replyByte;
+	s->replyClock = clock;
+	if (!fell) {
+		return;
+	}
+	if (next && turn) {
+		s->replyPhase = s->replyPhase == REPLY_WORK ? REPLY_OUT : REPLY_IN;
+		s->replyBits = 0;
+	} else if (turn) {
+		s->replyByte = v ^ 0x5A;
+		s->replyPhase = REPLY_WORK;
+	} else if (next) {
+		s->replyByte = v == 0xFF ? 0xFE : (uint8_t) (v << 1 | (~(v >> 1 ^ v >> 2 ^ v >> 3 ^ v >> 7) & 1));
+		s->replyPhase = REPLY_WORK;
+	} else if (s->replyPhase == REPLY_IN && s->replyBits < 8) {
+		s->replyByte = (uint8_t) (v << 1 | eepromLine(s, REPLY_DATA));
+		s->replyBits++;
+	} else if (s->replyPhase == REPLY_OUT) {
+		s->replyByte = (uint8_t) (v << 1);
+	}
+}
+
+// The guard chip: the program holds pins A1 and A2 high for two seconds, with A3 low all the while, lets them
+// fall, and goes on only if A3 then changes ten times in 101 to 179 ticks of its 1024 Hz clock
+enum { GUARD_EDGES = 10 };
+static uint64_t const guardHalf = (uint64_t) CLOCK * 14 / 1024;
+
+static void guardStep(struct GplState* s) {
+	bool const high = eepromLine(s, 1) && eepromLine(s, 2);
+	if (s->guardHigh && !high) {
+		s->guardAt = s->clock;
+	}
+	s->guardHigh = high;
+}
+
+static bool guardLine(const struct GplState* s) {
+	uint64_t const edges = s->guardAt ? (s->clock - s->guardAt) / guardHalf : 0;
+	return edges <= GUARD_EDGES && (edges & 1);
 }
 
 static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
@@ -522,7 +870,23 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		if (m->board->eeprom && port == m->board->eepromPort) {
 			pins = (uint16_t) ((pins & ~(1u << m->board->eepromSda)) | (unsigned) s->eeprom.out << m->board->eepromSda);
 		}
-		return (uint16_t) ((s->sys[base + 1] & dir) | (pins & ~dir));
+		if (m->ports->guard && port == 0) {
+			pins = (uint16_t) ((pins & ~8u) | (unsigned) guardLine(s) << 3);
+		}
+		if (m->ports->unit[0] && port == 0 && !s->unit.out) {
+			pins &= (uint16_t) ~(1u << (m->ports->unit[0] - 1));
+		}
+		if (m->ports->radio && port == 0) {
+			pins = (uint16_t) ((pins & ~(1u << RADIO_OUT)) | (unsigned) s->radioOut << RADIO_OUT);
+			if (s->replyPhase == REPLY_OUT) {
+				pins = (uint16_t) ((pins & ~(1u << REPLY_DATA)) | (unsigned) (s->replyByte >> 7) << REPLY_DATA);
+			}
+		}
+		unsigned const camera = m->ports->camera[0];
+		if (camera && port == (camera - 1) / 16) {
+			pins = (uint16_t) ((pins & ~(1u << ((camera - 1) & 15))) | (unsigned) s->camera.out << ((camera - 1) & 15));
+		}
+		return (uint16_t) (portOut(s, port) | (pins & ~dir));
 	}
 	return s->sys[base + r];
 }
@@ -621,14 +985,16 @@ static void nandAddress(struct Gpl* m, uint8_t v) {
 
 // The ID of a part of the board's size and pages: Toshiba's maker code and device codes for small pages
 // (one dump's name keeps the ID it read, 98 76, and the games know Toshiba's codes), Samsung's 1 Gbit part
-// and Hynix's 4 Gbit one for large pages, as MAME names the boards' parts
+// and Hynix's 4 Gbit one for large pages, as MAME names the boards' parts. Loaders take Toshiba's for a ROM,
+// without spare copies: a flash with the loader's copy in its second block is Samsung's.
 static uint8_t nandId(const struct Gpl* m, uint32_t i) {
 	uint32_t const mbytes = (m->nandSize / nandPage(m)) >> (m->board->flags & PLUG_BOARD_NAND_2048 ? 9 : 11);
 	static const uint8_t samsung[] = {0xEC, 0xF1, 0x80, 0x15}, hynix[] = {0xAD, 0xDC, 0x80, 0x95};
 	if (m->board->flags & PLUG_BOARD_NAND_2048) {
 		return i < 4 ? (mbytes >= 512 ? hynix : samsung)[i] : 0;
 	}
-	return i == 0 ? 0x98 : i == 1 ? (mbytes >= 128 ? 0x79 : 0x76) : 0;
+	bool const copies = m->nandSize >= 33 * nandPage(m) && !memcmp(m->nand, m->nand + 32 * nandPage(m), 512);
+	return i == 0 ? (copies ? 0xEC : 0x98) : i == 1 ? (mbytes >= 128 ? 0x79 : 0x76) : 0;
 }
 
 static uint8_t nandRead(struct Gpl* m) {
@@ -708,8 +1074,8 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 		// No errors: the flash's bytes come as they were dumped
 		return 0;
 	case SYS_INT1:
-		// P_INT_Status1 (guide page 52): of its sources only the DMA's (bit 2) is here
-		return (s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0;
+		// P_INT_Status1 (guide page 52): of its sources only the DMA's (bit 2) and external input A (bit 0) are here
+		return (uint16_t) (((s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0) | (s->sys[r] & 1));
 	case SYS_INT2: {
 		// P_INT_Status2: timers A-D's flags, TMAIF to TMDIF in bits 12-15, the time bases', TMBAIF to TMBCIF
 		// in bits 8-10, and the RTC's: SCHIF, ALMIF and HMSIF in bits 2-0
@@ -794,9 +1160,10 @@ static void dmaRun(struct Gpl* m, unsigned ch) {
 	unsigned const per = (ctrl & ((ctrl & 0x8000) ? 0x2000 : 0x1000)) ? 2 : 1;
 	for (uint32_t n = (count + per - 1) / per; n; n--) {
 		uint16_t v = dmaRead(m, src & 0x3FFFFFF);
-		// A byte-wide port (SRCBYTE, or TARBYTE for a write request) gives or takes two bytes for each word,
-		// the low first
-		if (per == 2 && !srcStep && !(ctrl & 0x8000)) {
+		// A byte-wide side (SRCBYTE, or TARBYTE for a write request) gives or takes two bytes for each word,
+		// the low first. From memory that packs the low bytes of two words into one.
+		if (per == 2 && !(ctrl & 0x8000)) {
+			src += (uint32_t) srcStep;
 			v = (uint16_t) ((v & 0xFF) | (dmaRead(m, src & 0x3FFFFFF) & 0xFF) << 8);
 		}
 		if (per == 2 && !dstStep && (ctrl & 0x8000)) {
@@ -1039,8 +1406,9 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		s->sys[r] &= (uint16_t) ~v;
 		return;
 	case SYS_INT1:
+		s->sys[r] &= (uint16_t) ~v; // external input A's; the others clear at their own sources here
+		return;
 	case SYS_INT2:
-		// The flags clear at their own sources here
 		return;
 	case SYS_TB_A:
 	case SYS_TB_B:
@@ -1145,8 +1513,24 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		// A write to a port's data goes to its buffer, as on the SPG2xx
 		s->sys[r + 1] = v;
 	}
+	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->unit[0]) {
+		unitStep(m);
+	}
 	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && m->board->eeprom) {
 		eepromStep(m);
+	}
+	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && m->ports->camera[0]) {
+		cameraStep(m);
+	}
+	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->radio) {
+		radioStep(m);
+		replyStep(s);
+	}
+	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->remote) {
+		airStep(m);
+	}
+	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->guard) {
+		guardStep(s);
 	}
 	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->tilt) {
 		tiltStep(m, portB);
@@ -1223,9 +1607,9 @@ uint16_t gplBusRead(struct Gpl* m, uint32_t a) {
 		case 0:
 			return videoRead(m, a & 0xFF);
 		case 1:
-			return s->rowScroll[a & 0xFF];
+			return (s->video[V_RAM_BANK] & 1) ? s->turns[a & 0xFF] : s->rowScroll[a & 0xFF];
 		case 2:
-			return s->rowZoom[a & 0xFF];
+			return (s->video[V_RAM_BANK] & 1) ? s->turns[0x100 | (a & 0xFF)] : s->rowZoom[a & 0xFF];
 		case 3:
 			return s->palette[(s->video[V_PAL_CTRL] >> 2 & 3) << 8 | (a & 0xFF)];
 		case 4: case 5: case 6: case 7:
@@ -1278,10 +1662,10 @@ static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 		videoWrite(m, a & 0xFF, v);
 		return;
 	case 1:
-		s->rowScroll[a & 0xFF] = v;
+		*((s->video[V_RAM_BANK] & 1) ? &s->turns[a & 0xFF] : &s->rowScroll[a & 0xFF]) = v;
 		return;
 	case 2:
-		s->rowZoom[a & 0xFF] = v;
+		*((s->video[V_RAM_BANK] & 1) ? &s->turns[0x100 | (a & 0xFF)] : &s->rowZoom[a & 0xFF]) = v;
 		return;
 	case 3:
 		s->palette[(s->video[V_PAL_CTRL] >> 2 & 3) << 8 | (a & 0xFF)] = v;
@@ -1317,6 +1701,7 @@ static void ticked(struct Gpl* m, unsigned which) {
 		s->sys[SYS_TB_A + which - GPL_TICK_TB_A] |= 0x8000;
 		break;
 	case GPL_TICK_SOUND:
+		airTick(s);
 		gplSoundSample(m);
 		break;
 	case GPL_TICK_DAC:
@@ -1373,8 +1758,13 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
 	}
 	m->romMask = size - 1;
 	memcpy(m->pins, ports->idle, sizeof m->pins);
-	// A new EEPROM comes erased
-	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
+	// A new EEPROM comes erased, or formatted by the factory
+	static uint8_t const blank[sizeof ports->formatted];
+	bool const formatted = memcmp(ports->formatted, blank, sizeof blank);
+	memset(m->s.eeprom.data, formatted ? 0 : 0xFF, sizeof m->s.eeprom.data);
+	if (formatted) {
+		memcpy(m->s.eeprom.data, ports->formatted, sizeof ports->formatted);
+	}
 	m->width = 320;
 	m->height = 240;
 	if (board->flags & (PLUG_BOARD_CS1_RAM | PLUG_BOARD_NAND | PLUG_BOARD_SPI)) {
@@ -1425,7 +1815,7 @@ static void nandStart(struct Gpl* m) {
 		for (unsigned i = 0; i < 5; i++) {
 			m->s.sys[SYS_MCS0 + i] = (uint16_t) (h[0x0A + 2 * i] | h[0x0B + 2 * i] << 8);
 		}
-		uint16_t table = 0x6FEA;
+		uint16_t table = 0;
 		for (uint32_t p = 0; p < h[0x18] && at + (p + 1) * page <= m->nandSize; p++) {
 			uint8_t const* const b = m->nand + at + p * page;
 			for (uint32_t i = 0; i < data / 2; i++) {
@@ -1440,6 +1830,14 @@ static void nandStart(struct Gpl* m) {
 				}
 			}
 		}
+		// Or a second stage, which the boot block loads, copies them: its LD R2 has the address
+		for (uint32_t i = at; !table && i + 4 <= m->nandSize && i < at + 0x100000; i += 2) {
+			uint8_t const* const b = m->nand + i;
+			if (b[0] == 0x0A && b[1] == 0x95 && b[2] == 0xEA && (b[3] == 0x2F || b[3] == 0x6F)) {
+				table = (uint16_t) (b[3] << 8 | b[2]);
+			}
+		}
+		table = table ? table : 0x6FEA;
 		for (unsigned v = 0; v < 11; v++) {
 			m->ownBootRom[0x7FF5 + v] = (uint16_t) (table + 2 * v);
 		}
@@ -1465,6 +1863,11 @@ void gplReset(struct Gpl* m) {
 	s->clock = clock;
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
 	i2cMemReset(&s->eeprom, m->board->eeprom ? m->board->eeprom : 512);
+	i2cMemReset(&s->camera, 256);
+	cameraReset(&s->camera);
+	unitReset(m);
+	airReset(s);
+	s->radioAsked = GUN_HELLO;
 	// TimeBaseA is on after reset (guide page 80), and the CPU runs at 12 MHz, P_PLLN at 16 (page 17)
 	s->sys[SYS_TB_A] = 0x2000;
 	s->sys[SYS_PLLN] = 0x10;
@@ -1509,6 +1912,20 @@ static void sensorFrame(struct Gpl* m) {
 	int const words = s->video[V_TG_H_WIDTH] & 0x3FF, lines = s->video[V_TG_V_WIDTH] & 0x3FF;
 	int const cx = words / 2 - m->aim[0] * words / 3 / 32768, cy = lines / 2 - m->aim[1] * lines / 3 / 32768;
 	int const apart = words / 8;
+	if (m->ports->camera[0]) {
+		// A whole camera (RGB565): the player's hand, dark against a lit wall, which goes where the stick points.
+		// The program takes a dark picture for a covered lens
+		int const hx = words / 2 + m->aim[0] * words / 3 / 32768, hy = lines / 2 + m->aim[1] * lines / 3 / 32768;
+		int const r = lines / 8;
+		for (int v = 0; v < lines; v++) {
+			for (int u = 0; u < words; u++) {
+				bool const hand = (u - hx) * (u - hx) + (v - hy) * (v - hy) < r * r;
+				gplGraphicsWrite(m, to + (uint32_t) (v * words + u), hand ? 0x4208 : 0xC618);
+			}
+		}
+		s->videoIrq |= 0x40;
+		return;
+	}
 	for (int v = 0; v < lines; v++) {
 		for (int u = 0; u < words; u++) {
 			bool lit = false;
@@ -1530,16 +1947,29 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	m->soundFrames = 0;
 	uint64_t const start = s->clock;
 	s->frameStart = start;
+	if (m->board->flags & PLUG_BOARD_FRAME_END) {
+		// These games' vblank handler spins until the frame-end interrupt, on the same line, has been served, so it
+		// has to come after vblank's and get in while that handler runs
+		s->videoIrq |= 0x800;
+		struct Unsp* const c = &s->cpu;
+		if (c->inIrq == 1 && !c->inFiq && c->irqEnabled && !(s->videoIrq & 1) && (s->video[V_IRQ_EN] & 0x800)) {
+			gplCpuCall(m, c, 0xFFF8 + 5);
+			c->inIrq++;
+		}
+	}
 	bool const vga = s->video[V_PPU] & 0x10;
 	unsigned const lines = vga ? 525 : 262;
 	m->width = vga ? 640 : 320;
 	m->height = vga ? 480 : 240;
 	for (unsigned line = 0; line < lines; line++) {
 		s->line = (uint16_t) line;
+		if (line && line == (s->video[V_IRQ_LINE] & 0x3FF)) {
+			s->videoIrq |= 2;
+		}
 		if (line == m->height) {
 			// Vblank (bit 0) and the frame's end (bit 11), which games read with vblank's (MAME's lead). In
 			// frame-buffer mode some ask for their next picture at bit 11
-			s->videoIrq |= 0x801;
+			s->videoIrq |= (m->board->flags & PLUG_BOARD_FRAME_END) ? 1 : 0x801;
 			if (s->video[V_TG_CTRL1] & 1) {
 				sensorFrame(m);
 			}
@@ -1564,6 +1994,14 @@ void gplLoaded(struct Gpl* m) {
 	gplCpuLoaded(&s->cpu);
 	gplSoundLoaded(&s->sound);
 	i2cMemLoaded(&s->eeprom);
+	i2cMemLoaded(&s->camera);
+	s->camera.size = 256;
+	s->camera.address &= 255;
+	i2cMemLoaded(&s->unit);
+	s->unit.size = I2CMEM_MAX;
+	if (s->radioBits > 16) {
+		s->radioBits = 0;
+	}
 	if (s->line >= 525) {
 		s->line = 0;
 	}

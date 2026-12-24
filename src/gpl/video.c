@@ -32,6 +32,16 @@ static uint32_t graphicsBase(const struct GplState* s, unsigned low, unsigned hi
 	return (uint32_t) s->video[low] * 0x40;
 }
 
+// A palette entry as 15-bit colour, bit 15 for none. With bit 1 of P_Palette_Control an entry has 25 bits: green
+// and blue in the first two banks, red and the bit for none two banks up
+static uint16_t colour(const struct GplState* s, unsigned i) {
+	if (!(s->video[V_PAL_CTRL] & 2)) {
+		return s->palette[i & 0x3FF];
+	}
+	uint16_t const gb = s->palette[i & 0x1FF], r = s->palette[0x200 | (i & 0x1FF)];
+	return (uint16_t) ((r & 0x100) << 7 | (r & 0xF8) << 7 | (gb & 0xF800) >> 6 | (gb & 0xF8) >> 3);
+}
+
 static uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
 	uint16_t r = 0;
 	for (unsigned shift = 0; shift < 15; shift += 5) {
@@ -59,7 +69,7 @@ static void strip(struct Gpl* m, int x, unsigned w, uint32_t addr, unsigned bpp,
 		if (at >= m->width) {
 			continue;
 		}
-		uint16_t const rgb = m->s.palette[(base + pixel) & 0x3FF];
+		uint16_t const rgb = colour(&m->s, base + pixel);
 		if (rgb & 0x8000) {
 			continue;
 		}
@@ -74,6 +84,19 @@ static unsigned blendLevel(const struct GplState* s) {
 }
 
 // A layer at one depth on one line
+// A word of a layer's tile map, or its attribute map: the registers from 0x70B4 have the top halves of their
+// addresses, for maps outside the chip's own RAM
+static uint16_t mapWord(struct Gpl* m, unsigned layer, bool attributes, unsigned at) {
+	uint16_t const low = (uint16_t) (m->s.video[layerRegs[layer] + (attributes ? 5 : 4)]);
+	uint32_t const high = m->s.video[0xB4 + 2 * layer + attributes];
+	return high ? graphicsWord(m, (high << 16 | low) + at) : gplBusRead(m, (uint16_t) (low + at));
+}
+
+static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t graphics, unsigned upper, unsigned wide, unsigned high);
+
+// The widths a layer's picture can have when it is one block instead of tiles
+static const uint16_t blockWidths[4] = { 320, 640, 512, 1024 };
+
 static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned layer) {
 	struct GplState* const s = &m->s;
 	uint16_t const* const r = &s->video[layerRegs[layer]];
@@ -88,11 +111,21 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 	unsigned const upper = (s->video[layerBaseHigh[layer]] & 0x8000) ? 0x200 : 0;
 	if (ctrl & 1) {
 		// Line map: each line's data from a table of addresses, their top bits a byte of the attribute map;
-		// with bit 7 the line is 16-bit colours, bit 15 clear (MAME's lead)
-		unsigned const row = (line + sc[1]) & 0xFF;
-		uint16_t high = gplBusRead(m, (uint16_t) (r[5] + row / 2));
-		high = (row & 1) ? high >> 8 : high & 0xFF;
-		uint32_t const from = graphics + (gplBusRead(m, (uint16_t) (r[4] + row)) | (uint32_t) high << 16);
+		// with bit 7 the line is 16-bit colours, bit 15 clear (MAME's lead). With whole base addresses there is
+		// no table: the picture is one block, as wide as the tile height's bits say
+		unsigned const row = (line + sc[1]) & ((s->video[V_PPU] & 0x10) ? 0x1FF : 0xFF);
+		uint32_t from = graphics;
+		if (s->video[V_PPU] & 0x40) {
+			if (layer >= 2 && (ctrl & 0x60)) {
+				turnedLayer(m, line, layer, graphics, upper, blockWidths[attr >> 6 & 3], 512);
+				return;
+			}
+			from += row * (blockWidths[attr >> 6 & 3] * ((ctrl & 0x80) ? 16 : bpp) / 16);
+		} else {
+			uint16_t high = mapWord(m, layer, true, row / 2);
+			high = (row & 1) ? high >> 8 : high & 0xFF;
+			from += mapWord(m, layer, false, row) | (uint32_t) high << 16;
+		}
 		if (ctrl & 0x80) {
 			for (unsigned x = 0; x < m->width; x++) {
 				uint16_t const rgb = graphicsWord(m, from + x);
@@ -110,6 +143,10 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 	unsigned const across = wide / tileW, wordsPerRow = bpp * tileW / 16;
 	bool const direct = s->video[V_PPU] & 4;
 	unsigned const wordsPerTile = direct ? 8 : wordsPerRow * tileH;
+	if (layer >= 2 && (ctrl & 0x60)) {
+		turnedLayer(m, line, layer, graphics, upper, wide, high);
+		return;
+	}
 	unsigned const y = (line + sc[1]) & (high - 1), tileRow = y / tileH, inTile = y % tileH;
 	int xscroll = sc[0];
 	if (ctrl & 0x10) {
@@ -119,12 +156,12 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 	for (unsigned col = 0; col <= m->width / tileW; col++) {
 		unsigned const tx = (unsigned) (col + (unsigned) first) & (across - 1);
 		unsigned const at = tx + across * tileRow;
-		uint32_t tile = gplBusRead(m, (uint16_t) ((ctrl & 4) ? r[4] : r[4] + at));
+		uint32_t tile = mapWord(m, layer, false, (ctrl & 4) ? 0 : at);
 		if (!tile && (s->video[V_PPU] & 2)) {
 			continue;
 		}
 		unsigned a = attr, blend = ctrl & 0x100;
-		uint16_t e = gplBusRead(m, (uint16_t) ((ctrl & 4) ? r[5] : r[5] + at / 2));
+		uint16_t e = mapWord(m, layer, true, (ctrl & 4) ? 0 : at / 2);
 		e = (tx & 1) ? e >> 8 : e & 0xFF;
 		int const x = (int) (col * tileW) - (xscroll & (int) (tileW - 1));
 		if (ctrl & 0x80) {
@@ -153,6 +190,172 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 	}
 }
 
+static int signed10(unsigned v) {
+	v &= 0x3FF;
+	return v >= 0x200 ? (int) v - 0x400 : (int) v;
+}
+
+// A 2.5D sprite's four corners, clockwise from its picture's top left. The low ten bits of its second word and
+// of the second bank's last three are their X; Y has the first's in the third word, and the other three share
+// out the spare top bits of all five
+static void quadCorners(const uint16_t* sp, const uint16_t* extra, int x[4], int y[4]) {
+	unsigned const top[5] = { sp[1] >> 10, sp[2] >> 10, extra[1] >> 10, extra[2] >> 10, extra[3] >> 10 };
+	x[0] = signed10(sp[1]);
+	y[0] = signed10(sp[2]);
+	y[1] = signed10(top[0] | (top[3] & 15) << 6);
+	y[2] = signed10(top[1] | (top[3] >> 4) << 6 | (top[4] >> 4) << 8);
+	y[3] = signed10(top[2] | (top[4] & 15) << 6);
+	for (unsigned i = 1; i < 4; i++) {
+		x[i] = signed10(extra[i]);
+	}
+}
+
+// One pixel of a sprite's picture at from, u across and v down, onto x of the line
+static void pixel(struct Gpl* m, unsigned x, uint32_t from, unsigned u, unsigned v, unsigned w, unsigned bpp,
+                  unsigned base, bool blend, unsigned level) {
+	unsigned const bit = u * bpp;
+	uint32_t const a = from + v * (bpp * w / 16) + bit / 16;
+	uint16_t const one = graphicsWord(m, a), two = (bit & 15) + bpp > 16 ? graphicsWord(m, a + 1) : 0;
+	uint32_t const bits = (uint32_t) (uint16_t) (one << 8 | one >> 8) << 16 | (uint16_t) (two << 8 | two >> 8);
+	uint16_t const rgb = colour(&m->s, base + (bits >> (32 - bpp - (bit & 15)) & ((1u << bpp) - 1)));
+	if (!(rgb & 0x8000)) {
+		uint16_t* const to = &m->lineBuffer[x];
+		*to = blend && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
+	}
+}
+
+// A layer's cosine or sine over its zoom, in 1024ths; with bit 12 it is written in 16ths
+static int turnOf(uint16_t v) {
+	int const low = (int) ((v & 0xFFF) ^ 0x800) - 0x800;
+	return (v & 0x1000) ? low * 64 : low;
+}
+
+// One line of a layer turned and zoomed about the screen's point in its second pair of scroll registers, which
+// shows the layer's point in the first pair. Layer 2 can have a turn for each line, layer 3 has one.
+static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t graphics, unsigned upper, unsigned wide, unsigned high) {
+	struct GplState const* const s = &m->s;
+	uint16_t const* const r = &s->video[layerRegs[layer]];
+	uint16_t const* const sc = &s->video[layerScroll[layer]];
+	uint16_t const* const turn = layer == 3 ? &s->video[0x28] : &s->turns[(r[3] & 0x40) ? line * 2 & 0x1FF : 0];
+	unsigned const attr = r[2], ctrl = r[3], bpp = ((attr & 3) + 1) * 2;
+	unsigned const tileW = 8u << (attr >> 4 & 3), tileH = 8u << (attr >> 6 & 3), across = wide / tileW;
+	bool const direct = s->video[V_PPU] & 4;
+	unsigned const wordsPerTile = direct ? 8 : bpp * tileW / 16 * tileH;
+	int const c = turnOf(turn[0]), n = turnOf(turn[1]);
+	int const dy = (int) line - signed10(sc[3]);
+	int u = sc[0] * 1024 + n * dy - c * signed10(sc[2]), v = sc[1] * 1024 + c * dy + n * signed10(sc[2]);
+	unsigned last = ~0u, a = 0, blend = 0;
+	uint32_t tile = 0;
+	for (unsigned x = 0; x < m->width; x++, u += c, v -= n) {
+		if (ctrl & 1) {
+			int const bx = u >> 10, by = v >> 10;
+			if (bx < 0 || by < 0 || bx >= (int) wide || by >= (int) high) {
+				continue;
+			}
+			if (!(ctrl & 0x80)) {
+				pixel(m, x, graphics, (unsigned) bx, (unsigned) by, wide, bpp, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0);
+			} else {
+				uint16_t const rgb = graphicsWord(m, graphics + (unsigned) by * wide + (unsigned) bx);
+				if (!(rgb & 0x8000)) {
+					m->lineBuffer[x] = rgb;
+				}
+			}
+			continue;
+		}
+		unsigned const px = (unsigned) (u >> 10) & (wide - 1), py = (unsigned) (v >> 10) & (high - 1);
+		unsigned const at = px / tileW + across * (py / tileH);
+		if (at != last) {
+			last = at;
+			tile = mapWord(m, layer, false, (ctrl & 4) ? 0 : at);
+			uint16_t e = mapWord(m, layer, true, (ctrl & 4) ? 0 : at / 2);
+			e = (at & 1) ? e >> 8 : e & 0xFF;
+			a = attr;
+			blend = ctrl & 0x100;
+			if (direct) {
+				tile |= (uint32_t) e << 16;
+			} else if (!(ctrl & 2)) {
+				a = (a & ~0x0F0Cu) | (e >> 2 & 0x0C) | (e << 8 & 0x0F00);
+				blend = e & 0x40;
+			}
+		}
+		if (!(tile & 0xFFFF) && (s->video[V_PPU] & 2)) {
+			continue;
+		}
+		unsigned const inX = px % tileW, inY = py % tileH;
+		pixel(m, x, graphics + wordsPerTile * tile, (a & 4) ? tileW - 1 - inX : inX, (a & 8) ? tileH - 1 - inY : inY,
+		      tileW, bpp, upper | (((a & 0x0F00) >> 4) >> bpp << bpp), blend, blendLevel(s));
+	}
+}
+
+// One line of a sprite stretched over its corners: where the line meets the edges, and the picture between them
+static void quadLine(struct Gpl* m, int line, const int x[4], const int y[4], unsigned w, unsigned h, uint32_t from,
+                     unsigned bpp, unsigned base, bool blend, unsigned level) {
+	int const cornerU[4] = { 0, (int) w - 1, (int) w - 1, 0 }, cornerV[4] = { 0, 0, (int) h - 1, (int) h - 1 };
+	int at[2] = { 0 }, u[2] = { 0 }, v[2] = { 0 }; // the leftmost and rightmost crossings, u and v in 16.16
+	bool any = false;
+	for (unsigned i = 0; i < 4; i++) {
+		unsigned const j = (i + 1) & 3;
+		int const dy = y[j] - y[i];
+		if (!dy || line < (dy > 0 ? y[i] : y[j]) || line > (dy > 0 ? y[j] : y[i])) {
+			continue;
+		}
+		int const part = (int) ((int64_t) (line - y[i]) * 65536 / dy);
+		int const cx = x[i] + (int) (((int64_t) (x[j] - x[i]) * part + 0x8000) >> 16);
+		int const cu = cornerU[i] * 65536 + (cornerU[j] - cornerU[i]) * part;
+		int const cv = cornerV[i] * 65536 + (cornerV[j] - cornerV[i]) * part;
+		for (unsigned side = 0; side < 2; side++) {
+			if (!any || (side ? cx > at[1] : cx < at[0])) {
+				at[side] = cx;
+				u[side] = cu;
+				v[side] = cv;
+			}
+		}
+		any = true;
+	}
+	if (!any) {
+		return;
+	}
+	int const wide = at[1] - at[0];
+	for (int px = at[0] < 0 ? 0 : at[0]; px <= at[1] && px < (int) m->width; px++) {
+		int const part = wide ? (int) ((int64_t) (px - at[0]) * 65536 / wide) : 0;
+		unsigned const pu = (unsigned) (u[0] + (int) ((int64_t) (u[1] - u[0]) * part >> 16) + 0x8000) >> 16;
+		unsigned const pv = (unsigned) (v[0] + (int) ((int64_t) (v[1] - v[0]) * part >> 16) + 0x8000) >> 16;
+		pixel(m, (unsigned) px, from, pu, pv, w, bpp, base, blend, level);
+	}
+}
+
+// A 64th of a turn's sine, 4096 to 1
+static int sine(unsigned angle) {
+	static const uint16_t quarter[17] = {
+		0, 401, 799, 1189, 1567, 1931, 2276, 2598, 2896, 3166, 3406, 3612, 3784, 3920, 4017, 4076, 4096,
+	};
+	unsigned const i = angle & 31, a = quarter[i > 16 ? 32 - i : i];
+	return (angle & 32) ? -(int) a : (int) a;
+}
+
+// One line of a sprite turned clockwise by angle 64ths of a turn and zoomed, about its centre at x, y. The zoom
+// is in 32nds up to 32 and in quarters from 1.25 on above it, 0 the same as 32 (both as a game's own sprite code
+// works them out).
+static void turnedLine(struct Gpl* m, int line, int x, int y, unsigned angle, unsigned zoom, unsigned flip,
+                       unsigned w, unsigned h, uint32_t from, unsigned bpp, unsigned base, bool blend, unsigned level) {
+	int const scale = zoom > 32 ? ((int) zoom - 28) * 8 : zoom ? (int) zoom : 32; // in 32nds
+	int const reach = (int) (w + h) * scale / 64 + 1, dy = 2 * (line - y) + 1;
+	int const s = sine(angle), c = sine(angle + 16);
+	if (line < y - reach || line > y + reach) {
+		return;
+	}
+	for (int px = x - reach < 0 ? 0 : x - reach; px <= x + reach && px < (int) m->width; px++) {
+		int const dx = 2 * (px - x) + 1;
+		// From the pixel's middle, in half pixels, back to the picture: half of 4096 * 32 / scale
+		int const u = (dx * c + dy * s) * 16 / scale + (int) w * 2048, v = (dy * c - dx * s) * 16 / scale + (int) h * 2048;
+		if (u < 0 || v < 0 || u >= (int) w * 4096 || v >= (int) h * 4096) {
+			continue;
+		}
+		unsigned const pu = (unsigned) u / 4096, pv = (unsigned) v / 4096;
+		pixel(m, (unsigned) px, from, (flip & 4) ? w - 1 - pu : pu, (flip & 8) ? h - 1 - pv : pv, w, bpp, base, blend, level);
+	}
+}
+
 static void drawSprites(struct Gpl* m, unsigned line, unsigned depth) {
 	struct GplState* const s = &m->s;
 	uint16_t const ctrl = s->video[V_SPRITE_CTRL];
@@ -172,16 +375,34 @@ static void drawSprites(struct Gpl* m, unsigned line, unsigned depth) {
 			continue;
 		}
 		unsigned const w = 8u << (attr >> 4 & 3), h = 8u << (attr >> 6 & 3);
-		int x = sp[1] & 0x3FF, y = sp[2] & 0x3FF;
-		x = x >= 0x200 ? x - 0x400 : x;
-		y = y >= 0x200 ? y - 0x400 : y;
-		if (!(ctrl & 2)) {
+		int x = signed10(sp[1]), y = signed10(sp[2]);
+		// Bit 4 of the palette control goes with sprites whose second-bank words are all filled in: games
+		// without it leave the corners at zero, or never write them, in the 2.5D mode too
+		bool const quad = s->video[V_PPU] & 0x200, full = s->video[V_PAL_CTRL] & 0x10, corners = quad && full;
+		int cornerX[4], cornerY[4];
+		if (corners) {
+			quadCorners(sp, &s->sprites[0x400 + 4 * n], cornerX, cornerY);
+			if (!(ctrl & 2)) {
+				for (unsigned i = 0; i < 4; i++) {
+					cornerX[i] += (int) m->width / 2;
+					cornerY[i] = (vga ? 255 : 127) - cornerY[i];
+				}
+			}
+			x = cornerX[0];
+			y = cornerY[0];
+		} else if (!(ctrl & 2)) {
 			// From the centre of the screen, Y up
 			x = (int) m->width / 2 + x - (int) w / 2;
 			y = (vga ? 256 : 128) - y - (int) h / 2;
 		}
+		int const right = x + (int) w - 1, bottom = y + (int) h - 1;
+		bool const stretched = corners && (cornerX[1] != right || cornerX[2] != right || cornerX[3] != x ||
+		                                cornerY[1] != y || cornerY[2] != bottom || cornerY[3] != bottom);
 		unsigned const row = (line - (unsigned) y) & wrap;
-		if (row >= h) {
+		// The top bits of X and Y are the sprite's angle and zoom, where the control register turns those on
+		unsigned const angle = (ctrl & 0x40) && !quad ? sp[1] >> 10 : 0, zoom = (ctrl & 0x80) && !quad ? sp[2] >> 10 : 0;
+		bool const turned = angle || (zoom && zoom != 32);
+		if (!stretched && !turned && row >= h) {
 			continue;
 		}
 		unsigned const bpp = ((attr & 3) + 1) * 2, wordsPerRow = bpp * w / 16;
@@ -189,22 +410,31 @@ static void drawSprites(struct Gpl* m, unsigned line, unsigned depth) {
 		// The second bank's word for each sprite: its blend level in bits 13-8 (of 63), and its tile number's
 		// top bits, used with direct addressing
 		// In the 2.5D mode (SPR25D in P_PPU_Ctrl) each sprite has four words there instead, the first this
-		// one, and can't be flipped; the other three, its corners, aren't used here (as in MAME)
-		bool const quad = s->video[V_PPU] & 0x200;
+		// one and the rest for its corners, and can't be flipped
 		uint16_t const extra = s->sprites[0x400 + (quad ? 4 * n : n)];
 		unsigned const level = ((extra >> 8 & 0x3F) + 1) / 2;
 		if (ctrl & 0x10) {
-			tile |= (uint32_t) (extra & 0xFF) << 16;
+			tile |= (uint32_t) (extra & (full ? 0x7F : 0xFF)) << 16;
 			wordsPerTile = 8;
 		}
 		unsigned base = (attr & 0x0F00) >> 4;
-		if ((s->video[V_PAL_CTRL] & 1) && !(m->board->flags & PLUG_BOARD_SPRITES_LOW)) {
+		// Then bit 7 of that word is the sprite's own bit for the second 256 colours
+		if (full ? extra & 0x80 : (s->video[V_PAL_CTRL] & 1) && !(m->board->flags & PLUG_BOARD_SPRITES_LOW)) {
 			base |= 0x100;
 		}
 		if (attr & 0x8000) {
 			base |= 0x200;
 		}
 		base = base >> bpp << bpp;
+		if (stretched) {
+			quadLine(m, (int) line, cornerX, cornerY, w, h, graphics + wordsPerTile * tile, bpp, base, attr & 0x4000, level);
+			continue;
+		}
+		if (turned) {
+			turnedLine(m, (int) line, x + (int) w / 2, y + (int) h / 2, angle, zoom, attr, w, h,
+			           graphics + wordsPerTile * tile, bpp, base, attr & 0x4000, level);
+			continue;
+		}
 		unsigned const r = (!quad && (attr & 8)) ? h - 1 - row : row;
 		strip(m, (int) ((unsigned) x & wrap), w, graphics + wordsPerTile * tile + wordsPerRow * r, bpp,
 		      !quad && (attr & 4), base, attr & 0x4000, level, wrap);

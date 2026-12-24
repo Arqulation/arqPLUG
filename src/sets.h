@@ -94,6 +94,8 @@ enum {
 	PLUG_BOARD_GPL_B = 1 << 9,       // a GPL16258VB, whose boot ROM nobody has read out
 	PLUG_BOARD_PORTD_BANK = 1 << 10, // GPL16250: port D's top six bits bank the ROM in 256K words, in a 1M window
 	PLUG_BOARD_LCD_160 = 1 << 11,    // GPL16250: a 160x128 screen, the picture's top left
+	PLUG_BOARD_PORTA_BANK = 1 << 14, // GPL16250: port A's top three bits bank the ROM in 8M words
+	PLUG_BOARD_FRAME_END = 1 << 13,  // GPL16250: its vblank handler waits for the frame-end interrupt
 	PLUG_BOARD_SPI = 1 << 12,        // GPL16250: the program is in SPI flash, RAM as on a NAND board
 };
 
@@ -137,6 +139,8 @@ struct PlugBoard {
 // A set's input ports, as MAME describes them: what P1, P2 and P3 read with nothing pressed, the bits
 // the board drives (the chip's pulls decide the rest), and the port (0-2, 0xFF for none) and bit each
 // of Plug's buttons flips
+enum { PLUG_PORT_UNIT = 3 }; // the "port" of a button that comes in through the receiver or by radio
+
 struct PlugPorts {
 	uint16_t idle[3], driven[3];
 	uint8_t port[12];
@@ -146,6 +150,12 @@ struct PlugPorts {
 	uint8_t row[12];
 	uint8_t across[8], down[8];
 	bool tilt; // an accelerometer on port B, tilted by the stick
+	uint8_t camera[2]; // the data and clock pins of a camera on the sensor port, numbered the same way
+	bool guard; // a chip on port A that answers pins 1 and 2 falling with pulses on pin 3
+	uint8_t unit[2]; // the data and clock pins, on port A, of a remote's receiver with the console's clock in it
+	bool radio; // a gun's wireless chip on port A's pins 8 to 11, and a reply chip on its pins 3 to 5 and 7
+	bool remote; // a remote's radio on the SPI controller: port A's pin 2 selects it, 1 enables it, D12 is its interrupt
+	uint8_t formatted[8]; // how a new save EEPROM starts, the rest of it 0; all 0 for a blank one, which is all 0xFF
 };
 
 struct PlugRegionData {

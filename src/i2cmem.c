@@ -5,6 +5,8 @@
 
 // READY is a read's device byte being acknowledged, before the first byte goes out
 enum { IDLE, DEVICE, ADDRESS, WRITE, READY, READ };
+// The device given for a unit without address bytes: odd, so no chip's own
+enum { UNIT = 1 };
 
 void i2cMemReset(struct I2cMem* e, unsigned size) {
 	e->size = (uint16_t) size;
@@ -15,9 +17,27 @@ void i2cMemReset(struct I2cMem* e, unsigned size) {
 	e->acked = e->started = false;
 }
 
-static void received(struct I2cMem* e) {
+static void received(struct I2cMem* e, uint8_t device) {
 	switch (e->phase) {
 	case DEVICE: {
+		if (device == UNIT) {
+			unsigned const page = i2cUnitPage(e->shift);
+			if (!e->data[page + 15]) {
+				e->phase = IDLE;
+				return;
+			}
+			e->phase = (e->shift & 1) ? READY : WRITE;
+			e->address = (uint16_t) (page + (e->shift & 1) * 8u);
+			break;
+		}
+		if (device) {
+			if ((e->shift & 0xFE) != device) {
+				e->phase = IDLE;
+				return;
+			}
+			e->phase = (e->shift & 1) ? READY : ADDRESS;
+			break;
+		}
 		// The device byte's three middle bits are the address's top bits as far as the chip's size needs
 		// them (none to three), and the chip's address pins, tied low, beyond that
 		unsigned const pages = e->size > 256 ? e->size / 256u - 1 : 0, select = e->shift >> 1 & 7u;
@@ -39,16 +59,23 @@ static void received(struct I2cMem* e) {
 		break;
 	case WRITE:
 		e->data[e->address] = e->shift;
-		e->address = (uint16_t) ((e->address & ~15u) | ((e->address + 1) & 15u));
+		e->address = device == UNIT ? (uint16_t) ((e->address & ~7u) | ((e->address + 1) & 7u))
+		             : device ? (uint16_t) ((e->address + 1) & (e->size - 1))
+		                      : (uint16_t) ((e->address & ~15u) | ((e->address + 1) & 15u));
 		break;
 	}
 	e->out = false;
 }
 
-void i2cMemLines(struct I2cMem* e, bool scl, bool sda) {
+void i2cChipLines(struct I2cMem* e, uint8_t device, bool scl, bool sda) {
 	bool const rise = scl && !e->scl, fall = !scl && e->scl;
 	if (scl && e->scl && sda != e->sda) {
-		// SDA changing while SCL is high: a start (falling) or a stop (rising)
+		// SDA changing while SCL is high: a start (falling) or a stop (rising), unless the chip itself holds the
+		// line low
+		if (!e->out) {
+			e->sda = sda;
+			return;
+		}
 		e->phase = sda ? IDLE : DEVICE;
 		e->bit = e->shift = 0;
 		e->out = true;
@@ -80,7 +107,7 @@ void i2cMemLines(struct I2cMem* e, bool scl, bool sda) {
 				}
 			}
 		} else if (e->bit == 8) {
-			received(e);
+			received(e, device);
 		} else if (e->bit == 9) {
 			e->bit = 0;
 			e->shift = 0;
@@ -93,6 +120,14 @@ void i2cMemLines(struct I2cMem* e, bool scl, bool sda) {
 	}
 	e->scl = scl;
 	e->sda = sda;
+}
+
+void i2cMemLines(struct I2cMem* e, bool scl, bool sda) {
+	i2cChipLines(e, 0, scl, sda);
+}
+
+void i2cUnitLines(struct I2cMem* e, bool scl, bool sda) {
+	i2cChipLines(e, UNIT, scl, sda);
 }
 
 void i2cMemLoaded(struct I2cMem* e) {

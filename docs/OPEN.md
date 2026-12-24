@@ -87,14 +87,19 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The manual ADC (`0x7961`, `0x7962`) converts at once and reads full scale on every channel, as
       MAME has it. Games read their battery level there.
     - A line-map layer's line addresses take their top bits from the attribute map, and control bit 7
-      makes its lines 16-bit colours, from MAME. One game enables such a layer before setting up its
-      table and shows stripes where MAME shows black.
+      makes its lines 16-bit colours, from MAME. No game here uses the table: all that have such a
+      layer set `0x707f` bit 6, and get one block of picture.
+    - 25-bit palette entries are cut to the picture's 15 bits.
     - `0x78fb` bit 8 turns over on each read, as in MAME. The guide doesn't have this register.
     - RTC flags set only when their interrupt is enabled. The guide doesn't say either way.
-    - The SPI bus has nothing on it except on the SPI flash boards, so reads give `0xff`. Some boards have an accelerometer there,
+    - The SPI bus has nothing on it except a boot flash or a remote's radio, so reads give `0xff` elsewhere. Some boards have an accelerometer there,
       which MAME feeds with random values.
-    - Sprite blend levels use their 6-bit value out of 63; MAME halves it to 5 bits. The 2.5D sprite
-      mode draws sprites flat, as MAME does.
+    - Sprite blend levels use their 6-bit value out of 63; MAME halves it to 5 bits.
+    - `0x703a` bit 4 is taken to turn on two things one game needs, which the guide and MAME don't have: each
+      sprite picks the second 256 colours with bit 7 of its second-bank word, and in the 2.5D mode it is
+      stretched over its four corners. Other games set the 2.5D mode without that bit and leave the corners
+      unwritten, so their sprites are drawn flat. How the corners' Y bits are packed was worked out from
+      flat sprites, so stretched ones are untested.
     - One handheld board takes its sprite colours from the first 256 even with `0x703a` bit 0 set, as
       MAME has it; nothing in its registers says why.
     - SDRAM sits on CS1 only on the boards MAME gives a ROM and RAM. The other boards see the ROM
@@ -119,7 +124,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The end of a drawing sets no interrupt status bit of its own. Bit 11 comes only at vblank, as MAME has
       it, and some games ask for their next picture then, so they draw one a frame. Setting it as each
       drawing ended made one of them run several times too fast and left another black.
-    - Vblank sets bit 11 as well unless a picture is being drawn. One game in this mode waits for the bit
+    - Vblank sets bit 11 as well. One game in this mode waits for the bit
       without ever asking for a picture.
     - The light-gun games read a small camera on the sensor port (`0x7090` on). Their code only accepts
       small bright spots, so the camera here sees two, side by side, which the stick moves. Each pixel
@@ -136,18 +141,29 @@ evidence (Arqulators' docs/STRUCTURE.md).
       here, and a touch goes by the picture as shown.
     - The accelerometer on one board is taken as a Bosch BMA250 lying flat until the stick tilts it. Which
       way each axis points is a guess.
-    - Three boards' save EEPROMs, which MAME leaves out, are taken as 24C16s. One asks for block 7, which a smaller chip strapped to
+    - Six boards' save EEPROMs, which MAME leaves out, are taken as 24C16s. One only starts if it was formatted at
+      the factory, so a new one gets the header its program looks for. One asks for block 7, which a smaller chip strapped to
       that address would also answer.
     - A tile layer with control bit 7 set and bit 0 clear is taken as RGB565 tiles, each map entry the
       tile's word address with the top bits from the attribute map, and no transparent colour. One game uses
       it; the guide and MAME don't have it.
-    - Two SPI flash games stop on a black screen: their vblank handler waits for bit 11 of the line it is
-      already handling.
+    - Two SPI flash games' vblank handler waits for the frame-end interrupt (bit 11), which comes in on the
+      line it is already handling. On those boards (FRAME_END_WAITERS in tools/mksets.py) the interrupt is
+      let in while the handler runs. What allows that on the real chip isn't known.
+    - The raster-line interrupt (status bit 1) comes when the beam reaches the line in `0x7036`.
+    - One board has a camera on port B's I2C lines and a guard chip on port A. The camera shows a plain lit
+      wall with a dark hand that follows the stick. The guard chip's pulse timing fits what the program
+      accepts, not a datasheet.
     - `0x78a3` (P_INT_Status3) isn't in the guide. It reads bit 2 for the sound block, the bit that sends
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
-    - One game now draws, but only vertical stripes, where it used to stay black.
-    - One NAND game still stops on a black screen, and the
-      GPL16258VB games stop on the start-up screen or before.
+    - One NAND game still stops on a black screen.
+    - Turned layers (control bits 5 and 6) come from one game, which sets both pairs of points the same. Which pair is
+      the layer's and which the screen's, and which way it turns, are guesses.
+    - The wireless remote answers half a millisecond after it is asked. Its ID and resting tilt are made up, only the
+      first player has one, and its second half isn't plugged in.
+    - The light gun's wireless chip isn't identified; only the packets are known.
+    - An SDA change with SCL high isn't taken as a start or stop while the chip itself holds the line low. One
+      program's reads need that.
 
 15. **Buttons MAME leaves blank** (OWN_BUTTONS in tools/mksets.py) come from the pins a program tests and from
     what each does on screen. Which is which on the real unit is a guess.

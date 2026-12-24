@@ -581,10 +581,16 @@ SPI_BUTTONS = {
 OWN_EEPROMS = {"ban_tam2": (2048, 0, 12, 11)}
 # GPL16250 boards' save EEPROMs, which MAME leaves out: bytes, and the pins of its data and clock as port * 16 + pin
 GPL_EEPROMS = {
+	"jak_sinv": (2048, 1, 2),
+	"tomycar": (256, 0x33, 0x34),
+	"beambox": (1024, 0, 1),
 	"fpsport": (2048, 20, 21),
 	"pokegac2": (2048, 38, 52),
 	"pokegac2y": (2048, 38, 52),
 }
+
+# The ones whose programs stop at an EEPROM they didn't format, and how what they write themselves starts
+FORMATTED = {"tomycar": (7, 0, 6, 0, 0, 0, 1, 0)}
 
 # Other boards whose inputs MAME leaves blank, from what their programs test: what ports A, B and C rest at, and
 # the buttons as above
@@ -600,6 +606,9 @@ OWN_BUTTONS = {
 	"wfart": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
 	"wfcentro": (HIGH, {4: (0, 2), 5: (0, 6), 6: (0, 5), 7: (0, 8)}),
 	"fpsport": ((0, 0x0003, 0), {4: (1, 0), 5: (1, 1)}),
+	"jak_sinv": (HIGH, {0: (0, 5), 1: (0, 6), 2: (0, 7), 3: (0, 8), 4: (0, 9), 5: (0, 10), 11: (0, 11)}),
+	"jak_tsm": ((0xFFF8, 0xFFFF, 0xFFFF), {4: (0, 2), 5: (0, 0), 6: (0, 1)}),
+	"tomycar": (HIGH, {2: (2, 8), 3: (2, 9), 4: (2, 11), 5: (2, 10), 6: (2, 6), 7: (2, 7), 8: (2, 5)}),
 	"wrlshunt": ((0x0001, 0x00FF, 0), {0: (1, 0), 1: (1, 1), 2: (1, 2), 3: (1, 3), 4: (1, 4), 5: (1, 5), 6: (1, 6), 7: (1, 7)}),
 }
 
@@ -621,11 +630,33 @@ TOUCH_PANELS = {
 # And the ones with an accelerometer on port B
 TILTED = {"vmastspi"}
 
+# The ones with a camera on the sensor port, and the port and pin of its two-wire bus's data and clock
+CAMERAS = {"wlsair60": ((1, 5), (1, 6))}
+
+# The ones whose buttons come from a remote's receiver on port A, which has the clock in it too: the pins of its
+# bus's data and clock, and the bits of its byte that are up, down, left, right, A and B
+RECEIVERS = {"mgtfit": ((15, 14), (0x20, 0x10, 0x08, 0x04, 0x40, 0x80))}
+
+# The ones with a wireless chip on port A, for a gun that reports by radio
+RADIOS = {"wrlshunt"}
+
+# The ones with a remote's radio on the SPI controller, whose seven buttons come first, and then two on the console:
+# the one that pairs a remote and the one that leaves a game
+REMOTES = {"kiugames"}
+
+# And the ones with a guard chip on port A: it answers pins 1 and 2 falling with pulses on pin 3
+GUARDED = {"wlsair60"}
+
+# And the ones whose vblank handler waits for the frame-end interrupt
+FRAME_END_WAITERS = {"anpanbd", "anpanm15"}
+
 # Pins a set's board holds low where MAME's ports rest them high: the port (0-2) and pins. A wireless
 # receiver's data-ready line reads low with nothing to pass on; a USB cable's sense line reads low with
-# no cable (the program goes into its USB mode when it reads high).
-RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020), "wlsair60": (0, 0x0080),
-               "vbaby": (2, 0x0800), "tiviboo": (2, 0x0800)}
+# no cable (the program goes into its USB mode when it reads high), and a self-test or factory test
+# switch low when off.
+RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020), "wlsair60": (0, 0x0081),
+               "vbaby": (2, 0x0800), "tiviboo": (2, 0x0800), "beambox": (2, 0x0100),
+               "mgtfit": (1, 0x0100), "kiugames": (0, 0xC009)}
 
 # Light gun sets whose buttons MAME doesn't describe (it gives them another set's ports): three buttons on
 # port A's bits 1, 0 and 2, read high when pressed (the trigger first), as Plug's A, B and X
@@ -731,7 +762,7 @@ def main():
 					if row:
 						rows[b] = 1 + row[0] * 16 + row[1]
 				sides = [tuple(1 + port * 16 + pin for pin in pins) for port, pins in TOUCH_PANELS.get(name, ())]
-				entry = (SPI_RESTING.get(name, (0xFFFF,) * 3), (0xFFFF,) * 3, tuple(buttons)) + ((tuple(rows), *(sides or [(0,), (0,)]), (int(name in TILTED),)),)
+				entry = (SPI_RESTING.get(name, (0xFFFF,) * 3), (0xFFFF,) * 3, tuple(buttons)) + ((tuple(rows), *(sides or [(0,), (0,)]), (int(name in TILTED), 0, 0, 0)),)
 			if name in OWN_BUTTONS:
 				resting, places = OWN_BUTTONS[name]
 				buttons = [(0xFF, 0)] * 12
@@ -742,6 +773,20 @@ def main():
 				buttons = list(entry[2])
 				buttons[4:7] = [(0, 0x0002), (0, 0x0001), (0, 0x0004)]
 				entry = ((entry[0][0] & ~7,) + entry[0][1:], (entry[1][0] | 7,) + entry[1][1:], tuple(buttons))
+			if name in CAMERAS:
+				entry = entry[:3] + (((0,) * 12, (0,), (0,), (0, *(1 + port * 16 + pin for port, pin in CAMERAS[name]), int(name in GUARDED))),)
+			if name in FORMATTED:
+				entry = entry[:3] + (((0,) * 12, (0,), (0,), (0, 0, 0, 0), FORMATTED[name]),)
+			if name in RECEIVERS:
+				pins, bits = RECEIVERS[name]
+				entry = (entry[0], entry[1], tuple([(3, bit) for bit in bits] + [(0xFF, 0)] * 6),
+				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), tuple(1 + pin for pin in pins)))
+			if name in RADIOS:
+				entry = (entry[0], entry[1], ((0xFF, 0),) * 4 + ((3, 1), (3, 2), (3, 4), (3, 8), (3, 16)) + ((0xFF, 0),) * 3,
+				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), True))
+			if name in REMOTES:
+				entry = (entry[0], entry[1], tuple([(3, 1 << i) for i in range(7)] + [(0xFF, 0)] * 3 + [(0, 1), (0, 8)]),
+				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, True))
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:
@@ -771,7 +816,7 @@ def main():
 					flags += ("PLUG_BOARD_NAND",)
 					flags += ("PLUG_BOARD_NAND_2048",) if "_2048" in machine else ()
 					flags += ("PLUG_BOARD_GPL_B",) if "gpl16258vb" in machine else ()
-					ram_words = 0x1000000 if init == "nand_init_32mb" else 0x400000
+					ram_words = 0x1000000 if init in ("nand_init_32mb", "nand_kiugames") else 0x400000
 				# Booted from SPI flash, with the same two RAMs: the flash's boot header gives chip select 1 32 MB on
 				# most of these boards and 8 MB on the ones with a cartridge slot
 				if family_of(path) == "PLUG_FAMILY_GPL16250" and "_gpspispi" in machine:
@@ -781,6 +826,10 @@ def main():
 				# with a 160x128 LCD, which shows the picture's top left
 				if cls == "gameu_handheld_game_state":
 					flags += ("PLUG_BOARD_PORTD_BANK", "PLUG_BOARD_LCD_160")
+				if name in RADIOS:
+					flags += ("PLUG_BOARD_PORTA_BANK",)
+				if name in FRAME_END_WAITERS:
+					flags += ("PLUG_BOARD_FRAME_END",)
 				eeprom, sda, scl = GPL_EEPROMS.get(name, (0, 32, 1))
 				board = (0x400000, True, 0, ram_words, eeprom, 0, 0, 0, 0, 0, 0, 256, flags, sda // 16, sda % 16, scl, 0, 0, NO_BANK)
 			if board not in board_table:
@@ -876,7 +925,7 @@ def main():
 	for idle, driven, buttons, *matrix in port_table:
 		out("\t{{0x%04x, 0x%04x, 0x%04x}, {0x%04x, 0x%04x, 0x%04x}, {%s}, {%s}%s}," % (idle + driven + (
 			", ".join("%d" % b[0] for b in buttons), ", ".join("0x%04x" % b[1] for b in buttons),
-			"".join(", {%s}" % ", ".join("%d" % v for v in part) for part in (matrix[0][:3] if matrix else ((0,),) * 3)) + ", " + ("true" if matrix and matrix[0][3][0] else "false"))))
+			"".join(", {%s}" % ", ".join("%d" % v for v in part) for part in (matrix[0][:3] if matrix else ((0,),) * 3)) + ", " + ("true, " if matrix and matrix[0][3][0] else "false, ") + "{%d, %d}, " % (matrix[0][3][1:3] if matrix else (0, 0)) + ("true, " if matrix and matrix[0][3][3] else "false, ") + "{%s}" % ", ".join("%d" % v for v in (matrix[0][5] if matrix and len(matrix[0]) > 5 else (0,))) + "".join(", true" if matrix and len(matrix[0]) > at and matrix[0][at] else ", false" for at in (6, 7)) + ", {%s}" % ", ".join("%d" % v for v in (matrix[0][4] if matrix and len(matrix[0]) > 4 else (0,))))))
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")
