@@ -1200,10 +1200,10 @@ static void drawLayer(struct S29* m, unsigned n) {
 // (word 0 bits 31..28) are not drawn yet.
 static void drawSprite(struct S29* m, unsigned i) {
 	uint32_t const w0 = m->s.spriteRam[i * 2], w1 = m->s.spriteRam[i * 2 + 1];
-	if (!w0) {
-		return;
-	}
 	uint32_t const number = w0 & 0xFFFF;
+	if (!number) {   // picture 0 isn't drawn: one program gives it to every sprite it parks off the screen,
+		return;       // some at an x that wraps back onto it
+	}
 	// One program writes x as a signed 16-bit number, past both ends of the ten bits used here, so the high
 	// bits alone don't mean direct colour. Its sprites always name a palette depth; the program that does
 	// use direct colour leaves that field 0. Inferred from those two programs, not from documentation.
