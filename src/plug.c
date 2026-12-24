@@ -13,6 +13,7 @@
 #include "vt1682/vt1682.h"
 #include "z80tv/z80tv.h"
 #include "trkfldch/trkfldch.h"
+#include "gparm/gparm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,7 @@ static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_VT1682] = { "VT1682", VT_WIDTH, VT_HEIGHT, 60.0, 48000 },
 	[PLUG_FAMILY_SPG29X] = { "SPG29x", S29_MAX_WIDTH, S29_MAX_HEIGHT, 60000.0 / 1001, S29_SOUND_RATE },
 	[PLUG_FAMILY_XAVIX2] = { "XaviX 2", X2_WIDTH, X2_HEIGHT, 60.0, X2_SOUND_RATE },
-	[PLUG_FAMILY_GPARM] = { "GeneralPlus ARM", 320, 240, 60.0, 48000 },
+	[PLUG_FAMILY_GPARM] = { "GeneralPlus ARM", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_OTHER] = { "plug-and-play", 320, 240, 60.0, 48000 },
 };
 
@@ -261,6 +262,19 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = 60.0;
+	} else if (p->family == PLUG_FAMILY_GPARM) {
+		struct PlugRegionData const* const spi = &p->game.region[PLUG_R_SPI];
+		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
+		if (spi->size < 0x1000 && nand->size < 0x1000) {
+			return loadFail(p, "the set has no flash");
+		}
+		p->gparm = malloc(sizeof *p->gparm);
+		if (!p->gparm || !gpArmInit(p->gparm, spi->size ? spi->data : NULL, spi->size, nand->size ? nand->data : NULL, nand->size)) {
+			free(p->gparm);
+			p->gparm = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = 60.0;
 	}
 	plugReset(p);
 	return true;
@@ -307,6 +321,11 @@ void plugUnload(struct Plug* p) {
 	p->ztv = NULL;
 	free(p->trk);
 	p->trk = NULL;
+	if (p->gparm) {
+		gpArmFree(p->gparm);
+	}
+	free(p->gparm);
+	p->gparm = NULL;
 	free(p->bootRom);
 	p->bootRom = NULL;
 	plugGameFree(&p->game);
@@ -342,6 +361,9 @@ void plugReset(struct Plug* p) {
 	}
 	if (p->trk) {
 		trkReset(p->trk);
+	}
+	if (p->gparm) {
+		gpArmReset(p->gparm);
 	}
 	if (p->ztv) {
 		z80tvReset(p->ztv);
@@ -395,6 +417,14 @@ void plugRunFrame(struct Plug* p) {
 		p->soundFrames = s29RunFrame(p->s29, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->s29->width;
 		p->height = p->s29->height;
+		p->frame++;
+		return;
+	}
+	if (p->gparm) {
+		gpArmButtons(p->gparm, p->buttons);
+		p->soundFrames = gpArmRunFrame(p->gparm, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->width = p->gparm->width;
+		p->height = p->gparm->height;
 		p->frame++;
 		return;
 	}

@@ -34,6 +34,9 @@ set(CORE_SOURCES
 	src/spg29x/sound.c
 	src/z80tv/z80tv.c
 	src/trkfldch/trkfldch.c
+	src/gparm/gparm.c
+	src/gparm/video.c
+	src/gparm/sound.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -58,7 +61,7 @@ add_subdirectory(arqulators)
 
 add_library(arq_plug STATIC ${CORE_SOURCES})
 target_include_directories(arq_plug PUBLIC src)
-target_link_libraries(arq_plug PUBLIC m PRIVATE arqulators-archive arqulators-z80 ZLIB::ZLIB)
+target_link_libraries(arq_plug PUBLIC m PRIVATE arqulators-archive arqulators-z80 arqulators-arm ZLIB::ZLIB)
 target_compile_options(arq_plug PRIVATE -O3 -falign-functions=64)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)

@@ -1,0 +1,117 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include "../spg2xx/spg2xx.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// GeneralPlus's ARM TV game chips (MAME's generalplus_gpl32612.cpp and kin): an ARM926EJ-S, SDRAM at
+// 0, internal RAM at 0xF8000000, peripherals at 0xC0000000 and 0xD0000000, booting from an SPI flash
+// or a NAND flash through a boot ROM inside the chip (not dumped), which this machine stands in for.
+
+struct GpArmCpu {
+	uint32_t r[16], cpsr, spsr;
+	uint32_t bank[6][7];
+	uint32_t bankSpsr[6];
+	uint32_t prefetch[2];
+	uint32_t mode;
+	bool irqMasked;
+	bool fetchSeq;
+	bool halted;
+};
+
+enum { GPARM_SDRAM = 64 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
+
+struct GpArmState {
+	struct GpArmCpu cpu;
+	uint32_t control;     // CP15 register 1
+	uint32_t ttb, dac;    // CP15 registers 2 and 3
+	uint8_t iram[GPARM_IRAM];
+	uint32_t regAddr[4096], regValue[4096];   // peripheral registers as written, by address (open hashing)
+	uint32_t cs;                     // the GPIO register whose bit 1 selects the SPI flash (low)
+	// The SPI flash: its command, the bytes of it seen, and its address
+	uint8_t spiCmd;
+	uint32_t spiCount, spiAddr;
+	bool spiWel;                   // the flash's write enable latch
+	uint8_t spiFifo[8], spiFill;   // the port's receive FIFO, for a program that moves bytes itself
+	// The interrupt controller at D0100000: source n (1-32) is bit 32-n of the lines and of the mask
+	uint32_t irqLines, irqMask;
+	bool irqOff;                   // +0x38 bit 0
+	// The timers at C0020000, 0x20 apart (A to F; E paces the DAC): control, preload, count, and the
+	// part of a tick under way
+	uint32_t timerControl[6], timerCount[6], timerPart[6];
+	uint16_t timerPreload[6];
+	uint32_t timerOverflows[6];    // overflows so far (the DAC's clock counts timer E's)
+	// The DMA unit's channels as they run: where each is, how much is left, and the next buffer a
+	// double-buffered one has been given
+	uint32_t dmaSrc[8], dmaDst[8], dmaLeft[8], dmaNextSrc[8], dmaNextCount[8];
+	uint8_t dmaBusy, dmaNext;      // a bit a channel
+	// The DAC at C00D0000: two channels (A left, B right), each a FIFO of 16 samples taken at half
+	// timer E's rate, alternately
+	int16_t dacFifo[2][16];
+	uint8_t dacFill[2];
+	int16_t dacOut[2];             // what each channel puts out now
+	bool dacStereo;                // channel B on: the right side its own
+	uint32_t dacTicks;             // timer E's overflows already served
+	uint32_t soundPart;            // bus cycles towards the next output sample
+	// The ADC's manual conversions (C00C0004): its control and the value converted
+	uint32_t adcCtrl, adcData;
+	struct SpgSound sound;         // the sound unit at D0400000 (sound.c)
+	// The interrupt controller's FIQs: source n (1-4) is bit 4-n of the lines and of the mask (+0x34)
+	uint32_t fiqLines, fiqMask;
+	// The display controller at D0500000: interrupts let through (+0x188) and raised (+0x18C)
+	uint32_t tvIrqOn, tvIrq;
+	uint32_t ppuBusy;              // bus cycles till the picture unit's frame (started at +0x1F0) is done
+	uint32_t dmaIrqOn;             // the DMA channels that interrupt when done
+	uint32_t line;                 // the line the display is on
+	char uart[128];                // the debug port's line so far
+	uint32_t uartFill;
+	// The picture unit at D0500000: its registers (to +0xFFF), palettes (+0x1000), sprites (+0x2000) and
+	// the sprites' extra words (+0x6000), a 32-bit word each
+	uint32_t ppu[0x2000];
+};
+
+struct GpArm {
+	struct GpArmState s;
+	uint8_t* sdram;
+	uint8_t* spi;                  // the SPI flash, a copy the program can write
+	uint32_t spiSize;
+	const uint8_t* nand;
+	uint32_t nandSize;
+	uint16_t buttons;
+	bool debug;
+	uint32_t warned;               // debug notes already given
+	uint64_t steps;
+	uint32_t frames;               // frames run (for the debug dump)
+	unsigned width, height;        // the picture's size
+	uint16_t adc[8];               // what each ADC channel reads (keys on a resistor ladder)
+	int16_t* sound;                // the frame's sound, as it is made
+	size_t soundFrames, soundMax;
+	unsigned lineWidth, lineHeight;   // the size the picture unit draws at
+	uint16_t line[GPARM_LINE_MAX];    // a line as the picture unit draws it, RGB555 (bit 15 clear)
+};
+
+bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize);
+void gpArmFree(struct GpArm* m);
+void gpArmReset(struct GpArm* m);
+void gpArmButtons(struct GpArm* m, uint16_t buttons);
+size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max);
+void gpArmLoaded(struct GpArm* m);
+
+// sound.c
+uint32_t gpArmSoundGet(struct GpArm* m, uint32_t o);
+void gpArmSoundPut(struct GpArm* m, uint32_t o, uint32_t v);
+void gpArmSoundSample(struct GpArm* m);
+bool gpArmSoundBeat(struct GpArm* m);
+bool gpArmSoundFiq(struct GpArm* m);
+void gpArmSoundReset(struct GpArm* m);
+void gpArmSoundLoaded(struct GpArm* m);
+
+// video.c
+void gpArmPpuSize(const struct GpArm* m, unsigned* w, unsigned* h);
+void gpArmPpuDraw(struct GpArm* m);
+void gpArmPicture(struct GpArm* m, uint32_t* picture);
