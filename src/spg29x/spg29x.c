@@ -141,6 +141,101 @@ static void dmaStart(struct S29* m, unsigned n) {
 	}
 }
 
+// The blending DMA at 0x080D0000: copies, blends or fills 16-bit pixels between two pictures in RAM, all
+// at once. Each picture is linear (a row as wide as the transfer) or a block inside a larger picture.
+enum { IRQ_BLN = 34 };
+// Its copy can also unscramble a program, a 32-bit word at a time: the word's bits fall in eight groups
+// of four, and each group's four bits are replaced through a table of its own. The groups and tables
+// were worked out from one program's scrambled main image, set against its plain boot loader: the two
+// share library code, and the scrambled bits that flip together picked out the groups.
+static const uint8_t blnGroup[8][4] = { { 0, 14, 16, 21 }, { 1, 9, 19, 27 }, { 2, 17, 20, 28 }, { 3, 10, 18, 25 }, { 4, 5, 26, 31 }, { 6, 15, 22, 30 }, { 7, 12, 13, 24 }, { 8, 11, 23, 29 } };
+static const uint8_t blnTable[8][16] = {
+	{  4, 14, 12,  6,  1, 11,  9,  3,  8,  2,  0, 10, 13,  7,  5, 15 },
+	{ 10,  6,  2,  9,  0,  5,  1, 15, 12,  8, 14,  4,  7, 11,  3, 13 },
+	{  8, 12,  9, 13,  5,  7,  1, 11,  6,  3, 15,  0, 10, 14,  4,  2 },
+	{  9,  7,  1,  0,  8, 13, 15,  5, 10,  4, 12, 14,  6,  2,  3, 11 },
+	{  6,  9, 10,  5,  3,  8,  7,  1, 12,  4,  2, 11, 15,  0, 13, 14 },
+	{ 15,  5,  7,  1, 14,  6, 12,  0, 13,  8,  9,  4, 11,  3, 10,  2 },
+	{  6, 15,  4,  9,  8,  0, 14, 10,  2, 12,  3,  1, 11,  7, 13,  5 },
+	{  5, 15,  1,  0, 14, 12,  2,  9,  6,  3,  8, 11,  7, 10, 13,  4 }
+};
+static uint32_t blnUnscramble(uint32_t w) {
+	uint32_t out = 0;
+	for (unsigned g = 0; g < 8; g++) {
+		unsigned c = 0;
+		for (unsigned i = 0; i < 4; i++) c |= ((w >> blnGroup[g][i]) & 1) << i;
+		unsigned const p = blnTable[g][c];
+		for (unsigned i = 0; i < 4; i++) out |= (uint32_t) ((p >> i) & 1) << blnGroup[g][i];
+	}
+	return out;
+}
+// A pixel's address in picture A, B or D (registers +0x30, +0x40, +0x50), or 0 when a block's pixel is
+// outside its picture
+static uint32_t blnAt(const uint32_t* r, unsigned which, uint32_t start, unsigned width, unsigned x, unsigned y) {
+	if (!(r[0x24 / 4] >> (which * 8) & 1)) {
+		return start + 2 * (width * y + x);
+	}
+	static const uint16_t widths[8] = { 256, 320, 512, 640, 1024, 2048, 2048, 2048 };
+	static const uint16_t heights[8] = { 240, 256, 480, 512, 1024, 2048, 2048, 2048 };
+	uint32_t const* const b = &r[(0x30 + which * 0x10) / 4];
+	unsigned const bw = widths[b[2] & 7], bh = heights[(b[2] >> 8) & 7];
+	unsigned const px = x + (b[1] & 0x7FF), py = y + ((b[1] >> 16) & 0x7FF);
+	return px < bw && py < bh ? (b[0] & 0x0FFFFFFF) + 2 * (bw * py + px) : 0;
+}
+static void blnRun(struct S29* m) {
+	uint32_t* const r = m->s.bln;
+	unsigned const op = r[0x14 / 4] & 3, width = r[0x0C / 4] & 0x7FF, height = (r[0x0C / 4] >> 16) & 0x7FF;
+	bool const keyed = r[0x14 / 4] & (1u << 16), argb = r[0x28 / 4] & (1u << 8), alpha = argb && (r[0x28 / 4] & 1);
+	uint32_t const a0 = r[0] & 0x0FFFFFFF, b0 = r[1] & 0x0FFFFFFF, d0 = r[2] & 0x0FFFFFFF;
+	uint16_t const key = (uint16_t) r[0x20 / 4];
+	unsigned const fa = r[0x1C / 4] & 0x3F, fb = (r[0x1C / 4] >> 8) & 0x3F;
+	bool const subtract = r[0x14 / 4] & (1u << 8), unscramble = op == 1 && (r[0x94 / 4] & 1);
+	for (unsigned y = 0; y < height; y++) {
+		for (unsigned x = 0; x < width; x += unscramble ? 2 : 1) {
+			uint32_t const d = blnAt(r, 2, d0, width, x, y);
+			if (!d) continue;
+			if (unscramble) {   // two pixels at a time, no colour key
+				uint32_t const a = blnAt(r, 0, a0, width, x, y);
+				scoreWrite32(m, d, blnUnscramble(a ? scoreRead32(m, a) : 0));
+				continue;
+			}
+			uint16_t v;
+			if (op == 3) {
+				v = (uint16_t) r[0x10 / 4];
+			} else {
+				uint32_t const a = blnAt(r, 0, a0, width, x, y);
+				v = a ? scoreRead16(m, a) : 0;
+			}
+			if (op == 2) {   // per channel, (A × fa ± B × fb) / 64, kept to the channel's bits without a clamp
+				uint32_t const b = blnAt(r, 1, b0, width, x, y);
+				uint16_t w = b ? scoreRead16(m, b) : 0;
+				if (alpha && (v & 0x8000)) v = 0;
+				if (alpha && (w & 0x8000)) w = 0;
+				static const uint8_t shift[2][3] = { { 11, 5, 0 }, { 10, 5, 0 } }, bits[2][3] = { { 5, 6, 5 }, { 5, 5, 5 } };
+				uint16_t out = 0;
+				for (unsigned c = 0; c < 3; c++) {
+					unsigned const mask = (1u << bits[argb][c]) - 1, ca = (v >> shift[argb][c]) & mask, cb = (w >> shift[argb][c]) & mask;
+					int const t = ((int) (ca * fa) + (subtract ? -1 : 1) * (int) (cb * fb)) >> 6;
+					out |= (uint16_t) (((unsigned) t & mask) << shift[argb][c]);
+				}
+				scoreWrite16(m, d, out);
+				continue;
+			}
+			if ((keyed && v == key) || (alpha && (v & 0x8000))) {
+				if (op == 3) goto done;   // a rejected fill writes nothing at all
+				continue;
+			}
+			scoreWrite16(m, d, v);
+		}
+	}
+done:
+	r[0x14 / 4] &= ~(1u << 24);
+	r[0x18 / 4] &= ~(1u << 8);
+	if (r[0x18 / 4] & (1u << 16)) {
+		raise(m, IRQ_BLN);
+	}
+}
+
 // Timers. Each counts at 27 MHz / (D + 1), or at 32.768 kHz, from its preload to 0xFFFF, then
 // reloads and may raise the shared timer interrupt.
 static void timerCount(struct S29* m, struct S29Timer* t, uint32_t ticks) {
@@ -354,8 +449,34 @@ static void padLines(struct S29* m, uint8_t was, uint8_t now) {
 	if (now & ~was & 2) m->s.codePad = padCode(m);
 	else if (now & ~was & 1) m->s.codePad = (uint8_t) (m->s.codePad << 1 | 1);
 }
+// The mat's pads: the pin each pulls low, and the buttons standing for it. The program reads them as two
+// sets of eight (one a player) and a few more. The menus' four were found by what they do; the other
+// pads' places on the mat are a guess. Player 2's set isn't wired to anything.
+struct MatPad {
+	uint16_t at;   // the input register's byte offset in the GPIO block
+	uint8_t bit;
+	uint16_t button;
+};
+static const struct MatPad matPads[] = {
+	{ 0x64, 3, PLUG_LEFT | PLUG_UP }, { 0x65, 2, PLUG_RIGHT | PLUG_DOWN },   // the menus' previous and next
+	{ 0x65, 1, PLUG_A | PLUG_START }, { 0x64, 2, PLUG_B },                    // their Start and Back
+	{ 0x65, 3, PLUG_X }, { 0x64, 4, PLUG_Y }, { 0x64, 5, PLUG_L }, { 0x65, 0, PLUG_R },
+	{ 0x133, 1, PLUG_SELECT },
+};
+static uint8_t matByte(const struct S29* m, uint32_t o) {
+	uint8_t v = 0xFF;
+	for (unsigned i = 0; i < sizeof matPads / sizeof *matPads; i++) {
+		if (matPads[i].at == o && (m->buttons & matPads[i].button)) v &= (uint8_t) ~(1u << matPads[i].bit);
+	}
+	return v;
+}
 static uint8_t gpioByte(struct S29* m, uint32_t o) {
 	uint8_t const* const g = m->s.gpio;
+	if (m->mat && ((o >= 0x64 && o < 0x66) || o == 0x78 || (o >= 0x130 && o < 0x134) || (o >= 0x140 && o < 0x144))) {
+		uint8_t v = matByte(m, o);
+		if (o == 0x64) v = (uint8_t) ((v & ~1) | (g[0x14] & g[0x18] & 1));   // pin 0 isn't a pad
+		return v;
+	}
 	for (unsigned i = 0; i < sizeof ports / sizeof *ports; i++) {
 		struct GpioPort const* const p = &ports[i];
 		if (o >= p->in && o < p->in + p->bytes) {
@@ -742,6 +863,9 @@ static uint32_t ioReadInner(struct S29* m, uint32_t a) {
 	if (a >= 0x08080000 && a < 0x08080088) {
 		return s->dma[(a & 0xFF) / 4];
 	}
+	if (a >= 0x080D0000 && a < 0x080D00A0) {
+		return s->bln[(a & 0xFF) / 4];
+	}
 	switch (a) {
 	case 0x08030000: return s->tve;
 	case 0x08030040: return s->tveIrq[0];
@@ -906,6 +1030,20 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 		case 0x20: s->intMask = intBits(s->intMask, (intWord(s->intMask, false) & ~mask) | (v & mask), false); intScan(m); break;
 		case 0x24: s->intMask = intBits(s->intMask, (intWord(s->intMask, true) & ~mask) | (v & mask), true); intScan(m); break;
 		}
+		return;
+	}
+	if (a >= 0x080D0000 && a < 0x080D00A0) {
+		unsigned const i = (a & 0xFF) / 4;
+		if (i == 0x18 / 4) {   // IRQ control: bit 24 written as 1 clears the status and lowers the line
+			merge(&s->bln[i], v & ~(1u << 24), mask & ~(1u << 24));
+			if (v & mask & (1u << 24)) {
+				s->bln[i] &= ~(1u << 8);
+				lower(m, IRQ_BLN);
+			}
+			return;
+		}
+		merge(&s->bln[i], v, mask);
+		if (i == 0x14 / 4 && (s->bln[i] & (1u << 24))) blnRun(m);
 		return;
 	}
 	if (a >= 0x08080000 && a < 0x08080088) {
@@ -1733,7 +1871,8 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, uint8_t* nand,
 		m->eepromB = (uint16_t) eepromSize;
 		memcpy(m->s.eeprom.data, eeprom, eepromSize);
 	}
-	m->shiftPad = m->nandSize == 0x8400000 && !m->eepromB;   // the one board with a 128 MB flash and no save chip
+	m->shiftPad = m->nandSize == 0x8400000 && !m->eepromB;
+	m->mat = m->nandSize == 0x21000000;   // the one board with a 512 MB flash   // the one board with a 128 MB flash and no save chip
 	if (m->debug && getenv("SPG29X_EEPROM")) {   // debug runs can keep it in a file
 		FILE* const f = fopen(getenv("SPG29X_EEPROM"), "rb");
 		if (f) {

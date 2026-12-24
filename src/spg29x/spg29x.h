@@ -59,6 +59,7 @@ struct S29State {
 	uint64_t intPending, intMask, intDelivered;   // the interrupt controller's, by vector
 	uint32_t tveIrq[2];   // vblank interrupt enables and status
 	uint32_t dma[0x22];   // APB DMA's registers, by word
+	uint32_t bln[0x28];   // the blending DMA's registers, 0x080D0000 on, by word
 	uint32_t line, frame;
 	uint32_t random;
 	struct SpgSound sound;   // the sound unit (sound.c)
@@ -92,6 +93,7 @@ struct S29 {
 	uint32_t ftlStart;   // a dump saved in logical order: the first page of its file area (0 = none)
 	bool codePads;   // pads on port I: pin 1 latches, pin 0 clocks, pins 2 and 3 give each its button code
 	bool i2cBytes;   // the I2C master is driven a byte at a time (start, bytes, stop)
+	bool mat;   // a fitness mat's pads on ports A and G and two more input bits, pulled up, low while pressed
 	bool shiftPad;   // eight buttons behind a shift register: port +0x34 pin 2 latches, pin 1 clocks, pin 0 reads
 	uint16_t eepromB;   // an EEPROM on port pins +0x24 (its size), from the set's dump
 	uint32_t gpioLow;   // port A pins tied low on the board
