@@ -349,10 +349,11 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 			if (i == 6 && m->eepromB) return (uint8_t) ((g[p->out + k] & en) | (g[p->up + k] & ~en) | (~en & 1));   // pin 0: the battery is good
 			bool const eeprom = i == 6 && m->i2cBytes;
 			// The other board that has one: data on pin 9 of the port at +0x24, clock on pin 6. Its buttons
-			// pull the other pins low (pins 0 and 5 choose, 3 confirms, 4 goes back; pins 1 and 2 are read as a
-			// pair, taken as a lever's two ways, and 7 and 8 are a guess); the board pulls the port up. With them all low it starts its factory test.
+			// pull the other pins low: 0 and 5 choose, 3 confirms, 4 goes back. The levers have two steps
+			// each: pin 2 brakes and pins 1 and 2 brake harder, pin 8 drives and pins 7 and 8 drive harder.
+			// The board pulls the port up. With them all low it starts its factory test.
 			if (i == 7 && m->eepromB) {
-				static const uint16_t held[2][8] = { { PLUG_LEFT, PLUG_UP, PLUG_DOWN, PLUG_A, PLUG_B, PLUG_RIGHT, 0, PLUG_START }, { PLUG_SELECT } };
+				static const uint16_t held[2][8] = { { PLUG_LEFT, PLUG_L, PLUG_DOWN | PLUG_L, PLUG_A, PLUG_B, PLUG_RIGHT, 0, PLUG_R }, { PLUG_UP | PLUG_R } };
 				uint8_t v = (uint8_t) ((g[0x24 + k] & en) | ~en);
 				for (unsigned b = 0; b < 8; b++) {
 					if (m->buttons & held[k][b] & (en >> b & 1 ? 0 : 0xFFFF)) v &= (uint8_t) ~(1u << b);
@@ -1168,13 +1169,13 @@ static void drawLayer(struct S29* m, unsigned n) {
 	}
 	unsigned const bpp = ((attr & 3) + 1) * 2, tw = 8u << ((attr >> 4) & 3), th = 8u << ((attr >> 6) & 3);
 	unsigned const bank = ((attr >> 8) & 31) * 16;
-	// The map is as wide as the next power of two past the picture, and wraps round when it scrolls
-	unsigned const mapWidth = m->width > 512 ? 1024 : 512, perRow = mapWidth / tw;
+	// The map is as wide and as high as the next powers of two past the picture, and wraps round both ways
+	// when it scrolls (one program leaves a layer at line 255 to show it from the top)
+	unsigned const mapWidth = m->width > 512 ? 1024 : 512, mapHeight = m->height > 256 ? 512 : 256, perRow = mapWidth / tw;
 	uint32_t const tileBytes = tw * th * bpp / 8, rowBytes = tw * bpp / 8;
 	for (int y = 0; y < h; y++) {
-		int const v = y + sy;
-		if (v < 0) continue;
-		unsigned const mapRow = single ? 0 : (unsigned) v / th, cy = (unsigned) v % th;
+		unsigned const v = (unsigned) (y + sy) & (mapHeight - 1);
+		unsigned const mapRow = single ? 0 : v / th, cy = v % th;
 		for (int x = 0; x < w; x++) {
 			unsigned const u = (unsigned) (x + sx) & (mapWidth - 1);
 			unsigned const col = u / tw, cx = u % tw;
@@ -1203,8 +1204,10 @@ static void drawSprite(struct S29* m, unsigned i) {
 		return;
 	}
 	uint32_t const number = w0 & 0xFFFF;
-	// Six high bits all set are the sign of an x left of the screen, as one program writes it, not flags
-	bool const direct = (w0 & (1u << 26)) && w0 >> 26 != 0x3F, rgb565 = direct && (w0 & (1u << 27));
+	// One program writes x as a signed 16-bit number, past both ends of the ten bits used here, so the high
+	// bits alone don't mean direct colour. Its sprites always name a palette depth; the program that does
+	// use direct colour leaves that field 0. Inferred from those two programs, not from documentation.
+	bool const direct = (w0 & (1u << 26)) && !(w1 & 3), rgb565 = direct && (w0 & (1u << 27));
 	unsigned const bpp = direct ? 16 : ((w1 & 3) + 1) * 2, sw = 8u << ((w1 >> 4) & 3), sh = 8u << ((w1 >> 6) & 3);
 	unsigned const bank = ((w1 >> 8) & 31) * 16;
 	bool const fx = w1 & 4, fy = w1 & 8;
