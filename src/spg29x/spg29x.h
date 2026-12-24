@@ -30,6 +30,7 @@ struct S29Timer {
 struct S29State {
 	struct Score cpu;
 	uint8_t sram[0x4000];
+	uint8_t padShift;   // the shift register of a board with shiftPad
 	uint8_t ldm[0x2000];   // the CPU's local memory
 	uint32_t ppu[0x40];
 	uint32_t charPalette[512], spritePalette[512], hOffset[512], vOffset[512], spriteRam[1024];
@@ -91,6 +92,7 @@ struct S29 {
 	uint32_t ftlStart;   // a dump saved in logical order: the first page of its file area (0 = none)
 	bool codePads;   // pads on port I: pin 1 latches, pin 0 clocks, pins 2 and 3 give each its button code
 	bool i2cBytes;   // the I2C master is driven a byte at a time (start, bytes, stop)
+	bool shiftPad;   // eight buttons behind a shift register: port +0x34 pin 2 latches, pin 1 clocks, pin 0 reads
 	uint16_t eepromB;   // an EEPROM on port pins +0x24 (its size), from the set's dump
 	uint32_t gpioLow;   // port A pins tied low on the board
 	uint8_t gpioLowG;   // and those of the port read at +0x78

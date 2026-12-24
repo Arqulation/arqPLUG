@@ -367,6 +367,8 @@ static uint8_t gpioByte(struct S29* m, uint32_t o) {
 			// the pin's output on (the programs leave it on and write 1 to let go). The board pulls it up.
 			if (i == 6 && m->codePads) return (uint8_t) ((g[p->out + k] & en & 3) | (m->s.codePad >> 7) << 2 | 8);   // the second pad idle
 			if (i == 6 && m->eepromB) return (uint8_t) ((g[p->out + k] & en) | (g[p->up + k] & ~en) | (~en & 1));   // pin 0: the battery is good
+			// The shift register's next button (low while held) on pin 0, and pin 4 high: the battery is good
+			if (i == 2 && m->shiftPad) return (uint8_t) ((((g[p->out] & en) | (g[p->up] & ~en)) & ~1) | 0x10 | m->s.padShift >> 7);
 			bool const eeprom = i == 6 && m->i2cBytes;
 			// The other board that has one: data on pin 9 of the port at +0x24, clock on pin 6. Its buttons
 			// pull the other pins low: 0 and 5 choose, 3 confirms, 4 goes back. The levers have two steps
@@ -825,11 +827,24 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 		return;
 	}
 	if (a >= 0x08200000 && a < 0x08200150) {
-		uint8_t const was = s->gpio[0x48];
+		uint8_t const was = s->gpio[0x48], was34 = s->gpio[0x34];
 		for (unsigned k = 0; k < 4; k++) {
 			if (mask & (0xFFu << (k * 8))) s->gpio[(a & 0x1FF) + k] = (uint8_t) (v >> (k * 8));
 		}
 		if (m->codePads) padLines(m, was, s->gpio[0x48]);
+		if (m->shiftPad && (a & 0x1FC) == 0x34) {
+			// The first button out is the program's bit 7. Each was found by what it does in the menus: A
+			// confirms and B goes back; what Start and Select stand for isn't known
+			static const uint16_t held[8] = { PLUG_RIGHT, PLUG_LEFT, PLUG_DOWN, PLUG_UP, PLUG_START, PLUG_B, PLUG_SELECT, PLUG_A };
+			if (s->gpio[0x34] & 4) {
+				s->padShift = 0xFF;
+				for (unsigned b = 0; b < 8; b++) {
+					if (m->buttons & held[b]) s->padShift &= (uint8_t) ~(1u << b);
+				}
+			} else if (s->gpio[0x34] & ~was34 & 2) {
+				s->padShift = (uint8_t) (s->padShift << 1 | 1);
+			}
+		}
 		if (m->eepromB && (a & 0x1FC) == 0x24) {
 			i2cMemLines(&s->eeprom, !(s->gpio[0x26] & 0x40) || (s->gpio[0x24] & 0x40), !(s->gpio[0x27] & 2) || (s->gpio[0x25] & 2));
 		}
@@ -1718,6 +1733,7 @@ bool s29Init(struct S29* m, const uint8_t* bios, size_t biosSize, uint8_t* nand,
 		m->eepromB = (uint16_t) eepromSize;
 		memcpy(m->s.eeprom.data, eeprom, eepromSize);
 	}
+	m->shiftPad = m->nandSize == 0x8400000 && !m->eepromB;   // the one board with a 128 MB flash and no save chip
 	if (m->debug && getenv("SPG29X_EEPROM")) {   // debug runs can keep it in a file
 		FILE* const f = fopen(getenv("SPG29X_EEPROM"), "rb");
 		if (f) {
