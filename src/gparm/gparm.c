@@ -306,6 +306,8 @@ static uint32_t ppuRead(struct GpArm* m, uint32_t a) {
 	case 0x188: return m->s.tvIrqOn;
 	case 0x0E0: return m->s.line;
 	case 0x1F0: return (m->s.ppu[off / 4] & ~0xE001u) | 0xA000 | (m->s.ppuBusy ? 1 : 0);   // TV and panel updated
+	case 0x320: case 0x324: case 0x328: case 0x32C: case 0x330:
+		return gpArmSpriteWords(m, (off - 0x320) / 4);
 	default: return m->s.ppu[off / 4];
 	}
 }
@@ -349,6 +351,11 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		case 0x10: v = m->s.timerCount[t]; break;
 		default: break;
 		}
+	}
+	if (a >= 0xC0000000 && a < 0xC0000100 && (a & 0x1F) == 0) {
+		// A port's pins: outputs read back what they drive, inputs with nothing on them their pull,
+		// which the data register chooses (as on the SPG2xx)
+		v = *regAt(m, a + 4);
 	}
 	switch (a) {
 	case 0xD000003C: v = 0xFFFFFFFF; break;   // (a status the boot code waits on: ready)

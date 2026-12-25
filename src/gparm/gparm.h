@@ -114,4 +114,5 @@ void gpArmSoundLoaded(struct GpArm* m);
 // video.c
 void gpArmPpuSize(const struct GpArm* m, unsigned* w, unsigned* h);
 void gpArmPpuDraw(struct GpArm* m);
+uint16_t gpArmSpriteWords(const struct GpArm* m, unsigned word);
 void gpArmPicture(struct GpArm* m, uint32_t* picture);
