@@ -79,7 +79,37 @@ static void timeBaseBeat(struct GpArm* m) {
 	if (raised) timeBaseIrqUpdate(m);
 }
 
+// The clock chip some boards have on port C, a PCF8563 (device byte A2): registers 2 to 8 are the seconds, minutes,
+// hours, day, weekday, month and year, in BCD. A second further:
+static uint8_t bcdNext(uint8_t v) {
+	return (uint8_t) ((v & 15) == 9 ? (v & 0xF0) + 0x10 : v + 1);
+}
+
+static void clockSecond(struct GpArm* m) {
+	static uint8_t const days[] = { 0x31, 0x28, 0x31, 0x30, 0x31, 0x30, 0x31, 0x31, 0x30, 0x31, 0x30, 0x31 };
+	uint8_t* const r = m->s.clock.data;
+	if (r[0] & 0x20) return;   // stopped, to be set
+	if ((r[2] & 0x7F) < 0x59) { r[2] = bcdNext(r[2] & 0x7F) | (r[2] & 0x80); return; }
+	r[2] &= 0x80;   // (bit 7: the time isn't to be trusted, set as the chip gets its power)
+	if ((r[3] & 0x7F) < 0x59) { r[3] = bcdNext(r[3] & 0x7F); return; }
+	r[3] = 0;
+	if ((r[4] & 0x3F) < 0x23) { r[4] = bcdNext(r[4] & 0x3F); return; }
+	r[4] = 0;
+	r[6] = (r[6] & 7) < 6 ? (r[6] & 7) + 1 : 0;
+	unsigned const month = (r[7] >> 4 & 1) * 10u + (r[7] & 15), year = (r[8] >> 4) * 10u + (r[8] & 15);
+	uint8_t const last = month == 2 && !(year & 3) ? 0x29 : days[month >= 1 && month <= 12 ? month - 1 : 0];
+	if ((r[5] & 0x3F) < last) { r[5] = bcdNext(r[5] & 0x3F); return; }
+	r[5] = 1;
+	if ((r[7] & 0x1F) < 0x12) { r[7] = bcdNext(r[7] & 0x1F) | (r[7] & 0x80); return; }
+	r[7] = 1 | (r[7] & 0x80);
+	r[8] = r[8] < 0x99 ? bcdNext(r[8]) : 0;
+}
+
 static void rtcBeat(struct GpArm* m) {
+	if (m->clockChip) {   // nothing drives the clock inside
+		if (!(++m->s.clockPart & 2047)) clockSecond(m);
+		return;
+	}
 	uint32_t const beats = ++m->s.rtcBeats;
 	timeBaseBeat(m);
 	uint32_t const ctrl = *regAt(m, 0xC0040050);
@@ -550,8 +580,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		v = *regAt(m, a + 4);
 		if (a == 0xC0000040 && !m->s.sensor.out) v &= ~0x40u;   // the motion sensor holding its data line low
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
-		if (a == 0xC0000040 && m->nand && !m->s.eeprom.out) v &= ~2u;   // the settings chip holding its data line low
-		else if (a == 0xC0000040 && m->nand && m->s.eeprom.phase && !(*regAt(m, 0xC0000048) & 2)) v |= 2;
+		if (a == 0xC0000040 && m->nand && (!m->s.eeprom.out || !m->s.clock.out)) v &= ~m->busData;   // the settings or clock chip holding the data line low
+		else if (a == 0xC0000040 && m->nand && (m->s.eeprom.phase || m->s.clock.phase) && !(*regAt(m, 0xC0000048) & m->busData)) v |= m->busData;
 		if (m->nand && (m->s.powerKey || (m->buttons & PLUG_START))) {   // the power key, low when held, on some boards:
 			if (a == 0xC0000040) v &= ~0x400u;   // on port C
 			if (a == 0xC00000A0) v &= ~4u;       // on port F
@@ -755,9 +785,10 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		return;
 	}
 	*r = v;
-	if (m->nand && (a == 0xC0000040 || a == 0xC0000044 || a == 0xC0000048)) {   // the settings chip: pin 1 its data, pin 2 its clock
+	if (m->nand && (a == 0xC0000040 || a == 0xC0000044 || a == 0xC0000048)) {   // the settings chip's bus: pin 1 the data, pin 2 the clock, or turned round
 		uint32_t const pins = *regAt(m, 0xC0000044) | ~*regAt(m, 0xC0000048);   // high unless driven low
-		i2cMemLines(&m->s.eeprom, pins & 4, pins & 2);
+		i2cMemLines(&m->s.eeprom, pins & m->busClock, pins & m->busData);
+		if (m->clockChip) i2cChipLines(&m->s.clock, 0xA2, pins & m->busClock, pins & m->busData);
 	}
 	if (a == 0xC0000044 || a == 0xC0000048) gpArmSensorPins(m, *regAt(m, 0xC0000044), *regAt(m, 0xC0000048));
 	if (a == 0xC0080008) {   // a byte out of the SPI port, its answer into the FIFO
@@ -912,8 +943,11 @@ static void nandEccFind(struct GpArm* m) {
 	m->ecc = NULL;
 }
 
-bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize) {
+bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned) {
 	memset(m, 0, sizeof *m);
+	m->clockChip = clockChip;
+	m->busData = busTurned ? 4 : 2;
+	m->busClock = busTurned ? 2 : 4;
 	m->sdram = calloc(1, GPARM_SDRAM);
 	if (!m->sdram) return false;
 	m->spi = spiSize ? malloc(spiSize) : NULL;
@@ -956,6 +990,10 @@ void gpArmReset(struct GpArm* m) {
 	if (m->nandPool) memset(m->nandPool, 0, m->nandPoolSize);
 	i2cMemReset(&m->s.eeprom, 256);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // blank: no set has a dump of one
+	i2cMemReset(&m->s.clock, 256);
+	m->s.clock.data[2] = 0x80;   // just powered: the first of January 2000, not to be trusted
+	m->s.clock.data[5] = m->s.clock.data[7] = 1;
+	m->s.clock.data[6] = 6;
 	uint32_t start = 0;
 	if (m->spi && m->spiSize > 0x1000 && !memcmp(m->spi, "GPNV", 4)) {
 		// The later chips' header: the first stage after 0x800 bytes of it, its size at 0x10 and where it
@@ -980,7 +1018,7 @@ void gpArmReset(struct GpArm* m) {
 		// the first stage, copied without its spare bytes to 0 as the boot ROM would; the stage reads the
 		// rest itself. Two blocks, as the copies are spaced on some boards
 		unsigned const stride = m->nandPage + m->nandSpare, block = 64 * stride;
-		m->s.powerKey = 150;   // long enough for all of them, and short of the 180 to 210 that one takes for switching off
+		m->s.powerKey = 150;   // long enough for all of them
 		for (unsigned b = 0; b < 64 && (b + 1) * block <= m->nandSize; b++) {
 			uint8_t const* const p = m->nand + b * block;
 			if (!(p[0] == 0x18 && p[1] == 0xF0 && p[2] == 0x9F && p[3] == 0xE5 && p[16] == 0x18)) continue;
@@ -1130,6 +1168,7 @@ void gpArmLoaded(struct GpArm* m) {
 	if (s->uartFill >= sizeof s->uart) s->uartFill = 0;
 	s->sensor.device &= 1;
 	i2cMemLoaded(&s->eeprom);
+	i2cMemLoaded(&s->clock);
 	if (s->panel.shownX + s->panel.shownW > GPARM_PANEL || s->panel.shownY + s->panel.shownH > GPARM_PANEL) s->panel.shownW = 0;
 	gpArmSoundLoaded(m);
 	gparm_stepReset(m);

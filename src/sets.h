@@ -201,6 +201,8 @@ enum PlugPortChip {
 	PLUG_CHIP_CHECK = 1 << 7, // a chip on port A that has to answer before the buttons count
 	PLUG_CHIP_CAMERA = 1 << 8, // a camera, whose moving parts the video chip marks
 	PLUG_CHIP_VOICE = 1 << 9, // a chip on the UART that hears spoken words: buttons A, B, X, Y, L, R say them
+	PLUG_CHIP_CLOCK = 1 << 10, // GeneralPlus ARM: a clock chip of its own, and no crystal for the one inside
+	PLUG_CHIP_BUS_TURNED = 1 << 11, // and its bus has the clock on port C pin 1, the data on 2
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

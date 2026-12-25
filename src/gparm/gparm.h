@@ -107,6 +107,8 @@ struct GpArmState {
 	uint32_t ppu[0x2000];
 	struct GpArmSensor sensor;
 	struct I2cMem eeprom;            // the NAND boards' settings chip, on port C
+	struct I2cMem clock;             // some boards' clock chip, on the same two pins
+	uint32_t clockPart;              // 2048ths into its second
 	struct GpArmPanel panel;
 	uint32_t rtcStatus, rtcPart, rtcBeats;   // the real-time clock's interrupts raised, and its 2048 Hz beat
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
@@ -127,6 +129,8 @@ struct GpArm {
 	unsigned nandPage, nandSpare;   // the data and spare bytes of a page, from the dump's size
 	uint16_t buttons;
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)
+	uint32_t busData, busClock;    // port C's pins for the settings and clock chips' bus
+	bool clockChip;                // it has a clock chip, and no 32768 Hz crystal for the clock inside
 	bool debug;
 	uint32_t warned;               // debug notes already given
 	uint64_t steps;
@@ -139,7 +143,7 @@ struct GpArm {
 	uint16_t line[GPARM_LINE_MAX];    // a line as the picture unit draws it, RGB555 (bit 15 clear)
 };
 
-bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize);
+bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned);
 void gpArmFree(struct GpArm* m);
 void gpArmReset(struct GpArm* m);
 void gpArmButtons(struct GpArm* m, uint16_t buttons);

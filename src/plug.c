@@ -272,7 +272,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "the set has no flash");
 		}
 		p->gparm = malloc(sizeof *p->gparm);
-		if (!p->gparm || !gpArmInit(p->gparm, spi->size ? spi->data : NULL, spi->size, nand->size ? nand->data : NULL, nand->size)) {
+		if (!p->gparm || !gpArmInit(p->gparm, spi->size ? spi->data : NULL, spi->size, nand->size ? nand->data : NULL, nand->size,
+		                                p->game.set->portChip & PLUG_CHIP_CLOCK, p->game.set->portChip & PLUG_CHIP_BUS_TURNED)) {
 			free(p->gparm);
 			p->gparm = NULL;
 			return loadFail(p, "out of memory");
