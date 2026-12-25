@@ -14,7 +14,7 @@
 
 enum {
 	P_BLEND = 0xA8, P_FADE = 0xC0, P_PAL_CTRL = 0xE8, P_TV_CTRL = 0xF0, P_SPRITE_CTRL = 0x108, P_TFT_CTRL = 0x140,
-	P_FBI = 0x1E0, P_FBO = 0x1E8, P_ENABLE = 0x1FC, P_TFT_FBI = 0x33C, P_FREE_SIZE = 0x36C,
+	P_FBI = 0x1E0, P_FBO = 0x1E8, P_MISC = 0x1F8, P_ENABLE = 0x1FC, P_TFT_FBI = 0x33C, P_FREE_SIZE = 0x36C,
 	P_SPRITE_SEGMENT = 0x88,
 };
 
@@ -67,6 +67,13 @@ static uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
 	return r;
 }
 
+// A colour of the palette's 2048 (four banks of 512): two to a word, or with MISC bit 15 one to a word
+// in its low half, 256 a bank. (That bit isn't documented; the sets that set it fill their palettes so)
+static inline uint16_t colour(const struct GpArm* m, unsigned i) {
+	if (m->s.ppu[P_MISC / 4] & 0x8000) return (uint16_t) m->s.ppu[0x1000 / 4 + (i >> 9) * 256 + (i & 0xFF)];
+	return (uint16_t) (m->s.ppu[0x1000 / 4 + i / 2] >> (i & 1) * 16);
+}
+
 // A row of a tile or sprite: w pixels of bpp bits from the byte at addr on, top bit first, onto the line
 // from x on (wrapping at wrap), through the palette from base
 static void strip(struct GpArm* m, int x, unsigned w, uint32_t addr, unsigned bpp, bool flipX, unsigned base,
@@ -83,7 +90,7 @@ static void strip(struct GpArm* m, int x, unsigned w, uint32_t addr, unsigned bp
 		unsigned const at = (unsigned) (x + (int) (flipX ? w - 1 - i : i)) & wrap;
 		if (at >= m->lineWidth) continue;
 		unsigned const i = (base + pixel) & 0x7FF;
-		uint16_t const rgb = (uint16_t) (m->s.ppu[0x1000 / 4 + i / 2] >> (i & 1) * 16);
+		uint16_t const rgb = colour(m, i);
 		if (rgb & 0x8000) continue;
 		uint16_t* const to = &m->line[at];
 		*to = blend && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
@@ -209,7 +216,7 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 		unsigned tx = (unsigned) ((x - left) * (int) w / (right - left));
 		if (attr & 4) tx = w - 1 - tx;
 		unsigned const i = (base + pixelAt(m, row, bpp, tx)) & 0x7FF;
-		uint16_t const rgb = (uint16_t) (m->s.ppu[0x1000 / 4 + i / 2] >> (i & 1) * 16);
+		uint16_t const rgb = colour(m, i);
 		if (rgb & 0x8000) continue;
 		uint16_t* const to = &m->line[x];
 		*to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;

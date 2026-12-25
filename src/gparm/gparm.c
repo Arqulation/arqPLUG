@@ -401,6 +401,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	case 0xD0900150: v = nandByte(m); break;
 	case 0xD0900160: v = 0; break;   // BCH: no errors (the dumps are clean)
 	case 0xD000003C: v = 0xFFFFFFFF; break;   // (a status the boot code waits on: ready)
+	case 0xD0100000: v = m->s.irqLines; break;   // the IRQ sources raised, masked or not
+	case 0xD0100004: v = m->s.fiqLines; break;
 	case 0xD0100028: {   // the IRQ source to serve: the lowest numbered of those raised and let through
 		uint32_t const p = m->s.irqLines & ~m->s.irqMask;
 		v = p ? (uint32_t) __builtin_clz(p) + 1 : 0;
