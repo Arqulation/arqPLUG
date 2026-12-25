@@ -734,6 +734,10 @@ TOUCH_CHIPS = {"jakks_tvtouch_state"}
 # crystal for the clock inside: their programs move the system tick from that clock to a timer, and only start
 # if it never ran before that. One board has the bus's two lines the other way round (2048)
 CLOCK_CHIPS = {"pokepeac": 1024 + 2048, "rotom2": 1024}
+# Those that try an SD card for minutes before they start, and get a blank one
+CARDS = {"jpad", "jpaddp", "segdis16", "smatomo"}
+# Those held upright whose screen is mounted on its side
+ON_THEIR_SIDE = {"jpad", "jpaddp", "smatomo"}
 
 # Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
 # state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and
@@ -915,7 +919,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
 				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
 				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0))

@@ -274,6 +274,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		p->gparm = malloc(sizeof *p->gparm);
 		if (!p->gparm || !gpArmInit(p->gparm, spi->size ? spi->data : NULL, spi->size, nand->size ? nand->data : NULL, nand->size,
 		                                p->game.set->portChip & PLUG_CHIP_CLOCK, p->game.set->portChip & PLUG_CHIP_BUS_TURNED,
+		                                p->game.set->portChip & PLUG_CHIP_CARD, p->game.set->portChip & PLUG_CHIP_ON_ITS_SIDE,
 		                                p->game.set->pen ? &plugPens[p->game.set->pen] : NULL)) {
 			free(p->gparm);
 			p->gparm = NULL;
@@ -559,7 +560,8 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
-	       (p->trk ? sizeof p->trk->s : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize : 0);
+	       (p->trk ? sizeof p->trk->s : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
+	                                                                    + (p->gparm->card ? sizeof *p->gparm->card : 0) : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -620,6 +622,7 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 		uint8_t* const flash = data + STATE_SIZE + sizeof p->gparm->s + GPARM_SDRAM;
 		if (p->gparm->spi) memcpy(flash, p->gparm->spi, p->gparm->spiSize);
 		if (p->gparm->nandPool) memcpy(flash + p->gparm->spiSize, p->gparm->nandPool, p->gparm->nandPoolSize);
+		if (p->gparm->card) memcpy(flash + p->gparm->spiSize + p->gparm->nandPoolSize, p->gparm->card, sizeof *p->gparm->card);
 	}
 }
 
@@ -673,6 +676,7 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 		uint8_t const* const flash = data + STATE_SIZE + sizeof p->gparm->s + GPARM_SDRAM;
 		if (p->gparm->spi) memcpy(p->gparm->spi, flash, p->gparm->spiSize);
 		if (p->gparm->nandPool) memcpy(p->gparm->nandPool, flash + p->gparm->spiSize, p->gparm->nandPoolSize);
+		if (p->gparm->card) memcpy(p->gparm->card, flash + p->gparm->spiSize + p->gparm->nandPoolSize, sizeof *p->gparm->card);
 		gpArmLoaded(p->gparm);
 	}
 	if (p->s29) {

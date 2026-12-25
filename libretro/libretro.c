@@ -157,6 +157,8 @@ static void describeButtons(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
 }
 
+static unsigned shownWidth, shownHeight;   // the picture's size as the frontend last heard it
+
 void retro_run(void) {
 	input_poll_cb();
 	uint16_t held = 0;
@@ -177,11 +179,19 @@ void retro_run(void) {
 	if (plug.soundFrames) {
 		audio_batch_cb(plug.sound, plug.soundFrames);
 	}
+	if (plug.gparm && (plug.width != shownWidth || plug.height != shownHeight)) {
+		// These units' panels have square pixels, upright or wide, and their programs choose the size
+		shownWidth = plug.width;
+		shownHeight = plug.height;
+		struct retro_game_geometry shape = { plug.width, plug.height, PLUG_MAX_WIDTH, PLUG_MAX_HEIGHT, (float) plug.width / (float) plug.height };
+		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &shape);
+	}
 	video_cb(plug.picture, plug.width, plug.height, plug.width * sizeof(uint32_t));
 }
 
 bool retro_load_game(const struct retro_game_info* game) {
 	loaded = false;
+	shownWidth = shownHeight = 0;
 	if (!game || !game->path) {
 		return false;
 	}

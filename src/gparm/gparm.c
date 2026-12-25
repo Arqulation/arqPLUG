@@ -621,7 +621,16 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	case 0xD0100034: v = m->s.fiqMask; break;
 	case 0xC0040054: v = m->s.rtcStatus; break;
 	case 0xC004005C: v = 0; break;   // the clock's registers written: never busy
-	case 0xC00A0014: case 0xC00B0014: v = 0x03CC; break;   // SD controllers: no card; every wait ends at once, timed out
+	case 0xC00A0004: case 0xC00A0010:
+		if (m->card) v = sdRegRead(m->card, a & 0x1F);
+		break;
+	case 0xC00A0014:
+		if (m->card) {
+			v = sdRegRead(m->card, a & 0x1F);
+			break;
+		}
+		// fall through
+	case 0xC00B0014: v = 0x03CC; break;   // SD controllers: no card; every wait ends at once, timed out
 	case 0xC00C0004: v = m->s.adcCtrl; break;
 	case 0xC00C0008: v = m->s.adcData; break;
 	case 0xC00D0008: case 0xC00D0028: v = (v & ~0x8000u) | (m->s.dacFill[(a >> 5) & 1] >= 16 ? 0x8000 : 0); break;
@@ -669,6 +678,11 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		default: break;
 		}
 		*r = v;
+		return;
+	}
+	if ((a & 0xFFFFFFE0) == 0xC00A0000) {   // the SD card controller: a command and a stop are done at once
+		if (m->card) sdRegWrite(m->card, a & 0x1F, v);
+		*r = a == 0xC00A0008 ? v & ~0xC0u : v;
 		return;
 	}
 	if (a == 0xC0060000 && m->debug) {   // the debug port: a byte out, shown a line at a time
@@ -954,10 +968,12 @@ static void nandEccFind(struct GpArm* m) {
 }
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               const struct PlugPen* pen) {
+               bool card, bool onItsSide, const struct PlugPen* pen) {
 	memset(m, 0, sizeof *m);
 	m->clockChip = clockChip;
 	m->pen = pen;
+	if (card && !(m->card = calloc(1, sizeof *m->card))) return false;
+	if (onItsSide && !(m->turned = malloc(PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT * sizeof *m->turned))) return false;
 	m->busData = busTurned ? 4 : 2;
 	m->busClock = busTurned ? 2 : 4;
 	m->sdram = calloc(1, GPARM_SDRAM);
@@ -989,6 +1005,10 @@ void gpArmFree(struct GpArm* m) {
 	free(m->spi);
 	free(m->nandPool);
 	free(m->ecc);
+	free(m->card);
+	free(m->turned);
+	m->turned = NULL;
+	m->card = NULL;
 	m->nandPool = NULL;
 	m->ecc = NULL;
 	m->sdram = NULL;
@@ -1000,6 +1020,7 @@ void gpArmReset(struct GpArm* m) {
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
 	if (m->nandPool) memset(m->nandPool, 0, m->nandPoolSize);
+	if (m->card) sdReset(m->card);
 	i2cMemReset(&m->s.eeprom, 256);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // blank: no set has a dump of one
 	i2cMemReset(&m->s.clock, 256);
@@ -1173,6 +1194,13 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	}
 	if ((m->s.ppu[0x140 / 4] & 0xF1) == 0xC1) gpArmPanelStream(m);
 	gpArmPicture(m, picture);
+	if (m->turned && m->width <= PLUG_MAX_HEIGHT) {   // a quarter turn to the right
+		unsigned const w = m->width, h = m->height;
+		memcpy(m->turned, picture, (size_t) w * h * sizeof *picture);
+		for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++) picture[x * h + h - 1 - y] = m->turned[y * w + x];
+		m->width = h;
+		m->height = w;
+	}
 	return m->soundFrames;
 }
 
@@ -1187,6 +1215,7 @@ void gpArmLoaded(struct GpArm* m) {
 	s->sensor.device &= 1;
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->clock);
+	if (m->card) sdLoaded(m->card);
 	if (s->panel.shownX + s->panel.shownW > GPARM_PANEL || s->panel.shownY + s->panel.shownH > GPARM_PANEL) s->panel.shownW = 0;
 	gpArmSoundLoaded(m);
 	gparm_stepReset(m);

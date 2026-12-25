@@ -37,6 +37,7 @@ set(CORE_SOURCES
 	src/gparm/gparm.c
 	src/gparm/nandecc.c
 	src/gparm/panel.c
+	src/gparm/sdcard.c
 	src/gparm/sensor.c
 	src/gparm/video.c
 	src/gparm/sound.c
