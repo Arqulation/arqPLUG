@@ -26,6 +26,26 @@ struct GpArmCpu {
 
 enum { GPARM_SDRAM = 64 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
 
+// The motion sensor (sensor.c): the bus's lines, where the transfer stands, and the registers written
+enum { SENSOR_IDLE, SENSOR_ADDRESS, SENSOR_INDEX, SENSOR_WRITE, SENSOR_READ };
+struct GpArmSensor {
+	bool data, clock;              // the lines as the program drives them
+	bool out;                      // what the sensor lets the data line be (false: held low)
+	uint8_t phase, next, bits, shift, index, device;
+	uint8_t reg[2][128];
+};
+
+// A display panel with its own memory (panel.c): its command, the window, the pixel being written, and
+// the part of the memory shown
+#define GPARM_PANEL 320
+struct GpArmPanel {
+	uint8_t command, format, args[4];
+	uint32_t count, sent;
+	uint16_t x0, x1, y0, y1, x, y;
+	uint16_t shownX, shownY, shownW, shownH;
+	uint16_t pixels[GPARM_PANEL * GPARM_PANEL];   // RGB565
+};
+
 struct GpArmState {
 	struct GpArmCpu cpu;
 	uint32_t control;     // CP15 register 1
@@ -77,6 +97,8 @@ struct GpArmState {
 	// The picture unit at D0500000: its registers (to +0xFFF), palettes (+0x1000), sprites (+0x2000) and
 	// the sprites' extra words (+0x6000), a 32-bit word each
 	uint32_t ppu[0x2000];
+	struct GpArmSensor sensor;
+	struct GpArmPanel panel;
 };
 
 struct GpArm {
@@ -115,6 +137,15 @@ bool gpArmSoundBeat(struct GpArm* m);
 bool gpArmSoundFiq(struct GpArm* m);
 void gpArmSoundReset(struct GpArm* m);
 void gpArmSoundLoaded(struct GpArm* m);
+
+// sensor.c
+void gpArmSensorReset(struct GpArm* m);
+void gpArmSensorPins(struct GpArm* m, uint32_t level, uint32_t outputs);
+
+// panel.c
+void gpArmPanelControl(struct GpArm* m, uint32_t v);
+void gpArmPanelStream(struct GpArm* m);
+bool gpArmPanelShown(const struct GpArm* m);
 
 // video.c
 void gpArmPpuSize(const struct GpArm* m, unsigned* w, unsigned* h);

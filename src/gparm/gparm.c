@@ -112,6 +112,7 @@ static uint8_t spiByte(struct GpArm* m, uint8_t out) {
 	if (n == 0) {
 		s->spiCmd = out;
 		s->spiAddr = 0;
+		if (m->debug) fprintf(stderr, "gp: spi command %02x\n", out);
 		switch (out) {
 		case 0x06: s->spiWel = true; break;
 		case 0x04: s->spiWel = false; break;
@@ -120,6 +121,7 @@ static uint8_t spiByte(struct GpArm* m, uint8_t out) {
 		}
 		return 0xFF;
 	}
+	if (m->debug && n == 5) fprintf(stderr, "gp: spi %02x at %06x\n", s->spiCmd, s->spiAddr);
 	switch (s->spiCmd) {
 	case 0x02:
 		if (n <= 3) {
@@ -323,6 +325,7 @@ static void ppuWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	switch (off) {
 	case 0x188: m->s.tvIrqOn = v; tvIrqUpdate(m); break;
 	case 0x18C: m->s.tvIrq &= ~v; tvIrqUpdate(m); break;
+	case 0x140: *r = v; gpArmPanelControl(m, v); break;
 	case 0x1C8: *r = v; ppuDma(m, v); break;
 	case 0x1F0:
 		*r = (*r & 0x4000) | (v & ~0x4000u);   // (bit 14: the field last drawn)
@@ -394,6 +397,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		// A port's pins: outputs read back what they drive, inputs with nothing on them their pull,
 		// which the data register chooses (as on the SPG2xx)
 		v = *regAt(m, a + 4);
+		if (a == 0xC0000040 && !m->s.sensor.out) v &= ~0x40u;   // the motion sensor holding its data line low
+		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
 	}
 	switch (a) {
 	case 0xD0900000: v &= ~1u; break;   // NAND DMA: done at once
@@ -545,6 +550,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		return;
 	}
 	*r = v;
+	if (a == 0xC0000044 || a == 0xC0000048) gpArmSensorPins(m, *regAt(m, 0xC0000044), *regAt(m, 0xC0000048));
 	if (a == 0xC0080008) {   // a byte out of the SPI port, its answer into the FIFO
 		uint8_t const in = spiByte(m, (uint8_t) v);
 		if (m->s.spiFill < 7) m->s.spiFifo[m->s.spiFill++] = in;
@@ -702,7 +708,21 @@ void gpArmFree(struct GpArm* m) {
 void gpArmReset(struct GpArm* m) {
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
-	if (m->spi && m->spiSize > 0x80) {
+	uint32_t start = 0;
+	if (m->spi && m->spiSize > 0x1000 && !memcmp(m->spi, "GPNV", 4)) {
+		// The later chips' header: the first stage after 0x800 bytes of it, its size at 0x10 and where it
+		// goes and starts at 0x20
+		uint32_t n = 0;
+		for (unsigned i = 0; i < 4; i++) {
+			n |= (uint32_t) m->spi[0x10 + i] << (8 * i);
+			start |= (uint32_t) m->spi[0x20 + i] << (8 * i);
+		}
+		if (n > m->spiSize - 0x800) n = m->spiSize - 0x800;
+		if (start >= GPARM_SDRAM) start = 0;
+		if (n > GPARM_SDRAM - start) n = GPARM_SDRAM - start;
+		memcpy(m->sdram + start, m->spi + 0x800, n);
+		*regAt(m, 0xC0080000) = 0x8000;   // the boot ROM leaves the flash's port on, which is how the stage knows
+	} else if (m->spi && m->spiSize > 0x80) {
 		uint32_t const n = m->spiSize - 0x80 < GPARM_SDRAM ? m->spiSize - 0x80 : GPARM_SDRAM;
 		memcpy(m->sdram, m->spi + 0x80, n);
 	} else if (m->nand) {
@@ -722,8 +742,9 @@ void gpArmReset(struct GpArm* m) {
 	struct GpArmCpu* const c = &m->s.cpu;
 	c->mode = MODE_SUPERVISOR;
 	c->cpsr = MODE_SUPERVISOR | PSR_I | PSR_F;
-	c->r[15] = 4;
+	c->r[15] = start + 4;
 	gpArmSoundReset(m);
+	gpArmSensorReset(m);
 	gparm_stepReset(m);
 }
 
@@ -822,6 +843,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 			fclose(f);
 		}
 	}
+	if ((m->s.ppu[0x140 / 4] & 0xF1) == 0xC1) gpArmPanelStream(m);
 	gpArmPicture(m, picture);
 	return m->soundFrames;
 }

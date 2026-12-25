@@ -35,6 +35,8 @@ set(CORE_SOURCES
 	src/z80tv/z80tv.c
 	src/trkfldch/trkfldch.c
 	src/gparm/gparm.c
+	src/gparm/panel.c
+	src/gparm/sensor.c
 	src/gparm/video.c
 	src/gparm/sound.c
 )

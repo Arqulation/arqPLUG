@@ -454,6 +454,16 @@ static uint32_t rgb888(const struct GpArm* m, uint16_t c565) {
 
 // The picture the TV shows, at most 640 by 480 (wider or taller pictures are sampled down to it)
 void gpArmPicture(struct GpArm* m, uint32_t* picture) {
+	if (gpArmPanelShown(m)) {
+		struct GpArmPanel const* const p = &m->s.panel;
+		m->width = p->shownW;
+		m->height = p->shownH;
+		for (unsigned y = 0; y < p->shownH; y++) {
+			uint16_t const* const row = p->pixels + (p->shownY + y) * GPARM_PANEL + p->shownX;
+			for (unsigned x = 0; x < p->shownW; x++) picture[y * p->shownW + x] = rgb888(m, row[x]);
+		}
+		return;
+	}
 	unsigned w, h;
 	gpArmPpuSize(m, &w, &h);
 	bool const ppu = reg(m, P_ENABLE) & 1, tv = reg(m, P_TV_CTRL) & 1, tft = reg(m, P_TFT_CTRL) & 1;
