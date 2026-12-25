@@ -78,7 +78,7 @@ struct PlugSet {
 	uint8_t scramble;      // enum PlugScramble: how its board crosses the ROM's lines
 	uint8_t serialPort;    // the port its serial ID chip is on plus one, 0 for none
 	uint8_t pulse;         // its square-wave device in plugPulses, 0 for none
-	uint16_t portChip;     // enum PlugPortChip flags: chips on the ports
+	uint32_t portChip;     // enum PlugPortChip flags: chips on the ports
 	uint8_t pen;           // its pen panel in plugPens, 0 for none
 	uint8_t keys;          // its extra keys in plugKeys, 0 for none
 	uint8_t pins;          // its keys in plugPins, 0 for none (GeneralPlus ARM)
@@ -205,8 +205,10 @@ enum PlugPortChip {
 	PLUG_CHIP_CLOCK = 1 << 10, // GeneralPlus ARM: a clock chip of its own, and no crystal for the one inside
 	PLUG_CHIP_BUS_TURNED = 1 << 11, // and its bus has the clock on port C pin 1, the data on 2
 	PLUG_CHIP_CARD = 1 << 12, // GeneralPlus ARM: a blank SD card for the one inside that wasn't dumped
-	PLUG_CHIP_ON_ITS_SIDE = 1 << 13, // GeneralPlus ARM: the screen's right side is up as the unit is held
+	PLUG_CHIP_ON_ITS_SIDE = 1 << 13, // GeneralPlus ARM: held upright, the picture turned a quarter to the right
 	PLUG_CHIP_LOCK = 1 << 14, // GeneralPlus ARM: a lock chip the program wants four numbers from at its start
+	PLUG_CHIP_CELL = 1 << 15, // GeneralPlus ARM: a rechargeable cell, half its voltage on ADC channel 4 and 1.8 V on 5
+	PLUG_CHIP_OTHER_SIDE = 1 << 16, // GeneralPlus ARM: and to the left
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

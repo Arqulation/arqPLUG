@@ -985,14 +985,15 @@ static void nandEccFind(struct GpArm* m) {
 }
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               bool card, bool onItsSide, bool lockChip, const struct PlugPen* pen, const struct PlugPins* pins) {
+               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, const struct PlugPen* pen, const struct PlugPins* pins) {
 	memset(m, 0, sizeof *m);
 	m->clockChip = clockChip;
 	m->pen = pen;
 	m->pins = pins;
 	m->lockChip = lockChip;
 	if (card && !(m->card = calloc(1, sizeof *m->card))) return false;
-	if (onItsSide && !(m->turned = malloc(PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT * sizeof *m->turned))) return false;
+	m->turnLeft = turnLeft;
+	if ((onItsSide || turnLeft) && !(m->turned = malloc(PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT * sizeof *m->turned))) return false;
 	m->busData = busTurned ? 4 : 2;
 	m->busClock = busTurned ? 2 : 4;
 	m->sdram = calloc(1, GPARM_SDRAM);
@@ -1016,6 +1017,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->width = 320;
 	m->height = 240;
 	for (unsigned i = 0; i < 8; i++) m->adc[i] = 0xFFC0;   // no key down
+	if (cell) m->adc[4] = 2000 * 65535u / 3300 & 0xFFC0, m->adc[5] = 1800 * 65535u / 3300 & 0xFFC0;   // 4.0 V, halved
 	return true;
 }
 
@@ -1096,6 +1098,8 @@ void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	const struct PlugPen* const p = m->pen;
 	if (!p) return;
 	bool const down = buttons & PLUG_A;
+	int16_t const turned[2] = { m->turnLeft ? ~stick[1] : stick[1], m->turnLeft ? stick[0] : ~stick[0] };
+	if (m->turned) stick = turned;
 	m->adc[0] = (uint16_t) (down ? p->left + (int64_t) (stick[0] + 32768) * (p->right - p->left) / 65536 : 0);
 	m->adc[1] = (uint16_t) (down ? p->top + (int64_t) (stick[1] + 32768) * (p->bottom - p->top) / 65536 : 0);
 }
@@ -1216,10 +1220,10 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	}
 	if ((m->s.ppu[0x140 / 4] & 0xF1) == 0xC1) gpArmPanelStream(m);
 	gpArmPicture(m, picture);
-	if (m->turned && m->width <= PLUG_MAX_HEIGHT) {   // a quarter turn to the right
+	if (m->turned && m->width <= PLUG_MAX_HEIGHT) {   // a quarter turn to the right, or to the left
 		unsigned const w = m->width, h = m->height;
 		memcpy(m->turned, picture, (size_t) w * h * sizeof *picture);
-		for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++) picture[x * h + h - 1 - y] = m->turned[y * w + x];
+		for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++) picture[m->turnLeft ? (w - 1 - x) * h + y : x * h + h - 1 - y] = m->turned[y * w + x];
 		m->width = h;
 		m->height = w;
 	}
