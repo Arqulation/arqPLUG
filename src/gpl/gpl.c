@@ -510,6 +510,18 @@ static uint16_t* csRamAt(const struct Gpl* m, uint32_t a, bool* rom) {
 	return &m->csRam[at & (m->board->ramWords - 1)];
 }
 
+// Where n words from a, an address as the picture unit has it, are in the board's RAM, or NULL if they aren't all
+// there in one piece
+const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n) {
+	if (!m->csRam || a < 0x20000) {
+		return NULL;
+	}
+	bool rom, romToo;
+	uint16_t const* const first = csRamAt(m, a - 0x20000, &rom);
+	uint16_t const* const last = csRamAt(m, a - 0x20000 + n - 1, &romToo);
+	return !rom && !romToo && first && last && last - first == (ptrdiff_t) n - 1 ? first : NULL;
+}
+
 // A word of the chip-select space: the ROM, repeating, and any RAM on chip select 1
 uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 	if (m->csRam) {
@@ -1633,6 +1645,45 @@ static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	s->video[r] = v;
 }
 
+// The chip selects' sizes and the bank, which the CPU's pages follow
+static void gplMapCheck(struct Gpl* m) {
+	uint16_t const* const sys = m->s.sys;
+	uint64_t const key = 1ull << 63 | (uint64_t) sys[SYS_MCS0] << 32 | (uint64_t) sys[SYS_MCS0 + 1] << 16 | sys[SYS_BANK];
+	if (key != m->mapKey) {
+		m->mapKey = key;
+		memset(m->readPage, 0, sizeof m->readPage);
+		memset(m->writePage, 0, sizeof m->writePage);
+		memset(m->pageTried, 0, sizeof m->pageTried);
+	}
+}
+
+// Finds a page the first time it's read, where all of it is in one place: chip selects, banks and sizes come in
+// whole pages
+static void gplMapPage(struct Gpl* m, unsigned page) {
+	uint32_t const a = (uint32_t) page << 15;
+	m->pageTried[page] = true;
+	if (a < 0x20000 && m->bootRom) {
+		m->readPage[page] = a < 0x18000 ? &m->bootRom[a - 0x8000] : NULL;
+		return;
+	}
+	if (a >= 0x10000 && a < 0x20000) {
+		return;
+	}
+	uint32_t const cs = a < 0x10000 ? a : a < 0x200000 ? a - 0x20000 : (m->s.sys[SYS_BANK] & 0x3Fu) * 0x200000 + (a - 0x200000) - 0x20000;
+	if (m->csRam) {
+		bool rom;
+		uint16_t* const at = csRamAt(m, cs, &rom);
+		if (!rom) {
+			m->readPage[page] = m->writePage[page] = m->board->ramWords >= 0x8000 ? at : NULL;
+			return;
+		}
+	}
+	uint32_t const w = cs & m->romMask;
+	if (!(m->board->flags & (PLUG_BOARD_PORTD_BANK | PLUG_BOARD_PORTA_BANK)) && m->romMask >= 0x7FFF && w + 0x8000 <= m->romWords) {
+		m->readPage[page] = &m->rom[w];
+	}
+}
+
 uint16_t gplBusRead(struct Gpl* m, uint32_t a) {
 	struct GplState* const s = &m->s;
 	a &= 0x3FFFFF;
@@ -1640,6 +1691,7 @@ uint16_t gplBusRead(struct Gpl* m, uint32_t a) {
 		return s->ram[a];
 	}
 	if (a < 0x8000) {
+		m->linesKnown = m->quiet = false;
 		switch (a >> 8 & 0xF) {
 		case 0:
 			return videoRead(m, a & 0xFF);
@@ -1659,6 +1711,9 @@ uint16_t gplBusRead(struct Gpl* m, uint32_t a) {
 			return gplSoundRead(m, 0x400 + (a - 0x7B80));
 		}
 		return sysRead(m, a - 0x7800);
+	}
+	if (!m->pageTried[a >> 15]) {
+		gplMapPage(m, a >> 15);
 	}
 	if (a < 0x20000 && m->bootRom) {
 		// The boot ROM, booted from it: the chip's internal ROM fills 0x8000-0x17FFF
@@ -1694,6 +1749,7 @@ static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 		}
 		return;
 	}
+	m->linesKnown = m->quiet = false;
 	switch (a >> 8 & 0xF) {
 	case 0:
 		videoWrite(m, a & 0xFF, v);
@@ -1717,15 +1773,57 @@ static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 		gplSoundWrite(m, 0x400 + (a - 0x7B80), v);
 	} else {
 		sysWrite(m, a - 0x7800, v);
+		gplMapCheck(m);
 	}
+}
+
+static inline uint16_t gplCpuRead(struct Gpl* m, uint32_t a) {
+	if (a < 0x7000) {
+		return m->s.ram[a];
+	}
+	uint16_t const* const page = m->readPage[a >> 15 & 127];
+	return page ? page[a & 0x7FFF] : gplBusRead(m, a);
+}
+
+static inline void gplCpuWrite(struct Gpl* m, uint32_t a, uint16_t v) {
+	if (a < 0x7000) {
+		m->s.ram[a] = v;
+		return;
+	}
+	uint16_t* const page = m->writePage[a >> 15 & 127];
+	if (page) {
+		page[a & 0x7FFF] = v;
+		return;
+	}
+	gplWrite(m, a, v);
+}
+
+static inline void gplLines(struct Gpl* m) {
+	if (!m->linesKnown) {
+		m->fiqLine = gplFiq(m);
+		m->irqLines = (uint8_t) gplIrq(m);
+		m->linesKnown = true;
+		m->quiet = !m->fiqLine && !m->irqLines;
+	}
+}
+
+static inline bool gplCpuFiq(struct Gpl* m) {
+	gplLines(m);
+	return m->fiqLine;
+}
+
+static inline unsigned gplCpuIrq(struct Gpl* m) {
+	gplLines(m);
+	return m->irqLines;
 }
 
 #define UNSP_NAME(x) gplCpu##x
 #define UNSP_BUS struct Gpl
-#define UNSP_READ(m, a) gplBusRead(m, a)
-#define UNSP_WRITE(m, a, v) gplWrite(m, a, v)
-#define UNSP_FIQ(m) gplFiq(m)
-#define UNSP_IRQ(m) gplIrq(m)
+#define UNSP_READ(m, a) gplCpuRead(m, a)
+#define UNSP_WRITE(m, a, v) gplCpuWrite(m, a, v)
+#define UNSP_FIQ(m) gplCpuFiq(m)
+#define UNSP_IRQ(m) gplCpuIrq(m)
+#define UNSP_QUIET(m) ((m)->quiet)
 #define UNSP_ISA 20
 #include "../unsp/unsp.inc"
 
@@ -1826,7 +1924,9 @@ static void ticked(struct Gpl* m, unsigned which) {
 
 static void runTo(struct Gpl* m, uint64_t until) {
 	struct GplState* const s = &m->s;
+	gplMapCheck(m);
 	while (s->clock < until) {
+		m->linesKnown = m->quiet = false;
 		uint64_t next = until;
 		for (unsigned i = 0; i < GPL_TICKS; i++) {
 			if (s->tick[i].period) {
@@ -1920,6 +2020,7 @@ static void nandStart(struct Gpl* m) {
 		for (unsigned i = 0; i < 5; i++) {
 			m->s.sys[SYS_MCS0 + i] = (uint16_t) (h[0x0A + 2 * i] | h[0x0B + 2 * i] << 8);
 		}
+		gplMapCheck(m);
 		uint16_t table = 0;
 		for (uint32_t p = 0; p < h[0x18] && at + (p + 1) * page <= m->nandSize; p++) {
 			uint8_t const* const b = m->nand + at + p * page;
@@ -1984,6 +2085,8 @@ void gplReset(struct Gpl* m) {
 	s->sys[SYS_BANK] = 1;
 	s->sys[SYS_MADC_CTRL] = 0x0080;
 	s->video[V_RANDOM] = 0x1418;
+	m->mapKey = 0;
+	gplMapCheck(m);
 	gplSoundReset(&s->sound);
 	// The sound block mixes at 70312.5 Hz, as the SPG2xx's does
 	s->tick[GPL_TICK_SOUND].period = ((uint64_t) CLOCK << 17) / 140625;

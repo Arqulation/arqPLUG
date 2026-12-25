@@ -11,6 +11,7 @@
 //   UNSP_WRITE(m, a, v)  a word written
 //   UNSP_FIQ(m)          the FIQ line: true asks for a fast interrupt
 //   UNSP_IRQ(m)          the IRQ lines, IRQ0 in bit 0 to IRQ7 in bit 7 (IRQ7 is the UART's on ISA 1.0 and 1.1)
+//   UNSP_QUIET(m)        optional: true when it's known that neither line is up
 //   UNSP_ISA             10, 11, 12 or 20
 //   UNSP_TIMING          optional: the ISA whose cycle counts to charge (10, 11 for 1.1 and 1.2, or 20),
 //                        if not UNSP_ISA's own
@@ -29,6 +30,9 @@
 #define UNSP_CS(c) ((c)->r[UNSP_SR] & 0x3Fu)
 #define UNSP_DS(c) ((unsigned) (c)->r[UNSP_SR] >> 10)
 #define UNSP_FLAGS (UNSP_N | UNSP_Z | UNSP_S | UNSP_C)
+#ifndef UNSP_QUIET
+#define UNSP_QUIET(m) false
+#endif
 
 // The cycles each addressing mode takes as an ALU operation's source or a store's target, and what
 // writing PC adds
@@ -214,7 +218,7 @@ static inline uint16_t UNSP_NAME(Shift)(struct Unsp* c, unsigned sft, unsigned n
 // An ALU operation on x and y. The flags change unless the result goes to PC: N and Z for all of them,
 // S and C as well for the add, subtract and compare operations, where S is the sign of the true result
 // and C the carry out (1 when a subtraction doesn't borrow). Gives the result.
-static inline uint16_t UNSP_NAME(Alu)(struct Unsp* c, unsigned op, uint16_t x, uint16_t y, bool flags) {
+static inline __attribute__((always_inline)) uint16_t UNSP_NAME(Alu)(struct Unsp* c, unsigned op, uint16_t x, uint16_t y, bool flags) {
 	unsigned const carry = (c->r[UNSP_SR] & UNSP_C) ? 1 : 0;
 	uint16_t b = y;
 	unsigned in = 0;
@@ -265,7 +269,7 @@ static inline uint16_t UNSP_NAME(Alu)(struct Unsp* c, unsigned op, uint16_t x, u
 }
 
 // An ALU operation's result into a register: none for CMP and TEST, and writing PC leaves CS as it is
-static inline void UNSP_NAME(Result)(struct Unsp* c, unsigned op, unsigned rd, uint16_t x, uint16_t y) {
+static inline __attribute__((always_inline)) void UNSP_NAME(Result)(struct Unsp* c, unsigned op, unsigned rd, uint16_t x, uint16_t y) {
 	uint16_t const r = UNSP_NAME(Alu)(c, op, x, y, rd != UNSP_PC);
 	if (op != UNSP_CMP && op != UNSP_TEST) {
 		c->r[rd] = r;
@@ -273,7 +277,7 @@ static inline void UNSP_NAME(Result)(struct Unsp* c, unsigned op, unsigned rd, u
 }
 
 // The branch conditions, by the top four bits (Table 2.5); 14 always
-static inline bool UNSP_NAME(Condition)(struct Unsp* c, unsigned cond) {
+static inline __attribute__((always_inline)) bool UNSP_NAME(Condition)(struct Unsp* c, unsigned cond) {
 	unsigned const sr = c->r[UNSP_SR];
 	bool const n = sr & UNSP_N, z = sr & UNSP_Z, s = sr & UNSP_S, cy = sr & UNSP_C;
 	switch (cond) {
@@ -511,7 +515,7 @@ static inline void UNSP_NAME(Div)(struct Unsp* c, bool first) {
 
 // Rd # {D:}[Rs@], or a store there, with bit 5 of op for D: and bits 4-3 for @: none, Rs-- after, Rs++
 // after, ++Rs before
-static inline void UNSP_NAME(Indirect)(UNSP_BUS* m, struct Unsp* c, unsigned top, unsigned rd, unsigned rs,
+static inline __attribute__((always_inline)) void UNSP_NAME(Indirect)(UNSP_BUS* m, struct Unsp* c, unsigned top, unsigned rd, unsigned rs,
                                        unsigned op) {
 	bool const d = op & 0x20;
 	unsigned const at = op >> 3 & 3;
@@ -628,59 +632,120 @@ static inline int UNSP_NAME(Ext)(UNSP_BUS* m, struct Unsp* c) {
 }
 #endif
 
-static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
-#if UNSP_ISA >= 20
-	bool const hold = c->hold;
-	c->hold = false;
-#else
-	bool const hold = false;
-#endif
-	if (!hold && c->fiqEnabled && !c->inFiq && UNSP_FIQ(m)) {
-		UNSP_NAME(Call)(m, c, 0xFFF6);
-		c->inFiq = true;
-		return 8;
+// Jcond, JMP: PC on or back by IM6, carrying into CS on ISA 1.1 and later
+static inline __attribute__((always_inline)) int UNSP_NAME(Branch)(struct Unsp* c, unsigned op, unsigned cond) {
+	if (!UNSP_NAME(Condition)(c, cond)) {
+		return UNSP_T_SKIP;
 	}
-	unsigned const irq = !hold && c->irqEnabled && !c->inFiq ? UNSP_IRQ(m) & 0xFF : 0;
-	if (irq) {
-		unsigned const line = (unsigned) __builtin_ctz(irq);
-#if UNSP_ISA >= 12
-		bool const take = c->irqNest ? line < c->priority : !c->inIrq;
-#else
-		bool const take = !c->inIrq;
-#endif
-		if (take) {
-#if UNSP_ISA >= 12
-			uint16_t const fr = UNSP_NAME(Fr)(c);
-#endif
-			UNSP_NAME(Call)(m, c, 0xFFF8 + line);
-#if UNSP_ISA >= 12
-			if (c->irqNest) {
-				UNSP_NAME(Push)(m, c, UNSP_SP, fr);
-				c->priority = (uint8_t) line;
-			}
-#endif
-			c->inIrq++;
-			return 8;
-		}
-	}
-
-	unsigned const op = UNSP_NAME(Fetch)(m, c);
-	unsigned const top = op >> 12, rd = op >> 9 & 7, mode = op >> 6 & 7, rs = op & 7;
-
-	if (rd == UNSP_PC && mode < 2 && top < 15) {
-		// Jcond, JMP: PC on or back by IM6, carrying into CS on ISA 1.1 and later
-		if (!UNSP_NAME(Condition)(c, top)) {
-			return UNSP_T_SKIP;
-		}
-		uint32_t const pc = (UNSP_CS(c) << 16) | c->r[UNSP_PC];
-		uint32_t const to = (mode ? pc - (op & 63) : pc + (op & 63)) & 0x3FFFFF;
+	uint32_t const pc = (UNSP_CS(c) << 16) | c->r[UNSP_PC];
+	uint32_t const to = ((op & 0x40) ? pc - (op & 63) : pc + (op & 63)) & 0x3FFFFF;
 #if UNSP_ISA >= 11
-		UNSP_NAME(Jump)(c, to);
+	UNSP_NAME(Jump)(c, to);
 #else
-		c->r[UNSP_PC] = (uint16_t) to;
+	c->r[UNSP_PC] = (uint16_t) to;
 #endif
-		return UNSP_T_JUMP;
+	return UNSP_T_JUMP;
+}
+
+// The ALU operations and stores in their addressing modes. Step gives the operation and mode as constants, so each
+// pair compiles to its own code
+static inline __attribute__((always_inline)) int UNSP_NAME(Operate)(UNSP_BUS* m, struct Unsp* c, unsigned op, unsigned top,
+                                                                    unsigned mode) {
+	unsigned const rd = op >> 9 & 7, rs = op & 7;
+	int const pcExtra = rd == UNSP_PC ? UNSP_T_PC : 0;
+	switch (mode) {
+	case 0: { // [BP+IM6]
+		uint16_t const a = (uint16_t) (c->r[UNSP_BP] + (op & 63));
+		if (top == UNSP_STORE) {
+			UNSP_WRITE(m, a, c->r[rd]);
+			return UNSP_T_BP_W;
+		}
+		UNSP_NAME(Result)(c, top, rd, c->r[rd], UNSP_READ(m, a));
+		return UNSP_T_BP;
 	}
+	case 1: // IM6
+		if (top == UNSP_STORE) {
+			return 2;
+		}
+		UNSP_NAME(Result)(c, top, rd, c->r[rd], op & 63);
+		return UNSP_T_IM6;
+	case 3: // {D:}[Rs@]
+		if (top != UNSP_STORE) {
+			UNSP_NAME(Indirect)(m, c, top, rd, rs, op);
+			return ((op >> 3 & 3) == 3 ? UNSP_T_AT_PRE : UNSP_T_AT) + pcExtra;
+		}
+		UNSP_NAME(Indirect)(m, c, top, rd, rs, op);
+		return UNSP_T_AT;
+	case 7: { // [A6]
+		if (top == UNSP_STORE) {
+			UNSP_WRITE(m, op & 63, c->r[rd]);
+		} else {
+			UNSP_NAME(Result)(c, top, rd, c->r[rd], UNSP_READ(m, op & 63));
+		}
+		return UNSP_T_A6 + pcExtra;
+	}
+	}
+
+	// Bits 8-6 are 4 to 6: 1, a shift (bits 7-5) and its places less one (bits 4-3); with no shift, bits
+	// 4-3 pick Rs (0), Rs # IM16 (1), Rs # [A16] (2) or [A16] = Rs # Rd (3). In the two [A16] forms Rs is
+	// the first operand, and a store writes Rs
+	unsigned const sft = op >> 5 & 7;
+	if (sft) {
+		if (top == UNSP_STORE) {
+			return 2;
+		}
+		uint16_t const y = UNSP_NAME(Shift)(c, sft, (op >> 3 & 3) + 1, c->r[rs]);
+		UNSP_NAME(Result)(c, top, rd, c->r[rd], y);
+		return UNSP_T_R + (rd == UNSP_PC ? UNSP_T_PC_R : 0);
+	}
+	switch (op >> 3 & 3) {
+	case 0: // Rd # Rs
+		if (top == UNSP_STORE) {
+			return 2;
+		}
+		UNSP_NAME(Result)(c, top, rd, c->r[rd], c->r[rs]);
+		return UNSP_T_R + (rd == UNSP_PC ? UNSP_T_PC_R : 0);
+	case 1: { // Rd = Rs # IM16
+		uint16_t const y = UNSP_NAME(Fetch)(m, c);
+		if (top == UNSP_STORE) {
+			return 2;
+		}
+		UNSP_NAME(Result)(c, top, rd, c->r[rs], y);
+		return UNSP_T_IM16 + pcExtra;
+	}
+	case 2: { // Rd = Rs # [A16]
+		uint16_t const a = UNSP_NAME(Fetch)(m, c);
+#if UNSP_ISA >= 20
+		c->hold = true;
+#endif
+		if (top == UNSP_STORE) {
+			UNSP_WRITE(m, a, c->r[rs]);
+			return UNSP_T_A16;
+		}
+		UNSP_NAME(Result)(c, top, rd, c->r[rs], UNSP_READ(m, a));
+		return UNSP_T_A16 + pcExtra;
+	}
+	default: { // [A16] = Rs # Rd
+		uint16_t const a = UNSP_NAME(Fetch)(m, c);
+#if UNSP_ISA >= 20
+		c->hold = true;
+#endif
+		if (top == UNSP_STORE) {
+			UNSP_WRITE(m, a, c->r[rs]);
+		} else {
+			uint16_t const r = UNSP_NAME(Alu)(c, top, c->r[rs], c->r[rd], true);
+			if (top != UNSP_CMP && top != UNSP_TEST) {
+				UNSP_WRITE(m, a, r);
+			}
+		}
+		return UNSP_T_A16;
+	}
+	}
+}
+
+// The instructions that aren't a branch or a plain ALU operation
+static __attribute__((noinline)) int UNSP_NAME(Other)(UNSP_BUS* m, struct Unsp* c, unsigned op) {
+	unsigned const top = op >> 12, rd = op >> 9 & 7, mode = op >> 6 & 7, rs = op & 7;
 
 	if (top == 14) {
 #if UNSP_ISA >= 12
@@ -894,97 +959,81 @@ static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 	if (top == 5 || top == 7 || mode == 2) {
 		return 2;
 	}
-
-	int const pcExtra = rd == UNSP_PC ? UNSP_T_PC : 0;
-	switch (mode) {
-	case 0: { // [BP+IM6]
-		uint16_t const a = (uint16_t) (c->r[UNSP_BP] + (op & 63));
-		if (top == UNSP_STORE) {
-			UNSP_WRITE(m, a, c->r[rd]);
-			return UNSP_T_BP_W;
-		}
-		UNSP_NAME(Result)(c, top, rd, c->r[rd], UNSP_READ(m, a));
-		return UNSP_T_BP;
-	}
-	case 1: // IM6
-		if (top == UNSP_STORE) {
-			return 2;
-		}
-		UNSP_NAME(Result)(c, top, rd, c->r[rd], op & 63);
-		return UNSP_T_IM6;
-	case 3: // {D:}[Rs@]
-		if (top != UNSP_STORE) {
-			UNSP_NAME(Indirect)(m, c, top, rd, rs, op);
-			return ((op >> 3 & 3) == 3 ? UNSP_T_AT_PRE : UNSP_T_AT) + pcExtra;
-		}
-		UNSP_NAME(Indirect)(m, c, top, rd, rs, op);
-		return UNSP_T_AT;
-	case 7: { // [A6]
-		if (top == UNSP_STORE) {
-			UNSP_WRITE(m, op & 63, c->r[rd]);
-		} else {
-			UNSP_NAME(Result)(c, top, rd, c->r[rd], UNSP_READ(m, op & 63));
-		}
-		return UNSP_T_A6 + pcExtra;
-	}
-	}
-
-	// Bits 8-6 are 4 to 6: 1, a shift (bits 7-5) and its places less one (bits 4-3); with no shift, bits
-	// 4-3 pick Rs (0), Rs # IM16 (1), Rs # [A16] (2) or [A16] = Rs # Rd (3). In the two [A16] forms Rs is
-	// the first operand, and a store writes Rs
-	unsigned const sft = op >> 5 & 7;
-	if (sft) {
-		if (top == UNSP_STORE) {
-			return 2;
-		}
-		uint16_t const y = UNSP_NAME(Shift)(c, sft, (op >> 3 & 3) + 1, c->r[rs]);
-		UNSP_NAME(Result)(c, top, rd, c->r[rd], y);
-		return UNSP_T_R + (rd == UNSP_PC ? UNSP_T_PC_R : 0);
-	}
-	switch (op >> 3 & 3) {
-	case 0: // Rd # Rs
-		if (top == UNSP_STORE) {
-			return 2;
-		}
-		UNSP_NAME(Result)(c, top, rd, c->r[rd], c->r[rs]);
-		return UNSP_T_R + (rd == UNSP_PC ? UNSP_T_PC_R : 0);
-	case 1: { // Rd = Rs # IM16
-		uint16_t const y = UNSP_NAME(Fetch)(m, c);
-		if (top == UNSP_STORE) {
-			return 2;
-		}
-		UNSP_NAME(Result)(c, top, rd, c->r[rs], y);
-		return UNSP_T_IM16 + pcExtra;
-	}
-	case 2: { // Rd = Rs # [A16]
-		uint16_t const a = UNSP_NAME(Fetch)(m, c);
-#if UNSP_ISA >= 20
-		c->hold = true;
-#endif
-		if (top == UNSP_STORE) {
-			UNSP_WRITE(m, a, c->r[rs]);
-			return UNSP_T_A16;
-		}
-		UNSP_NAME(Result)(c, top, rd, c->r[rs], UNSP_READ(m, a));
-		return UNSP_T_A16 + pcExtra;
-	}
-	default: { // [A16] = Rs # Rd
-		uint16_t const a = UNSP_NAME(Fetch)(m, c);
-#if UNSP_ISA >= 20
-		c->hold = true;
-#endif
-		if (top == UNSP_STORE) {
-			UNSP_WRITE(m, a, c->r[rs]);
-		} else {
-			uint16_t const r = UNSP_NAME(Alu)(c, top, c->r[rs], c->r[rd], true);
-			if (top != UNSP_CMP && top != UNSP_TEST) {
-				UNSP_WRITE(m, a, r);
-			}
-		}
-		return UNSP_T_A16;
-	}
-	}
+	return UNSP_NAME(Operate)(m, c, op, top, mode);
 }
+
+// What an instruction is, from its top ten bits: a branch by its condition, else the operation and mode
+enum { UNSP_NAME(KindBranch) = 128 };
+#define UNSP_KIND(top, rd, mode) ((rd) == UNSP_PC && (mode) < 2 && (top) < 15 ? UNSP_NAME(KindBranch) + (top) : (top) << 3 | (mode))
+#define UNSP_KIND_MODES(top, rd) \
+	UNSP_KIND(top, rd, 0), UNSP_KIND(top, rd, 1), UNSP_KIND(top, rd, 2), UNSP_KIND(top, rd, 3), \
+	UNSP_KIND(top, rd, 4), UNSP_KIND(top, rd, 5), UNSP_KIND(top, rd, 6), UNSP_KIND(top, rd, 7)
+#define UNSP_KIND_TOP(top) \
+	UNSP_KIND_MODES(top, 0), UNSP_KIND_MODES(top, 1), UNSP_KIND_MODES(top, 2), UNSP_KIND_MODES(top, 3), \
+	UNSP_KIND_MODES(top, 4), UNSP_KIND_MODES(top, 5), UNSP_KIND_MODES(top, 6), UNSP_KIND_MODES(top, 7)
+static const uint8_t UNSP_NAME(Kinds)[1024] = {
+	UNSP_KIND_TOP(0), UNSP_KIND_TOP(1), UNSP_KIND_TOP(2), UNSP_KIND_TOP(3), UNSP_KIND_TOP(4), UNSP_KIND_TOP(5),
+	UNSP_KIND_TOP(6), UNSP_KIND_TOP(7), UNSP_KIND_TOP(8), UNSP_KIND_TOP(9), UNSP_KIND_TOP(10), UNSP_KIND_TOP(11),
+	UNSP_KIND_TOP(12), UNSP_KIND_TOP(13), UNSP_KIND_TOP(14), UNSP_KIND_TOP(15),
+};
+
+static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
+#if UNSP_ISA >= 20
+	bool const hold = c->hold;
+	c->hold = false;
+#else
+	bool const hold = false;
+#endif
+	if (!UNSP_QUIET(m) && !hold && c->fiqEnabled && !c->inFiq && UNSP_FIQ(m)) {
+		UNSP_NAME(Call)(m, c, 0xFFF6);
+		c->inFiq = true;
+		return 8;
+	}
+	unsigned const irq = !UNSP_QUIET(m) && !hold && c->irqEnabled && !c->inFiq ? UNSP_IRQ(m) & 0xFF : 0;
+	if (irq) {
+		unsigned const line = (unsigned) __builtin_ctz(irq);
+#if UNSP_ISA >= 12
+		bool const take = c->irqNest ? line < c->priority : !c->inIrq;
+#else
+		bool const take = !c->inIrq;
+#endif
+		if (take) {
+#if UNSP_ISA >= 12
+			uint16_t const fr = UNSP_NAME(Fr)(c);
+#endif
+			UNSP_NAME(Call)(m, c, 0xFFF8 + line);
+#if UNSP_ISA >= 12
+			if (c->irqNest) {
+				UNSP_NAME(Push)(m, c, UNSP_SP, fr);
+				c->priority = (uint8_t) line;
+			}
+#endif
+			c->inIrq++;
+			return 8;
+		}
+	}
+
+	unsigned const op = UNSP_NAME(Fetch)(m, c);
+	switch (UNSP_NAME(Kinds)[op >> 6]) {
+#define UNSP_CASE_BRANCH(cond) case UNSP_NAME(KindBranch) + (cond): return UNSP_NAME(Branch)(c, op, cond);
+	UNSP_CASE_BRANCH(0) UNSP_CASE_BRANCH(1) UNSP_CASE_BRANCH(2) UNSP_CASE_BRANCH(3) UNSP_CASE_BRANCH(4)
+	UNSP_CASE_BRANCH(5) UNSP_CASE_BRANCH(6) UNSP_CASE_BRANCH(7) UNSP_CASE_BRANCH(8) UNSP_CASE_BRANCH(9)
+	UNSP_CASE_BRANCH(10) UNSP_CASE_BRANCH(11) UNSP_CASE_BRANCH(12) UNSP_CASE_BRANCH(13) UNSP_CASE_BRANCH(14)
+#define UNSP_CASE(top, mode) case (top) << 3 | (mode): return UNSP_NAME(Operate)(m, c, op, top, mode);
+#define UNSP_CASES(top) \
+	UNSP_CASE(top, 0) UNSP_CASE(top, 1) UNSP_CASE(top, 3) UNSP_CASE(top, 4) UNSP_CASE(top, 5) UNSP_CASE(top, 6) UNSP_CASE(top, 7)
+	UNSP_CASES(UNSP_ADD) UNSP_CASES(UNSP_ADC) UNSP_CASES(UNSP_SUB) UNSP_CASES(UNSP_SBC) UNSP_CASES(UNSP_CMP)
+	UNSP_CASES(UNSP_NEG) UNSP_CASES(UNSP_XOR) UNSP_CASES(UNSP_LOAD) UNSP_CASES(UNSP_OR) UNSP_CASES(UNSP_AND)
+	UNSP_CASES(UNSP_TEST) UNSP_CASES(UNSP_STORE)
+	}
+	return UNSP_NAME(Other)(m, c, op);
+}
+#undef UNSP_CASES
+#undef UNSP_CASE
+#undef UNSP_CASE_BRANCH
+#undef UNSP_KIND_TOP
+#undef UNSP_KIND_MODES
+#undef UNSP_KIND
 
 #undef UNSP_CS
 #undef UNSP_DS

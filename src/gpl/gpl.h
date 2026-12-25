@@ -109,10 +109,23 @@ struct Gpl {
 	const uint8_t* flash; // the SPI flash
 	uint32_t flashSize;
 	uint16_t lineBuffer[GPL_MAX_WIDTH];
+	// Colours as shown with the saturation and fade registers at shownFor, 0 for one not worked out yet
+	uint32_t shown[0x8000];
+	uint32_t shownFor;
+	bool shownClear;
 	uint32_t* picture; // width by height
 	unsigned width, height;
 	int16_t* sound;
 	size_t soundFrames, soundMax;
+	// Where the CPU's 32K-word pages are in memory, NULL for one that's decoded each time, and what the pages
+	// depend on (gplMapCheck)
+	const uint16_t* readPage[128];
+	uint16_t* writePage[128];
+	bool pageTried[128];
+	uint64_t mapKey;
+	// The interrupt lines as last worked out: only the registers and the ticks change them
+	bool linesKnown, quiet, fiqLine; // quiet: known, and none are up
+	uint8_t irqLines;
 };
 
 bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
@@ -131,6 +144,7 @@ void gplLoaded(struct Gpl* m);
 // video.c
 uint16_t gplBusRead(struct Gpl* m, uint32_t a);
 uint16_t gplCsRead(const struct Gpl* m, uint32_t a);
+const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n);
 void gplDrawLine(struct Gpl* m, unsigned line);
 void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height);
 void gplGraphicsWrite(struct Gpl* m, uint32_t a, uint16_t v);

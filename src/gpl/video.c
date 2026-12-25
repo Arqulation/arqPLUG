@@ -1,7 +1,10 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
+
 #include "gpl.h"
+
+#include <string.h>
 
 // The picture unit: the SPG2xx's tile layers and sprites, four layers of them, with graphics anywhere in
 // the chip-select space and four palettes of 256. Registers by their address less 0x7000.
@@ -462,6 +465,43 @@ static uint32_t rgb888(const struct GplState* s, uint16_t c) {
 	return (uint32_t) ch[0] << 16 | (uint32_t) ch[1] << 8 | (uint32_t) ch[2];
 }
 
+// A line's colours as shown. Without the saturation control each channel only has 32 values to work out
+static void showColours(struct Gpl* m, uint32_t* to, const uint16_t* from) {
+	unsigned const sat = m->s.video[V_SATURATION] & 0xFF;
+	if (sat != 0x20 && sat) {
+		// Kept from line to line, once two in a row have the same settings
+		uint32_t const now = 1u << 16 | sat << 8 | (m->s.video[V_FADE] & 0xFF);
+		if (now != m->shownFor) {
+			m->shownFor = now;
+			m->shownClear = false;
+			for (unsigned x = 0; x < m->width; x++) {
+				to[x] = rgb888(&m->s, from[x]);
+			}
+			return;
+		}
+		if (!m->shownClear) {
+			memset(m->shown, 0, sizeof m->shown);
+			m->shownClear = true;
+		}
+		for (unsigned x = 0; x < m->width; x++) {
+			uint32_t* const at = &m->shown[from[x] & 0x7FFF];
+			if (!*at) {
+				*at = 1u << 24 | rgb888(&m->s, from[x]);
+			}
+			to[x] = *at & 0xFFFFFF;
+		}
+		return;
+	}
+	uint8_t shown[32];
+	for (unsigned v = 0; v < 32; v++) {
+		shown[v] = (uint8_t) rgb888(&m->s, (uint16_t) v);
+	}
+	for (unsigned x = 0; x < m->width; x++) {
+		uint16_t const c = from[x];
+		to[x] = (uint32_t) shown[c >> 10 & 31] << 16 | (uint32_t) shown[c >> 5 & 31] << 8 | shown[c & 31];
+	}
+}
+
 static void composeLine(struct Gpl* m, unsigned line) {
 	for (unsigned x = 0; x < m->width; x++) {
 		m->lineBuffer[x] = 0;
@@ -484,15 +524,18 @@ void gplDrawLine(struct Gpl* m, unsigned line) {
 	if ((m->s.video[V_PPU] & 0x80)) {
 		// The TV shows the frame buffer at FBI
 		uint32_t const from = frameBuffer(&m->s, V_FBI) + line * m->width;
-		for (unsigned x = 0; x < m->width; x++) {
-			to[x] = rgb888(&m->s, graphicsWord(m, from + x));
+		uint16_t const* words = gplRamRun(m, from, m->width);
+		if (!words) {
+			for (unsigned x = 0; x < m->width; x++) {
+				m->lineBuffer[x] = graphicsWord(m, from + x);
+			}
+			words = m->lineBuffer;
 		}
+		showColours(m, to, words);
 		return;
 	}
 	composeLine(m, line);
-	for (unsigned x = 0; x < m->width; x++) {
-		to[x] = rgb888(&m->s, m->lineBuffer[x]);
-	}
+	showColours(m, to, m->lineBuffer);
 }
 
 // FB_PPU_GO: the layers and sprites drawn into the frame buffer at FBO, here all at once
