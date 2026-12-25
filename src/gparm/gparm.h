@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "../i2cmem.h"
 #include "../spg2xx/spg2xx.h"
+#include "nandecc.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -104,6 +106,7 @@ struct GpArmState {
 	// the sprites' extra words (+0x6000), a 32-bit word each
 	uint32_t ppu[0x2000];
 	struct GpArmSensor sensor;
+	struct I2cMem eeprom;            // the NAND boards' settings chip, on port C
 	struct GpArmPanel panel;
 	uint32_t rtcStatus, rtcPart, rtcBeats;   // the real-time clock's interrupts raised, and its 2048 Hz beat
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
@@ -118,6 +121,9 @@ struct GpArm {
 	uint32_t nandSize;
 	uint8_t* nandPool;             // the written blocks, GPARM_NAND_POOL of them
 	uint32_t nandPoolSize;
+	struct NandEcc* ecc;           // the pages' error correction, on the boards that use this code
+	uint32_t eccRow;               // the page last corrected, in eccPage (~0: none)
+	uint8_t eccPage[GPARM_NAND_STRIDE];
 	unsigned nandPage, nandSpare;   // the data and spare bytes of a page, from the dump's size
 	uint16_t buttons;
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)

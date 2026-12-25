@@ -426,6 +426,19 @@ static uint8_t* nandPageAt(struct GpArm* m, uint32_t row) {
 	return (uint8_t*) m->nand + (size_t) row * stride;
 }
 
+// The same as the program should see it, the dump's flipped bits put right
+static uint8_t const* nandPageRead(struct GpArm* m, uint32_t row) {
+	uint8_t const* const page = nandPageAt(m, row);
+	if (!page || !m->ecc || m->s.nandSlot[row / 64]) return page;
+	if (m->eccRow != row) {
+		memcpy(m->eccPage, page, m->nandPage + m->nandSpare);
+		unsigned const n = nandEccCorrect(m->ecc, m->eccPage);
+		if (n && m->debug) fprintf(stderr, "gp: nand page %u: %u bits put right\n", row, n);
+		m->eccRow = row;
+	}
+	return m->eccPage;
+}
+
 static void nandErase(struct GpArm* m, uint32_t row) {
 	uint32_t const stride = m->nandPage + m->nandSpare, block = row / 64;
 	m->s.nandFailed = false;
@@ -465,7 +478,7 @@ static uint8_t nandByte(struct GpArm* m) {
 	switch (m->s.nandMode) {
 	case 1: return nandId(m, m->s.nandCol++);
 	case 2: {
-		uint8_t const* const page = nandPageAt(m, m->s.nandRow);
+		uint8_t const* const page = nandPageRead(m, m->s.nandRow);
 		uint32_t const col = m->s.nandCol++;
 		return page && col < m->nandPage + m->nandSpare ? page[col] : 0xFF;
 	}
@@ -493,7 +506,7 @@ static void nandCommand(struct GpArm* m, uint8_t c) {
 		break;
 	case 0x85: m->s.nandCol = lo & 0xFFFF; m->s.nandMode = 4; break;   // random data in
 	case 0x35: {   // a page read into the buffer, for a copy
-		uint8_t const* const page = nandPageAt(m, hi);
+		uint8_t const* const page = nandPageRead(m, hi);
 		memset(m->s.nandBuffer, 0xFF, sizeof m->s.nandBuffer);
 		if (page) memcpy(m->s.nandBuffer, page, m->nandPage + m->nandSpare);
 		m->s.nandCol = lo & 0xFFFF;
@@ -537,6 +550,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		v = *regAt(m, a + 4);
 		if (a == 0xC0000040 && !m->s.sensor.out) v &= ~0x40u;   // the motion sensor holding its data line low
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
+		if (a == 0xC0000040 && m->nand && !m->s.eeprom.out) v &= ~2u;   // the settings chip holding its data line low
+		else if (a == 0xC0000040 && m->nand && m->s.eeprom.phase && !(*regAt(m, 0xC0000048) & 2)) v |= 2;
 		if (m->nand && (m->s.powerKey || (m->buttons & PLUG_START))) {   // the power key, low when held, on some boards:
 			if (a == 0xC0000040) v &= ~0x400u;   // on port C
 			if (a == 0xC00000A0) v &= ~4u;       // on port F
@@ -740,6 +755,10 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		return;
 	}
 	*r = v;
+	if (m->nand && (a == 0xC0000040 || a == 0xC0000044 || a == 0xC0000048)) {   // the settings chip: pin 1 its data, pin 2 its clock
+		uint32_t const pins = *regAt(m, 0xC0000044) | ~*regAt(m, 0xC0000048);   // high unless driven low
+		i2cMemLines(&m->s.eeprom, pins & 4, pins & 2);
+	}
 	if (a == 0xC0000044 || a == 0xC0000048) gpArmSensorPins(m, *regAt(m, 0xC0000044), *regAt(m, 0xC0000048));
 	if (a == 0xC0080008) {   // a byte out of the SPI port, its answer into the FIFO
 		uint8_t const in = spiByte(m, (uint8_t) v);
@@ -867,6 +886,32 @@ static bool cp15Write(struct GpArm* m, uint32_t opcode, uint32_t value) {
 #include "arm-run.inc"
 #pragma GCC diagnostic pop
 
+// The code of the dump's pages, if nandecc.c knows it: most of the written ones among 256 spread over it match.
+// Some boards have another on their first pages
+static void nandEccFind(struct GpArm* m) {
+	uint32_t const stride = m->nandPage + m->nandSpare, rows = m->nandSize / stride;
+	m->eccRow = ~0u;
+	m->ecc = malloc(sizeof *m->ecc);
+	if (!m->ecc) return;
+	for (unsigned kind = 0; kind < NAND_ECC_KINDS; kind++) {
+		nandEccInit(m->ecc, (enum NandEccKind) kind);
+		if (stride < nandEccBytes(m->ecc)) continue;
+		unsigned clean = 0, tried = 0;
+		for (uint32_t i = 0; i < 256; i++) {
+			uint8_t const* const page = m->nand + (size_t) (rows / 256 * i) * stride;
+			if (page[0] == 0xFF && !memcmp(page, page + 1, 511)) continue;
+			tried++;
+			clean += nandEccClean(m->ecc, page);
+		}
+		if (clean * 2 > tried) {
+			if (m->debug) fprintf(stderr, "gp: nand pages with error correction %u\n", kind);
+			return;
+		}
+	}
+	free(m->ecc);
+	m->ecc = NULL;
+}
+
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize) {
 	memset(m, 0, sizeof *m);
 	m->sdram = calloc(1, GPARM_SDRAM);
@@ -876,6 +921,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->spiSize = m->spi ? spiSize : 0;
 	m->nand = nand;
 	m->nandSize = nandSize;
+	m->debug = getenv("GPARM_DEBUG") != NULL;
 	// 2048-byte pages with 64 or 128 spare bytes: whichever makes a power of two of pages
 	m->nandPage = 2048;
 	m->nandSpare = 64;
@@ -884,8 +930,8 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 		m->nandPoolSize = GPARM_NAND_POOL * 64 * (m->nandPage + m->nandSpare);
 		m->nandPool = malloc(m->nandPoolSize);
 		if (!m->nandPool) return false;
+		nandEccFind(m);
 	}
-	m->debug = getenv("GPARM_DEBUG") != NULL;
 	m->width = 320;
 	m->height = 240;
 	for (unsigned i = 0; i < 8; i++) m->adc[i] = 0xFFC0;   // no key down
@@ -896,7 +942,9 @@ void gpArmFree(struct GpArm* m) {
 	free(m->sdram);
 	free(m->spi);
 	free(m->nandPool);
+	free(m->ecc);
 	m->nandPool = NULL;
+	m->ecc = NULL;
 	m->sdram = NULL;
 }
 
@@ -906,6 +954,8 @@ void gpArmReset(struct GpArm* m) {
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
 	if (m->nandPool) memset(m->nandPool, 0, m->nandPoolSize);
+	i2cMemReset(&m->s.eeprom, 256);
+	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // blank: no set has a dump of one
 	uint32_t start = 0;
 	if (m->spi && m->spiSize > 0x1000 && !memcmp(m->spi, "GPNV", 4)) {
 		// The later chips' header: the first stage after 0x800 bytes of it, its size at 0x10 and where it
@@ -935,7 +985,7 @@ void gpArmReset(struct GpArm* m) {
 			uint8_t const* const p = m->nand + b * block;
 			if (!(p[0] == 0x18 && p[1] == 0xF0 && p[2] == 0x9F && p[3] == 0xE5 && p[16] == 0x18)) continue;
 			for (unsigned pg = 0; pg < 128 && (size_t) b * block + (pg + 1) * stride <= m->nandSize; pg++)
-				memcpy(m->sdram + pg * m->nandPage, p + pg * stride, m->nandPage);
+				memcpy(m->sdram + pg * m->nandPage, nandPageRead(m, b * 64 + pg), m->nandPage);
 			if (m->debug) fprintf(stderr, "gp: nand first stage at block %u\n", b);
 			break;
 		}
@@ -1079,6 +1129,7 @@ void gpArmLoaded(struct GpArm* m) {
 	for (unsigned c = 0; c < 2; c++) if (s->dacFill[c] > 16) s->dacFill[c] = 16;
 	if (s->uartFill >= sizeof s->uart) s->uartFill = 0;
 	s->sensor.device &= 1;
+	i2cMemLoaded(&s->eeprom);
 	if (s->panel.shownX + s->panel.shownW > GPARM_PANEL || s->panel.shownY + s->panel.shownH > GPARM_PANEL) s->panel.shownW = 0;
 	gpArmSoundLoaded(m);
 	gparm_stepReset(m);

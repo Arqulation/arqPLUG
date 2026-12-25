@@ -35,6 +35,7 @@ set(CORE_SOURCES
 	src/z80tv/z80tv.c
 	src/trkfldch/trkfldch.c
 	src/gparm/gparm.c
+	src/gparm/nandecc.c
 	src/gparm/panel.c
 	src/gparm/sensor.c
 	src/gparm/video.c
@@ -111,6 +112,10 @@ add_executable(i2ctest tests/i2ctest.c src/i2cmem.c)
 target_include_directories(i2ctest PRIVATE src)
 add_executable(i2c64test tests/i2c64test.c src/i2cmem64.c)
 target_include_directories(i2c64test PRIVATE src)
+
+# The NAND pages' error correction, against a page of a dump
+add_executable(nandecctest tests/nandecctest.c src/gparm/nandecc.c)
+target_include_directories(nandecctest PRIVATE src)
 
 # The 93C66 EEPROM driven like a game drives it
 add_executable(mwtest tests/mwtest.c src/mwmem.c)
