@@ -140,7 +140,10 @@ evidence (Arqulators' docs/STRUCTURE.md).
       each spot opens. The two panels' pictures are sideways, for a unit held upright; they aren't turned
       here, and a touch goes by the picture as shown.
     - The accelerometer on one board is taken as a Bosch BMA250 lying flat until the stick tilts it. Which
-      way each axis points is a guess.
+      way each axis points is a guess. Its game needs swings of more than 1 g, so a quick move of the stick
+      adds a jerk that dies away over a few frames; how strong is this emulator's choice. The same unit has
+      a reel, two contacts a quarter step apart on port E's pins 6 and 7, which R winds in and L lets out at
+      four quarter steps a frame.
     - Six boards' save EEPROMs, which MAME leaves out, are taken as 24C16s. One only starts if it was formatted at
       the factory, so a new one gets the header its program looks for. One asks for block 7, which a smaller chip strapped to
       that address would also answer.
@@ -168,6 +171,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
 15. **Buttons MAME leaves blank** (OWN_BUTTONS in tools/mksets.py) come from the pins a program tests and from
     what each does on screen. Which is which on the real unit is a guess.
     - The music camera (docs/notes/camera.md) gets a hand the stick moves, not a camera picture.
+    - The pulse sender's timing (docs/notes/pulse-sender.md) is the middle of what its program accepts, and what its
+      bits 0 to 3 are isn't known.
     - The learning unit with its own keyboard has a dozen of its keys on buttons, enough to reach and play its
       activities but not to type a name.
     - The talking toy hears its words from buttons (docs/notes/voice.md), not a microphone.

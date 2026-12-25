@@ -24,7 +24,7 @@ struct GplTick {
 	uint64_t next, period; // period 0: stopped
 };
 
-enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICK_TIMER_A, GPL_TICK_DRAW = GPL_TICK_TIMER_A + 4, GPL_TICK_DAC, GPL_TICKS };
+enum { GPL_TICK_TB_A, GPL_TICK_TB_B, GPL_TICK_TB_C, GPL_TICK_SOUND, GPL_TICK_RTC, GPL_TICK_TIMER_A, GPL_TICK_DRAW = GPL_TICK_TIMER_A + 4, GPL_TICK_DAC, GPL_TICK_PULSE, GPL_TICKS };
 
 // One of the two DAC channels software plays its own samples through
 struct GplDac {
@@ -63,6 +63,13 @@ struct GplState {
 	uint64_t airAt;
 	struct I2cMem camera; // the registers of a camera on the sensor port
 	uint8_t tiltCount, tiltCmd, tiltOut; // the accelerometer: clocks since its chip select fell, the command, its answer
+	uint16_t pulses;   // the pulse sender's packet, how much of it is out in edges, and what was last said
+	uint8_t pulseAt, pulseIdle;
+	uint16_t pulseSaid;
+	uint8_t pulseMode; // the sport its selector is on, 0 to 2
+	bool pulseHeld;    // the button that turns the selector was down
+	uint8_t reel; // how far the reel beside the accelerometer has turned, in quarter steps
+	int16_t tiltAim[2], tiltJerk[2]; // where the stick was last frame, and what its moves add, in 256ths of a g
 	// Each DMA channel's other transfer, from its registers 1 to 6: written while one waits or runs, it follows
 	// it. dmaSets counts the ones given before the channel starts; dmaQueued and dmaEvery are a bit a channel.
 	uint16_t dmaNext[4][8];

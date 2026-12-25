@@ -606,11 +606,30 @@ static uint8_t tiltRegister(const struct Gpl* m, unsigned r) {
 	while (g[2] < 255 && (g[2] + 1) * (g[2] + 1) <= left) {
 		g[2]++;
 	}
+	for (unsigned i = 0; i < 2; i++) {
+		int const v = g[i] + m->s.tiltJerk[i];
+		g[i] = v > 511 ? 511 : v < -512 ? -512 : v;
+	}
 	if (r >= 2 && r < 8) {
 		unsigned const v = (unsigned) g[(r - 2) / 2] << 6 & 0xFFC0;
 		return (uint8_t) ((r & 1) ? v >> 8 : (v & 0xC0) | 1);
 	}
+	if (r == 0x0C) {
+		// Which way it's held: bit 7 flat (within about 20 degrees), 4-5 which edge is up
+		if ((g[0] * g[0] + g[1] * g[1]) * 8 < g[2] * g[2]) {
+			return 0x80;
+		}
+		return abs(g[1]) < abs(g[0]) ? (g[0] < 0 ? 0x10 : 0) : g[1] < 0 ? 0x20 : 0x30;
+	}
 	return r == 0 ? 3 : 0;
+}
+
+// A quick move of the stick jerks the unit as well as tilting it, and that dies away over a few frames
+static void tiltMoved(struct Gpl* m) {
+	for (unsigned i = 0; i < 2; i++) {
+		m->s.tiltJerk[i] = (int16_t) (m->s.tiltJerk[i] * 3 / 4 + (m->aim[i] - m->s.tiltAim[i]) / 96);
+		m->s.tiltAim[i] = m->aim[i];
+	}
 }
 
 // Port B's outputs changed from before
@@ -855,6 +874,21 @@ static bool guardLine(const struct GplState* s) {
 	return edges <= GUARD_EDGES && (edges & 1);
 }
 
+// The reel's quarter steps in a frame, and about how many clocks they're spread over
+enum { REEL_STEPS = 4, REEL_FRAME = CLOCK / 60 };
+
+// Which way the reel is being turned: R winds the line in and L lets it out
+static int reelTurn(const struct Gpl* m) {
+	return (m->buttons & PLUG_R ? 1 : 0) - (m->buttons & PLUG_L ? 1 : 0);
+}
+
+// The reel's two contacts on port E's pins 6 and 7, a quarter step apart and low when closed
+static uint16_t reelPins(const struct Gpl* m) {
+	static uint16_t const closed[4] = { 0, 0x80, 0xC0, 0x40 };
+	unsigned const at = (unsigned) ((m->s.clock - m->s.frameStart) * REEL_STEPS / REEL_FRAME);
+	return closed[(unsigned) (m->s.reel + reelTurn(m) * (int) (at < REEL_STEPS ? at : REEL_STEPS - 1)) & 3];
+}
+
 static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 	struct GplState* const s = &m->s;
 	unsigned const base = SYS_IOA + port * 8;
@@ -864,6 +898,9 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		// Port E's bits 15-14 are the boot pins the boot ROM reads: both low on a NAND board, for the flash
 		uint16_t pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
 		pins &= (uint16_t) ~matrixLow(m, port);
+		if (port == 4 && m->ports->tilt) {
+			pins &= (uint16_t) ~reelPins(m);
+		}
 		if (port == 1 && m->ports->tilt && (s->tiltCmd & 0x80) && s->tiltCount >= 8 && !(s->tiltOut & 0x80)) {
 			pins &= (uint16_t) ~TILT_OUT;
 		}
@@ -1692,6 +1729,71 @@ static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 #define UNSP_ISA 20
 #include "../unsp/unsp.inc"
 
+// A controller that sends pulses to a receiver on external input A (docs/notes/pulse-sender.md): a mark, then a
+// short space for a 1 or a long one for a 0. A packet is ten data bits, sent inverted, and how many of those are 0,
+// modulo 8; it goes out twice. Lengths are in microseconds
+enum { PULSE_PORT = 4 }; // what struct PlugPorts gives for a button that sets a bit in the packet
+enum { PULSE_MARK = 600, PULSE_ONE = 600, PULSE_ZERO = 1200, PULSE_GAP = 8000, PULSE_BITS = 13, PULSE_EDGES = 2 * PULSE_BITS + 2 };
+
+static uint16_t pulseData(const struct Gpl* m) {
+	uint16_t data = (uint16_t) ((m->s.pulseMode % 3 + 1) << 5); // the selector
+	for (unsigned i = 0; i < 12; i++) {
+		if ((m->buttons >> i & 1) && m->ports->port[i] == PULSE_PORT) {
+			data |= m->ports->mask[i];
+		}
+	}
+	return data;
+}
+
+static void pulseWait(struct GplState* s, uint32_t us) {
+	s->tick[GPL_TICK_PULSE].period = (uint64_t) (CLOCK / 1000000 * us) << 16;
+	s->tick[GPL_TICK_PULSE].next = (s->clock << 16) + s->tick[GPL_TICK_PULSE].period;
+}
+
+// The next edge: an even one starts a mark, pulling the receiver's line low, and an odd one ends it
+static void pulseTick(struct GplState* s) {
+	unsigned const edge = s->pulseAt % PULSE_EDGES;
+	// P_MINT_Ctrl bit 4 picks the rising edge
+	if ((s->sys[SYS_MINT_CTRL] >> 4 & 1) == (edge & 1)) {
+		s->sys[SYS_INT1] |= 1;
+	}
+	s->pulseAt++;
+	if (!(edge & 1)) {
+		pulseWait(s, PULSE_MARK);
+	} else if (edge < 2 * PULSE_BITS) {
+		pulseWait(s, (s->pulses >> (PULSE_BITS - 1 - edge / 2) & 1) ? PULSE_ONE : PULSE_ZERO);
+	} else if (s->pulseAt < 2 * PULSE_EDGES) {
+		pulseWait(s, PULSE_GAP);
+	} else {
+		s->tick[GPL_TICK_PULSE].period = 0;
+	}
+}
+
+// Once a frame: sends while anything is held or has changed, and now and then for a program that has just started
+static void pulseFrame(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	bool const held = m->buttons & PLUG_SELECT;
+	if (held && !s->pulseHeld) {
+		s->pulseMode = (uint8_t) ((s->pulseMode + 1) % 3);
+	}
+	s->pulseHeld = held;
+	uint16_t const data = pulseData(m);
+	if (s->pulseIdle < 30) {
+		s->pulseIdle++;
+	}
+	if (s->tick[GPL_TICK_PULSE].period || (!(data & ~0x60) && data == s->pulseSaid && s->pulseIdle < 30)) {
+		return;
+	}
+	unsigned zeros = 0;
+	for (unsigned i = 0; i < 10; i++) {
+		zeros += data >> i & 1;
+	}
+	s->pulses = (uint16_t) ((~data & 0x3FF) << 3 | (zeros & 7));
+	s->pulseSaid = data;
+	s->pulseAt = s->pulseIdle = 0;
+	pulseWait(s, PULSE_GAP);
+}
+
 static void ticked(struct Gpl* m, unsigned which) {
 	struct GplState* const s = &m->s;
 	switch (which) {
@@ -1710,6 +1812,9 @@ static void ticked(struct Gpl* m, unsigned which) {
 	case GPL_TICK_DRAW:
 		s->tick[which].period = 0;
 		return;
+	case GPL_TICK_PULSE:
+		pulseTick(s);
+		break;
 	case GPL_TICK_RTC:
 		rtcStep(s);
 		break;
@@ -1892,6 +1997,9 @@ void gplReset(struct Gpl* m) {
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	memcpy(m->aim, stick, sizeof m->aim);
+	if (m->ports->tilt) {
+		tiltMoved(m);
+	}
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	for (unsigned i = 0; i < 12; i++) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3 && !m->ports->row[i]) {
@@ -1947,6 +2055,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	m->soundFrames = 0;
 	uint64_t const start = s->clock;
 	s->frameStart = start;
+	if (m->ports->port[4] == PULSE_PORT) {
+		pulseFrame(m);
+	}
 	if (m->board->flags & PLUG_BOARD_FRAME_END) {
 		// These games' vblank handler spins until the frame-end interrupt, on the same line, has been served, so it
 		// has to come after vblank's and get in while that handler runs
@@ -1985,6 +2096,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 		}
 		m->width = 160;
 		m->height = 128;
+	}
+	if (m->ports->tilt) {
+		s->reel = (uint8_t) (s->reel + reelTurn(m) * REEL_STEPS);
 	}
 	return m->soundFrames;
 }
