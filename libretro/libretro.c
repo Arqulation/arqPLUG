@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "libretro.h"
 #include "options.h"
+#include "gparm/gparm.h"
 #include "plug.h"
 
 #include <stdio.h>
@@ -96,6 +97,11 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		info->geometry.base_width = 160;
 		info->geometry.base_height = 128;
 		info->geometry.aspect_ratio = 5.0f / 4.0f;
+	}
+	if (loaded && plug.gparm && plug.gparm->handheld) {
+		// The GeneralPlus ARM pocket units' 128 by 128 LCD
+		info->geometry.base_width = info->geometry.base_height = 128;
+		info->geometry.aspect_ratio = 1.0f;
 	}
 	info->timing.fps = loaded ? plug.fps : f->fps;
 	info->timing.sample_rate = f->soundRate;

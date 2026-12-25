@@ -580,7 +580,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	}
 }
 
-// Memory: SDRAM from 0 (mirrored through its 64 MB window... up to 0x10000000), internal RAM at
+// Memory: SDRAM from 0 (32 MB, the most any set uses, mirrored up to 0x10000000), internal RAM at
 // 0xF8000000
 static uint8_t* memAt(struct GpArm* m, uint32_t a) {
 	if (a < 0x10000000) return m->sdram + (a & (GPARM_SDRAM - 1));
@@ -839,6 +839,11 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 		fprintf(stderr, " control %08x ttb %08x\n", m->s.control, m->s.ttb);
 	}
 	m->frames++;
+	if (m->debug && m->frames % 600 == 0) {
+		uint32_t top = GPARM_SDRAM;
+		while (top && !m->sdram[top - 1]) top--;
+		fprintf(stderr, "gp: ram used to %08x\n", top);
+	}
 	if (m->s.powerKey) m->s.powerKey--;
 	if (m->debug) {
 		char const* const dump = getenv("GPARM_DUMP");
@@ -859,6 +864,13 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 }
 
 void gpArmLoaded(struct GpArm* m) {
+	// A crafted state's fills and places brought into range
+	struct GpArmState* const s = &m->s;
+	if (s->spiFill > 7) s->spiFill = 7;
+	for (unsigned c = 0; c < 2; c++) if (s->dacFill[c] > 16) s->dacFill[c] = 16;
+	if (s->uartFill >= sizeof s->uart) s->uartFill = 0;
+	s->sensor.device &= 1;
+	if (s->panel.shownX + s->panel.shownW > GPARM_PANEL || s->panel.shownY + s->panel.shownH > GPARM_PANEL) s->panel.shownW = 0;
 	gpArmSoundLoaded(m);
 	gparm_stepReset(m);
 }

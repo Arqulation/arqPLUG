@@ -556,7 +556,7 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
-	       (p->trk ? sizeof p->trk->s : 0);
+	       (p->trk ? sizeof p->trk->s : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize : 0);
 }
 
 static void put32(uint8_t* at, uint32_t v) {
@@ -611,6 +611,11 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	if (p->trk) {
 		memcpy(data + STATE_SIZE, &p->trk->s, sizeof p->trk->s);
 	}
+	if (p->gparm) {   // the flash too: these programs write their saves to it
+		memcpy(data + STATE_SIZE, &p->gparm->s, sizeof p->gparm->s);
+		memcpy(data + STATE_SIZE + sizeof p->gparm->s, p->gparm->sdram, GPARM_SDRAM);
+		if (p->gparm->spi) memcpy(data + STATE_SIZE + sizeof p->gparm->s + GPARM_SDRAM, p->gparm->spi, p->gparm->spiSize);
+	}
 }
 
 bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
@@ -656,6 +661,12 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	if (p->x2) {
 		memcpy(&p->x2->s, data + STATE_SIZE, sizeof p->x2->s);
 		x2Loaded(p->x2);
+	}
+	if (p->gparm) {
+		memcpy(&p->gparm->s, data + STATE_SIZE, sizeof p->gparm->s);
+		memcpy(p->gparm->sdram, data + STATE_SIZE + sizeof p->gparm->s, GPARM_SDRAM);
+		if (p->gparm->spi) memcpy(p->gparm->spi, data + STATE_SIZE + sizeof p->gparm->s + GPARM_SDRAM, p->gparm->spiSize);
+		gpArmLoaded(p->gparm);
 	}
 	if (p->s29) {
 		memcpy(&p->s29->s, data + STATE_SIZE, sizeof p->s29->s);

@@ -24,7 +24,7 @@ struct GpArmCpu {
 	bool halted;
 };
 
-enum { GPARM_SDRAM = 64 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
+enum { GPARM_SDRAM = 32 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
 
 // The motion sensor (sensor.c): the bus's lines, where the transfer stands, and the registers written
 enum { SENSOR_IDLE, SENSOR_ADDRESS, SENSOR_INDEX, SENSOR_WRITE, SENSOR_READ };
