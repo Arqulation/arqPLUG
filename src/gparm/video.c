@@ -385,8 +385,9 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		unsigned const attr = w1 >> 16 ^ (corners ? (later ? 4u : 0u) : (later || mode25) ? 12u : 0u);
 		uint32_t tile = (w0 & 0xFFFF) | (uint32_t) (extra & 0x7F) << 16;
 		if (!tile || (attr >> 12 & 3) != depth) continue;
-		// The extended entry's large size bit (bit 2 of its second halfword): sizes four times as big
-		unsigned const large = (m->s.ppu[0x6000 / 4 + n] >> 16 & 4) ? 2 : 0;
+		// The extended entry's large size bit (bit 2 of its second halfword): sizes four times as big. Only with
+		// the extended entries on: a program that leaves them off may have anything in that RAM
+		unsigned const large = (ctrl & 0x7C0000) && (m->s.ppu[0x6000 / 4 + n] >> 16 & 4) ? 2 : 0;
 		unsigned const w = 8u << ((attr >> 4 & 3) + large), h = 8u << ((attr >> 6 & 3) + large);
 		unsigned const bpp = ((attr & 3) + 1) * 2;
 		// The last colour mode covers several formats, told apart by the palette number: 11 is 16 bits a
