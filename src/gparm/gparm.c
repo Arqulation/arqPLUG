@@ -500,6 +500,31 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		*r = v;
 		return;
 	}
+	if (a == 0xD0800000 && (v & 1) && m->nand) {
+		// The newer error correction engine, started on a page in memory: done at once, with no errors.
+		// Its report's bit 28 says every byte is 0; bits 4 and 24 that the page is erased, its parity too
+		uint32_t const from = *regAt(m, 0xD0800004), parity = *regAt(m, 0xD0800008), n = ((v >> 16 & 0xF) + 1) * 512;
+		bool zero = true, erased = true;
+		for (uint32_t i = 0; i < n && (zero || erased); i++) {
+			uint32_t const b = busRead(m, from + i, 1) & 0xFF;
+			zero = zero && b == 0;
+			erased = erased && b == 0xFF;
+		}
+		for (uint32_t i = 0; i < 16 && erased; i++) erased = (busRead(m, parity + i, 1) & 0xFF) == 0xFF;
+		*r = v & ~1u;
+		*regAt(m, 0xD080000C) = 1;
+		*regAt(m, 0xD0800018) = zero ? 0x10000001 : erased ? 0x01000011 : 1;
+		*regAt(m, 0xD0800024) = 0;
+		return;
+	}
+	if (a == 0xD080000C) {   // its interrupt status: written 1 to clear
+		*r &= ~v;
+		return;
+	}
+	if (a == 0xD0800010) {   // its reset: over at once
+		*r = 0;
+		return;
+	}
 	if (a == 0xD0900144) {
 		*r = v;
 		nandCommand(m, (uint8_t) v);
