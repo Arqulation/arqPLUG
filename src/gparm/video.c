@@ -260,6 +260,22 @@ static void alphaPixel(uint16_t* to, uint16_t pixel) {
 	*to = a == 15 ? rgb : rgbMix((*to & 0x8000) ? 0 : *to, rgb, a * 32 / 15);
 }
 
+// The formats of 16-bit sprite pixels
+enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND };
+
+static void directPixel(struct GpArm* m, uint16_t* to, uint16_t pixel, unsigned format, unsigned base) {
+	if (format == SPRITE_RGBA) {
+		alphaPixel(to, pixel);
+	} else if (format == SPRITE_RGB565) {   // with one colour transparent, if the register's bit 24 is set
+		uint32_t const clear = reg(m, 0x1F4);
+		if (!(clear & 0x1000000) || pixel != (clear & 0xFFFF)) *to = (uint16_t) ((pixel >> 1 & 0x7FE0) | (pixel & 0x1F));
+	} else {   // a colour's number and in the high byte's low 6 bits how much of it
+		uint16_t const rgb = colour(m, (base + (pixel & 0xFF)) & 0x7FF);
+		unsigned const level = ((pixel >> 8 & 0x3F) + 1) / 2;
+		if (!(rgb & 0x8000) && level) *to = rgbMix((*to & 0x8000) ? 0 : *to, rgb, level);
+	}
+}
+
 static int sext10(unsigned v) {
 	return (int) (v & 0x3FF) - (int) ((v & 0x200) << 1);
 }
@@ -279,7 +295,7 @@ static bool spritesTopLeft(struct GpArm* m, uint32_t ctrl) {
 // A 2.5D sprite, its picture stretched over the four corners
 static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint32_t ctrl, uint32_t at,
                          unsigned w, unsigned h, unsigned bpp, unsigned bytesPerRow, unsigned attr, unsigned base,
-                         unsigned level, bool rgba) {
+                         unsigned level, unsigned format) {
 	unsigned const w0 = e[0] >> 16, w1 = e[1] & 0xFFFF, w2 = e[2] >> 16, w3 = e[3] & 0xFFFF, w4 = e[3] >> 16;
 	int px[4] = { sext10(w0), sext10(w2), sext10(w3), sext10(w4) };
 	int py[4] = { sext10(w1), sext10(w0 >> 10 | (w3 >> 10 & 15) << 6), sext10(w1 >> 10 | (w4 >> 10 & 15) << 6),
@@ -334,8 +350,8 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 			if (attr & 4) tx = w - 1 - tx;
 			if (attr & 8) ty = h - 1 - ty;
 			uint32_t const row = at + bytesPerRow * ty;
-			if (rgba) {
-				alphaPixel(&m->line[x], gfxHalf(m, row + 2 * tx));
+			if (format) {
+				directPixel(m, &m->line[x], gfxHalf(m, row + 2 * tx), format, base);
 				break;
 			}
 			uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, tx)) & 0x7FF);
@@ -354,7 +370,11 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 	// Fours of sprites, 0 all of them: 512 on the chips with the extended entries (control bits 18 to 22)
 	unsigned const count = (ctrl >> 8 & 0xFF) ? (ctrl >> 8 & 0xFF) * 4 : (ctrl & 0x7C0000) ? 512 : 1024;
 	unsigned const wrap = 0x3FF;
-	for (unsigned n = 0; n < count; n++) {
+	// With control bit 16 (special effects) an entry is twice as long, its second half the effect's (not drawn).
+	// The chip that has it also counts its palette banks in 256 colours, not 512, and has two more formats
+	bool const effects = ctrl & 0x10000;
+	for (unsigned i = 0; i < count; i++) {
+		unsigned const n = effects ? 2 * i : i;
 		uint32_t const w0 = m->s.ppu[0x2000 / 4 + 4 * n], w1 = m->s.ppu[0x2000 / 4 + 4 * n + 1];
 		uint32_t const w2 = m->s.ppu[0x2000 / 4 + 4 * n + 2];
 		unsigned const extra = w2 & 0xFFFF;
@@ -371,8 +391,12 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		unsigned const bpp = ((attr & 3) + 1) * 2;
 		// The last colour mode covers several formats, told apart by the palette number: 11 is 16 bits a
 		// pixel, on with MISC bit 3 (or 15)
-		bool const rgba = bpp == 8 && (attr >> 8 & 15) == 11 && (reg(m, P_MISC) & 0x8008);
-		unsigned const bytesPerRow = rgba ? w * 2 : bpp * w / 8;
+		unsigned const number = bpp == 8 ? attr >> 8 & 15 : 0;
+		unsigned const format = number == 11 && (reg(m, P_MISC) & 0x8008) ? SPRITE_RGBA
+		                      : number == 3 && effects                     ? SPRITE_RGB565
+		                      : number == 9 && effects                     ? SPRITE_BLEND
+		                                                                   : SPRITE_PALETTE;
+		unsigned const bytesPerRow = format ? w * 2 : bpp * w / 8;
 		// Direct addressing (control bit 4): the character number is the picture's offset from the
 		// segment in halfwords (16-byte steps with control bit 18), not a count of whole pictures
 		uint32_t const unit = (ctrl & 0x40000) ? 16 : 2;
@@ -381,12 +405,12 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		// bit 0
 		unsigned base = ((attr & 0x0F00) >> 4) >> bpp << bpp;
 		if (reg(m, P_PAL_CTRL) & 1) base |= (reg(m, P_MISC) & 0x8000) ? 0x100 : 0x200;
-		base |= ((attr >> 15 & 1) << 1 | (extra >> 7 & 1)) * 512;
+		base |= ((attr >> 15 & 1) << 1 | (extra >> 7 & 1)) * (effects ? 256 : 512);
 		unsigned const level = ((extra >> 8 & 0x3F) + 1) / 2;
 		// 2.5D sprites; one whose corner words are clear is a plain one
 		if (mode25 && corners) {
 			drawSprite25(m, line, &m->s.ppu[0x2000 / 4 + 4 * n], ctrl, at, w, h, bpp, bytesPerRow, attr, base, level,
-			             rgba);
+			             format);
 			continue;
 		}
 		if (m->debug && (((ctrl & 0x80) && (w1 >> 10 & 63) != 32) || ((ctrl & 0x40) && w0 >> 26)) && debugOnce(m, 9))
@@ -400,11 +424,11 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		}
 		unsigned const row = (line - (unsigned) y) & wrap;
 		if (row >= h) continue;
-		if (rgba) {
+		if (format) {
 			for (unsigned i = 0; i < w; i++) {
 				unsigned const sx = ((unsigned) x + i) & wrap;
 				unsigned const px = (attr & 4) ? w - 1 - i : i, py = (attr & 8) ? h - 1 - row : row;
-				if (sx < m->lineWidth) alphaPixel(&m->line[sx], gfxHalf(m, at + bytesPerRow * py + 2 * px));
+				if (sx < m->lineWidth) directPixel(m, &m->line[sx], gfxHalf(m, at + bytesPerRow * py + 2 * px), format, base);
 			}
 			continue;
 		}
