@@ -80,6 +80,7 @@ struct PlugSet {
 	uint8_t pulse;         // its square-wave device in plugPulses, 0 for none
 	uint16_t portChip;     // enum PlugPortChip flags: chips on the ports
 	uint8_t pen;           // its pen panel in plugPens, 0 for none
+	uint8_t keys;          // its extra keys in plugKeys, 0 for none
 };
 
 enum {
@@ -218,4 +219,11 @@ struct PlugPen {
 	bool sensed;
 };
 extern const struct PlugPen plugPens[];
+
+// A key grid's keys that have no button of their own: the twelve buttons' while L2 is held, then while R2 is. The pin
+// a key reads on and the pin across it, numbered as in PlugPorts, 0 for none
+struct PlugKeys {
+	uint8_t pin[24], across[24];
+};
+extern const struct PlugKeys plugKeys[];
 extern const size_t plugSetCount;

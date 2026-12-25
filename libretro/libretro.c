@@ -132,6 +132,8 @@ static const struct Button buttons[] = {
 	{ RETRO_DEVICE_ID_JOYPAD_R, PLUG_R, "R" },
 	{ RETRO_DEVICE_ID_JOYPAD_START, PLUG_START, "Start" },
 	{ RETRO_DEVICE_ID_JOYPAD_SELECT, PLUG_SELECT, "Select" },
+	{ RETRO_DEVICE_ID_JOYPAD_L2, PLUG_L2, "More Keys" },
+	{ RETRO_DEVICE_ID_JOYPAD_R2, PLUG_R2, "Still More Keys" },
 };
 
 enum { BUTTONS = sizeof buttons / sizeof *buttons };

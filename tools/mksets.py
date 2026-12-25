@@ -621,8 +621,7 @@ OWN_BUTTONS = {
 }
 
 # SPG2xx boards with a key grid, by MAME's name for their ports: the buttons on it as the pin on port A a key reads on
-# and the pin on port B that has to be low. The seven continents on the globe and the phone's number pad have no
-# button
+# and the pin on port B that has to be low. The rest are in KEYS
 GRIDS = {
 	"doraglobe": {0: (0, 5), 1: (3, 5), 2: (1, 5), 3: (2, 5), 4: (2, 2), 5: (3, 2), 6: (2, 3), 7: (2, 1), 8: (3, 4), 9: (3, 1), 10: (3, 3)},
 	"doraphone": {4: (1, 4), 5: (1, 5), 6: (2, 5), 7: (1, 6), 8: (0, 6), 9: (2, 6), 11: (3, 6)},
@@ -713,6 +712,18 @@ PENS = {
 	"wfcentro": (176, 3696, 184, 3544, 1),
 }
 PEN_ORDER = sorted(set(PENS.values()))
+
+# A key grid's other keys, by set or MAME's name for its ports: the buttons while L2 is held and then while R2 is, in
+# the order up, down, left, right, A, B, X, Y, L, R, Start, Select, as (port, pin, across port, across pin)
+CONTINENTS = {0: (0, 0, 1, 2), 1: (0, 1, 1, 3), 2: (0, 1, 1, 1), 3: (0, 0, 1, 1), 4: (0, 0, 1, 3), 5: (0, 0, 1, 4), 6: (0, 1, 1, 2)}
+# 1 to 9, 0, Repeat and Help
+NUMBER_PAD = {i: (0, i // 3, 1, 1 + i % 3) for i in range(9)}
+NUMBER_PAD.update({9: (0, 3, 1, 2), 10: (0, 3, 1, 1), 11: (0, 3, 1, 3)})
+# All 28 of the studio's, less the ones OWN_BUTTONS has
+STUDIO_KEYS = dict(enumerate(k for k in [(2, pin, 2, across) for across in (4, 5, 6) for pin in range(4)]
+	+ [(0, pin, 0, across) for across in (12, 13, 14, 15) for pin in range(4)] if k not in OWN_BUTTONS["wfart"][1].values()))
+KEYS = {"doraglobe": CONTINENTS, "doraphone": NUMBER_PAD, "doraphonep": NUMBER_PAD, "wfart": STUDIO_KEYS, "wfcentro": STUDIO_KEYS}
+KEY_ORDER = [CONTINENTS, NUMBER_PAD, STUDIO_KEYS]
 
 # The MAME state classes whose boards have a touch panel on the SPI port (docs/notes/touch-panel.md)
 TOUCH_CHIPS = {"jakks_tvtouch_state"}
@@ -899,7 +910,8 @@ def main():
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
 				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else 0,
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
-				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0))
+				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
+				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0))
 			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:
 					hosts[listed] = (name, sets[-1], board)
@@ -926,7 +938,7 @@ def main():
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
-				len(steps), host_set[13], board_table.index(board), host_set[15]))
+				len(steps), host_set[13], board_table.index(board), *host_set[15:]))
 
 	for listed in sorted({k[0] for k in xavix_hosts}):
 		for entry in ET.parse(os.path.join(sys.argv[1], "hash", listed + ".xml")).getroot().findall("software"):
@@ -948,7 +960,7 @@ def main():
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
-				len(steps), host_set[13], board_table.index(board), host_set[15]))
+				len(steps), host_set[13], board_table.index(board), *host_set[15:]))
 
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
 	with open(os.path.join(sys.argv[2], "regions.h"), "w") as f:
@@ -995,10 +1007,10 @@ def main():
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, ports, init, scramble, serial, pulse, key, flags, first, count, index, board, pen in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d}," % (
+	for name, parent, family, machine, ports, init, scramble, serial, pulse, key, flags, first, count, index, board, pen, keys in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d}," % (
 			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board, scramble,
-			serial, pulse, key, pen))
+			serial, pulse, key, pen, keys))
 	out("};")
 	out()
 	out("const struct PlugPulse plugPulses[] = {")
@@ -1011,6 +1023,14 @@ def main():
 	out("\t{0},")
 	for p in PEN_ORDER:
 		out("\t{%d, %d, %d, %d, %s}," % (p[:4] + ("true" if p[4] else "false",)))
+	out("};")
+	out()
+	out("const struct PlugKeys plugKeys[] = {")
+	out("\t{{0}, {0}},")
+	for keys in KEY_ORDER:
+		places = [keys.get(i) for i in range(24)]
+		out("\t{{%s}, {%s}}," % (", ".join("%d" % (1 + p[0] * 16 + p[1] if p else 0) for p in places),
+			", ".join("%d" % (1 + p[2] * 16 + p[3] if p else 0) for p in places)))
 	out("};")
 	out()
 

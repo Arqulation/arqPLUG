@@ -165,6 +165,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The wireless remote answers half a millisecond after it is asked. Its ID and resting tilt are made up, only the
       first player has one, and its second half isn't plugged in.
     - The light gun's wireless chip isn't identified; only the packets are known.
+    - One NAND board stops at its title screen, where no button does anything. The timer routine on its port B only
+      lights two lamps. How it reads the toys placed on it isn't known.
     - An SDA change with SCL high isn't taken as a start or stop while the chip itself holds the line low. One
       program's reads need that.
 
@@ -176,10 +178,11 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The learning unit with its own keyboard has a dozen of its keys on buttons, enough to reach and play its
       activities but not to type a name.
     - The talking toy hears its words from buttons (docs/notes/voice.md), not a microphone.
-    - The globe's seven continent keys and the phone's number pad have no button: there are more keys than buttons.
+    - Units with more keys than buttons (the globe, the phone, a drawing studio) have the rest on the same twelve
+      buttons while L2 is held, or R2 for a third set (KEYS in tools/mksets.py).
     - The touch panel's strengths (docs/notes/touch-panel.md) are made up to suit the games' own thresholds.
-    - The drawing studios' pens work (docs/notes/pen-panel.md). One has two grids of keys, and only a few are on
-      buttons.
+    - The drawing studios' pens work (docs/notes/pen-panel.md). What each key on the one with two grids is
+      called isn't known.
 
 ## Decided
 

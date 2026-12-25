@@ -87,6 +87,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		             p->game.set->serialPort,
 		             p->game.set->pulse ? &plugPulses[p->game.set->pulse] : NULL, p->game.set->portChip,
 		             p->game.set->pen ? &plugPens[p->game.set->pen] : NULL,
+		             p->game.set->keys ? &plugKeys[p->game.set->keys] : NULL,
 		             p->family == PLUG_FAMILY_SPG110)) {
 			free(p->spg);
 			p->spg = NULL;

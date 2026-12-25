@@ -128,6 +128,8 @@ struct Spg2xx {
 	uint16_t held;       // the buttons held last frame
 	const struct PlugPulse* pulse; // a square-wave device, NULL for none
 	const struct PlugPen* pen;     // a pen panel, NULL for none
+	const struct PlugKeys* keys;   // a key grid's extra keys, NULL for none
+	uint32_t extra;                // the ones held, by their places in it
 	uint16_t* ram;      // the board's RAM (board->ramWords), NULL for none
 	uint16_t pins[3];   // what the board puts on ports A, B and C
 	uint16_t adc[4];    // what each ADC channel reads, 12 bits
@@ -142,7 +144,7 @@ struct Spg2xx {
 // The machine on a set's board with its ROM; false when the board's RAM can't be had
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint16_t portChip,
-             const struct PlugPen* pen, bool spg110);
+             const struct PlugPen* pen, const struct PlugKeys* keys, bool spg110);
 void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);
 // The buttons (Plug's bits) onto the board's ports, and the stick (Plug's) onto its ADC channels

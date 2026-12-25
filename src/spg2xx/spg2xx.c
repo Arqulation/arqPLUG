@@ -96,6 +96,13 @@ static uint16_t mousePins(const struct SpgState* s) {
 	return (uint16_t) (phases[s->keyboardQueue[0] & 3] << 8 | phases[s->keyboardQueue[1] & 3] << 10);
 }
 
+// Whether a port pin, numbered as in PlugPorts, is an output driving low
+static bool drivenLow(const struct SpgState* s, unsigned pin) {
+	uint16_t const* const r = &s->io[1 + 5 * ((pin - 1) / 16)];
+	uint16_t const level = (uint16_t) (r[1] ^ (r[2] & ~r[3]));
+	return (r[2] & ~level) >> (pin - 1) % 16 & 1;
+}
+
 static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
@@ -107,12 +114,14 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	for (unsigned i = 0; i < 12; i++) {
 		// A key on a grid pulls its pin low while the pin across it is driven low
 		unsigned const row = m->ports->row[i];
-		if (row && (m->held >> i & 1) && m->ports->port[i] == port) {
-			uint16_t const* const across = &m->s.io[1 + 5 * ((row - 1) / 16)];
-			uint16_t const level = (uint16_t) (across[1] ^ (across[2] & ~across[3]));
-			if ((across[2] & ~level) >> (row - 1) % 16 & 1) {
-				in &= (uint16_t) ~m->ports->mask[i];
-			}
+		if (row && (m->held >> i & 1) && m->ports->port[i] == port && drivenLow(&m->s, row)) {
+			in &= (uint16_t) ~m->ports->mask[i];
+		}
+	}
+	for (unsigned i = 0; m->extra >> i; i++) {
+		unsigned const pin = m->keys->pin[i];
+		if ((m->extra >> i & 1) && pin && (pin - 1) / 16 == port && drivenLow(&m->s, m->keys->across[i])) {
+			in &= (uint16_t) ~(1u << (pin - 1) % 16);
 		}
 	}
 	const struct PlugBoard* const b = m->board;
@@ -1574,7 +1583,7 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint16_t portChip,
-             const struct PlugPen* pen, bool spg110) {
+             const struct PlugPen* pen, const struct PlugKeys* keys, bool spg110) {
 	memset(m, 0, sizeof *m);
 	m->spg110 = spg110;
 	m->board = board;
@@ -1584,6 +1593,7 @@ bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugB
 	m->portChip = portChip;
 	m->pulse = pulse;
 	m->pen = pen;
+	m->keys = keys;
 	m->flash = (board->flags & PLUG_BOARD_FLASH) ? rom : NULL;
 	// A mirrored window (a power of two) repeats through the map, and the ROM repeats through it; a
 	// banked board's ROM goes on through its banks
@@ -1669,6 +1679,11 @@ void spgReset(struct Spg2xx* m) {
 
 void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
+	m->extra = 0;
+	if (m->keys && (buttons & (PLUG_L2 | PLUG_R2))) {
+		m->extra = (buttons & 0xFFFu) << ((buttons & PLUG_L2) ? 0 : 12);
+		buttons &= (uint16_t) ~0xFFFu;
+	}
 	static uint16_t const keyButtons[8] = { PLUG_RIGHT, PLUG_LEFT, PLUG_DOWN, PLUG_UP, PLUG_A, PLUG_X, PLUG_B, PLUG_START };
 	if (m->portChip & PLUG_CHIP_CONTROLLERS) {
 		uint16_t const pressed = (uint16_t) (buttons & ~m->held);
