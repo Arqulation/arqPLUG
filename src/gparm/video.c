@@ -43,7 +43,7 @@ void gpArmPpuSize(const struct GpArm* m, unsigned* w, unsigned* h) {
 	static const uint16_t sizes[8][2] = { { 320, 240 }, { 640, 480 }, { 480, 234 }, { 480, 272 },
 	                                      { 720, 480 }, { 800, 480 }, { 800, 600 }, { 1024, 768 } };
 	uint32_t const e = reg(m, P_ENABLE), free = reg(m, P_FREE_SIZE);
-	if (free & 0x80000000) {
+	if (free) {   // (bit 31 is interlacing)
 		*w = free >> 16 & 0x7FF;
 		*h = free & 0x7FF;
 	} else {

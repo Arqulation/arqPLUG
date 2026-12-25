@@ -980,7 +980,7 @@ void gpArmReset(struct GpArm* m) {
 		// the first stage, copied without its spare bytes to 0 as the boot ROM would; the stage reads the
 		// rest itself. Two blocks, as the copies are spaced on some boards
 		unsigned const stride = m->nandPage + m->nandSpare, block = 64 * stride;
-		m->s.powerKey = 300;
+		m->s.powerKey = 150;   // long enough for all of them, and short of the 180 to 210 that one takes for switching off
 		for (unsigned b = 0; b < 64 && (b + 1) * block <= m->nandSize; b++) {
 			uint8_t const* const p = m->nand + b * block;
 			if (!(p[0] == 0x18 && p[1] == 0xF0 && p[2] == 0x9F && p[3] == 0xE5 && p[16] == 0x18)) continue;
