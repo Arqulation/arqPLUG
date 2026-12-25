@@ -81,6 +81,7 @@ struct PlugSet {
 	uint16_t portChip;     // enum PlugPortChip flags: chips on the ports
 	uint8_t pen;           // its pen panel in plugPens, 0 for none
 	uint8_t keys;          // its extra keys in plugKeys, 0 for none
+	uint8_t pins;          // its keys in plugPins, 0 for none (GeneralPlus ARM)
 };
 
 enum {
@@ -205,6 +206,7 @@ enum PlugPortChip {
 	PLUG_CHIP_BUS_TURNED = 1 << 11, // and its bus has the clock on port C pin 1, the data on 2
 	PLUG_CHIP_CARD = 1 << 12, // GeneralPlus ARM: a blank SD card for the one inside that wasn't dumped
 	PLUG_CHIP_ON_ITS_SIDE = 1 << 13, // GeneralPlus ARM: the screen's right side is up as the unit is held
+	PLUG_CHIP_LOCK = 1 << 14, // GeneralPlus ARM: a lock chip the program wants four numbers from at its start
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,
@@ -231,4 +233,12 @@ struct PlugKeys {
 	uint8_t pin[24], across[24];
 };
 extern const struct PlugKeys plugKeys[];
+
+// The pins of a GeneralPlus ARM board's keys, in the order of the buttons: sixteen a port, plus one; 0 for none.
+// A press turns the pin round from its rest
+struct PlugPins {
+	uint8_t pin[12];
+	bool mouse;   // a mouse sensor on port F, moved with the stick
+};
+extern const struct PlugPins plugPins[];
 extern const size_t plugSetCount;

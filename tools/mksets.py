@@ -705,6 +705,12 @@ VOICES = {"rad_jib"}
 # The ones with a pen on a resistive touch panel (docs/notes/pen-panel.md): what the ADC reads at the picture's left,
 # right, top and bottom edges, and whether port B pin 2 makes channel 0 tell if the pen is down
 PENS = {
+	"froz2dct": (4725, 60391, 9448, 57680, 0),
+	"tmydistb": (5189, 60855, 7696, 57672, 0),
+	"anpncp17": (3968, 63000, 7083, 58293, 0),
+	"dmnslayg": (3974, 61385, 10145, 57281, 0),
+	"anpntb18": (2992, 62504, 8256, 61436, 0),
+	"doraet17": (4161, 61799, 5009, 61444, 0),
 	"jouet": (1232, 2638, 1280, 2651, 0),
 	"pokepeac": (152 << 6, 875 << 6, 326 << 6, 769 << 6, 0),   # (each unit's own limits, from its flash)
 	"rotom2": (65 << 8, 226 << 8, 232 << 8, 60 << 8, 1),   # upside down
@@ -713,6 +719,27 @@ PENS = {
 	"wfart": (176, 3696, 184, 3544, 1),
 	"wfcentro": (176, 3696, 184, 3544, 1),
 }
+
+# The GeneralPlus ARM boards' keys, found by turning each pin round in turn: the button's letter and the pin
+def pins(mouse=0, **on):
+	order = ("up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "start", "select")
+	return tuple((ord(on[k][0]) - 65) * 16 + int(on[k][1:]) + 1 if k in on else 0 for k in order) + (mouse,)
+
+LAPTOP = pins(1, a="F3")
+SUMI = pins(a="C10", b="C2", l="B11", r="B12")
+TABLET = pins(a="C5")   # (the pen on the panel)
+JAKKS = pins(a="A10", b="A11")
+PINS = {
+	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "displpc": pins(a="F3"),
+	"sumikpc": SUMI, "sumikpcp": SUMI, "sumipc21": pins(a="C10", l="C1", r="C2"), "dinopc": pins(a="C10", b="C2"),
+	"froz2dct": pins(a="F8"), "dmnslayg": pins(a="F8"),
+	"anpncp17": TABLET, "anpntb18": TABLET, "doraet17": TABLET, "tmydistb": TABLET,
+	"jak_dchp": JAKKS, "jak_ddhp": JAKKS, "jak_prhp": JAKKS, "jak_tmnthp": JAKKS, "jak_swbstrik": pins(a="A11", b="A12"),
+	"anpanm19": pins(a="A8", b="A9", x="A10", y="A11"), "anp2020t": pins(a="G5"),
+	"zippity": pins(a="A6"), "zippityuk": pins(a="A6"),
+}
+PIN_ORDER = sorted(set(PINS.values()))
+
 PEN_ORDER = sorted(set(PENS.values()))
 
 # A key grid's other keys, by set or MAME's name for its ports: the buttons while L2 is held and then while R2 is, in
@@ -736,8 +763,10 @@ TOUCH_CHIPS = {"jakks_tvtouch_state"}
 CLOCK_CHIPS = {"pokepeac": 1024 + 2048, "rotom2": 1024}
 # Those that try an SD card for minutes before they start, and get a blank one
 CARDS = {"jpad", "jpaddp", "segdis16", "smatomo"}
+# Those whose program asks a lock chip at its start
+LOCKED = {"arcadege"}
 # Those held upright whose screen is mounted on its side
-ON_THEIR_SIDE = {"jpad", "jpaddp", "smatomo"}
+ON_THEIR_SIDE = {"jpad", "jpaddp", "segdis16", "smatomo"}
 
 # Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
 # state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and
@@ -919,10 +948,11 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
 				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
-				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0))
+				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0,
+				PIN_ORDER.index(PINS[name]) + 1 if name in PINS else 0))
 			for listed in re.findall(r"SOFTWARE_LIST\s*\([^)]*\)\s*\.\s*set_original\s*\(\s*\"(\w+)\"", configs.get(machine, "")):
 				if listed.startswith(CART_LISTS) and listed not in hosts:
 					hosts[listed] = (name, sets[-1], board)
@@ -1018,16 +1048,22 @@ def main():
 	out("};")
 	out()
 	out("static const struct PlugSet plugSets[] = {")
-	for name, parent, family, machine, ports, init, scramble, serial, pulse, key, flags, first, count, index, board, pen, keys in sets:
-		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d}," % (
+	for name, parent, family, machine, ports, init, scramble, serial, pulse, key, flags, first, count, index, board, pen, keys, wired in sets:
+		out("\t{0x%08x, 0x%08x, %s, 0x%08x, 0x%08x, 0x%08x, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d}," % (
 			name, parent, family, machine, ports, init, "|".join(flags) or "0", first, count, index, board, scramble,
-			serial, pulse, key, pen, keys))
+			serial, pulse, key, pen, keys, wired))
 	out("};")
 	out()
 	out("const struct PlugPulse plugPulses[] = {")
 	out("\t{0},")
 	for p in PULSE_ORDER:
 		out("\t{%d, %d, %d, {%d, %d}, {%d, %d}}," % (p[0], p[1], p[2], p[3], p[5], p[4], p[6]))
+	out("};")
+	out()
+	out("const struct PlugPins plugPins[] = {")
+	out("\t{{0}, false},")
+	for p in PIN_ORDER:
+		out("\t{{%s}, %s}," % (", ".join(map(str, p[:12])), "true" if p[12] else "false"))
 	out("};")
 	out()
 	out("const struct PlugPen plugPens[] = {")

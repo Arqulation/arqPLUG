@@ -36,6 +36,7 @@ set(CORE_SOURCES
 	src/trkfldch/trkfldch.c
 	src/gparm/gparm.c
 	src/gparm/nandecc.c
+	src/gparm/mouse.c
 	src/gparm/panel.c
 	src/gparm/sdcard.c
 	src/gparm/sensor.c

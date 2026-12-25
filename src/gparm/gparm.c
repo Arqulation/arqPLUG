@@ -592,6 +592,21 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 			if (m->buttons & PLUG_B) v &= ~(in & 0x20);
 			if (m->buttons & PLUG_A) v |= in & 0x40;
 		}
+		if (m->lockChip && (a == 0xC0000040 || a == 0xC00000A0) && !(*regAt(m, 0xC0000048) & 0xE)) {
+			// The lock chip's answers, three bits on port C from pin 1 and three on port F from pin 6. The program
+			// keeps the second, to its random question, but does nothing with it
+			static uint8_t const answers[] = { 21, 0, 42, 50, 1 };
+			unsigned const n = answers[m->s.lockStep % 5];
+			v = a == 0xC0000040 ? (v & ~0xEu) | (n & 7) << 1 : (v & ~0x1C0u) | n >> 3 << 6;
+		}
+		if (m->pins && a <= 0xC00000E0) {
+			uint32_t const in = ~*regAt(m, a + 8);
+			for (unsigned i = 0; i < 12; i++) {
+				unsigned const pin = m->pins->pin[i] - 1u;
+				if (m->pins->pin[i] && pin / 16 == (a >> 5 & 7) && (m->buttons >> i & 1)) v ^= in & 1u << (pin & 15);
+			}
+			if (m->pins->mouse && a == 0xC00000A0 && (in & 0x100)) v = (v & ~0x100u) | (uint32_t) m->s.mouse.out << 8;
+		}
 		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
 			v |= 0x1700;
 			if (m->buttons & PLUG_A) v &= ~0x100u;
@@ -806,8 +821,10 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		if (!(v & 2) && (*r & 2)) m->s.spiCount = 0;   // the flash selected: a new command
 		if ((v & 2) && !(*r & 2) && m->s.spiCmd == 0x02 && m->s.spiCount > 4) m->s.spiWel = false;   // a page programmed
 		*r = v;
+		if (m->pins && m->pins->mouse) gpArmMousePins(m, v);
 		return;
 	}
+	if (m->lockChip && a == 0xC00000C4 && (*r & ~v & 0x8000) && (*regAt(m, 0xC0000048) & 0xE)) m->s.lockStep++;   // pin 15 of port G asks
 	*r = v;
 	if (m->nand && (a == 0xC0000040 || a == 0xC0000044 || a == 0xC0000048)) {   // the settings chip's bus: pin 1 the data, pin 2 the clock, or turned round
 		uint32_t const pins = *regAt(m, 0xC0000044) | ~*regAt(m, 0xC0000048);   // high unless driven low
@@ -968,10 +985,12 @@ static void nandEccFind(struct GpArm* m) {
 }
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               bool card, bool onItsSide, const struct PlugPen* pen) {
+               bool card, bool onItsSide, bool lockChip, const struct PlugPen* pen, const struct PlugPins* pins) {
 	memset(m, 0, sizeof *m);
 	m->clockChip = clockChip;
 	m->pen = pen;
+	m->pins = pins;
+	m->lockChip = lockChip;
 	if (card && !(m->card = calloc(1, sizeof *m->card))) return false;
 	if (onItsSide && !(m->turned = malloc(PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT * sizeof *m->turned))) return false;
 	m->busData = busTurned ? 4 : 2;
@@ -1073,6 +1092,7 @@ void gpArmReset(struct GpArm* m) {
 // A pad's A presses the panel where the stick points, as a touch does; with the pen up both channels read nothing
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
+	if (m->pins && m->pins->mouse) gpArmMouseMove(m, stick);
 	const struct PlugPen* const p = m->pen;
 	if (!p) return;
 	bool const down = buttons & PLUG_A;
@@ -1161,7 +1181,9 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 		if (line != m->s.line) {
 			m->s.line = line;
 			if (line == 480) {
-				m->s.tvIrq |= 0x2800 | (m->s.ppu[0x1FC / 4] & 0x80 ? 0 : 1);
+				// (each only with its output on: a program with both handlers would hand the other a buffer it keeps)
+				m->s.tvIrq |= (m->s.ppu[0xF0 / 4] & 1 ? 0x800 : 0) | (m->s.ppu[0x140 / 4] & 1 ? 0x2000 : 0)
+				            | (m->s.ppu[0x1FC / 4] & 0x80 ? 0 : 1);
 				tvIrqUpdate(m);
 			}
 		}
@@ -1213,6 +1235,7 @@ void gpArmLoaded(struct GpArm* m) {
 	for (unsigned c = 0; c < 2; c++) if (s->dacFill[c] > 16) s->dacFill[c] = 16;
 	if (s->uartFill >= sizeof s->uart) s->uartFill = 0;
 	s->sensor.device &= 1;
+	s->mouse.bits &= 15;
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->clock);
 	if (m->card) sdLoaded(m->card);

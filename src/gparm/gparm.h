@@ -32,6 +32,15 @@ enum { GPARM_NAND_BLOCKS = 4096, GPARM_NAND_STRIDE = 2048 + 128, GPARM_NAND_POOL
 
 // The motion sensor (sensor.c): the bus's lines, where the transfer stands, and the registers written
 enum { SENSOR_IDLE, SENSOR_ADDRESS, SENSOR_INDEX, SENSOR_WRITE, SENSOR_READ };
+// The laptops' mouse sensor (mouse.c)
+struct GpArmMouse {
+	int32_t moved[2];              // since the last read, in 256ths
+	uint32_t frame;                // the frame of the last pulse
+	uint32_t bits;                 // of the transfer, 0 to 15
+	uint8_t command, shift, regs[8];
+	bool clock, out;
+};
+
 struct GpArmSensor {
 	bool data, clock;              // the lines as the program drives them
 	bool out;                      // what the sensor lets the data line be (false: held low)
@@ -107,11 +116,13 @@ struct GpArmState {
 	// the sprites' extra words (+0x6000), a 32-bit word each
 	uint32_t ppu[0x2000];
 	struct GpArmSensor sensor;
+	struct GpArmMouse mouse;
 	struct I2cMem eeprom;            // the NAND boards' settings chip, on port C
 	struct I2cMem clock;             // some boards' clock chip, on the same two pins
 	uint32_t clockPart;              // 2048ths into its second
 	struct GpArmPanel panel;
 	uint32_t rtcStatus, rtcPart, rtcBeats;   // the real-time clock's interrupts raised, and its 2048 Hz beat
+	uint32_t lockStep;             // the questions the lock chip has been asked
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
 };
 
@@ -131,7 +142,9 @@ struct GpArm {
 	uint16_t buttons;
 	uint32_t* turned;              // the picture before it's turned upright, NULL for the units it needn't be
 	struct SdCard* card;           // the SD card, NULL without one
+	const struct PlugPins* pins;   // the keys, NULL when they aren't known
 	const struct PlugPen* pen;     // the touch panel, NULL without one
+	bool lockChip;                 // a lock chip on ports C, F and G
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)
 	uint32_t busData, busClock;    // port C's pins for the settings and clock chips' bus
 	bool clockChip;                // it has a clock chip, and no 32768 Hz crystal for the clock inside
@@ -148,7 +161,7 @@ struct GpArm {
 };
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               bool card, bool onItsSide, const struct PlugPen* pen);
+               bool card, bool onItsSide, bool lockChip, const struct PlugPen* pen, const struct PlugPins* pins);
 void gpArmFree(struct GpArm* m);
 void gpArmReset(struct GpArm* m);
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]);
@@ -163,6 +176,10 @@ bool gpArmSoundBeat(struct GpArm* m);
 bool gpArmSoundFiq(struct GpArm* m);
 void gpArmSoundReset(struct GpArm* m);
 void gpArmSoundLoaded(struct GpArm* m);
+
+// mouse.c
+void gpArmMousePins(struct GpArm* m, uint32_t level);
+void gpArmMouseMove(struct GpArm* m, const int16_t stick[2]);
 
 // sensor.c
 void gpArmSensorReset(struct GpArm* m);
