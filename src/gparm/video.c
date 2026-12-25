@@ -4,6 +4,7 @@
 #include "gparm.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // The picture unit at D0500000: the GPL16250's (four tile layers, sprites), its registers a 32-bit word
@@ -238,8 +239,13 @@ static int sext10(unsigned v) {
 	return (int) (v & 0x3FF) - (int) ((v & 0x200) << 1);
 }
 
-// A 2.5D sprite, its picture stretched over the four corners: down the left (0 to 3) and right (1 to 2)
-// edges row by row, across between them
+// The line just below a sprite y of 0, with y from the middle: 128 on screens of up
+// to 272 lines and 256 on taller ones, whatever their height
+static int middleLine(const struct GpArm* m) {
+	return m->lineHeight > 272 ? 256 : 128;
+}
+
+// A 2.5D sprite, its picture stretched over the four corners
 static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint32_t ctrl, uint32_t at,
                          unsigned w, unsigned h, unsigned bpp, unsigned bytesPerRow, unsigned attr, unsigned base,
                          unsigned level, bool rgba) {
@@ -247,36 +253,66 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 	int px[4] = { sext10(w0), sext10(w2), sext10(w3), sext10(w4) };
 	int py[4] = { sext10(w1), sext10(w0 >> 10 | (w3 >> 10 & 15) << 6), sext10(w1 >> 10 | (w4 >> 10 & 15) << 6),
 	              sext10(w2 >> 10 | (w3 >> 14) << 6 | (w4 >> 14) << 8) };
+	for (unsigned i = 1; i < 4; i++) {   // (a sprite across the edge of the 1024 wraps round it)
+		px[i] = px[0] + sext10((unsigned) (px[i] - px[0]));
+		py[i] = py[0] + sext10((unsigned) (py[i] - py[0]));
+	}
 	for (unsigned i = 0; i < 4; i++) {
 		if (!(ctrl & 2)) {   // from the centre of the screen, Y up
 			px[i] = (int) m->lineWidth / 2 + px[i];
-			py[i] = (int) m->lineHeight / 2 - py[i];
+			py[i] = middleLine(m) - 1 - py[i];
 		}
 	}
-	// Each corner the centre of a corner pixel: the far edges a pixel past them
-	px[1]++;
-	px[2]++;
-	py[2]++;
-	py[3]++;
-	int const top = py[0] < py[1] ? py[0] : py[1], bottom = py[2] > py[3] ? py[2] : py[3];
-	if (bottom <= top || (int) line < top || (int) line >= bottom) return;
-	int const v256 = ((int) line - top) * 256 / (bottom - top);
-	int const left = px[0] + (px[3] - px[0]) * v256 / 256, right = px[1] + (px[2] - px[1]) * v256 / 256;
-	if (right <= left) return;
-	unsigned const ty = (unsigned) (v256 * (int) h / 256), r = (attr & 8) ? h - 1 - ty : ty;
-	uint32_t const row = at + bytesPerRow * r;
-	for (int x = left < 0 ? 0 : left; x < right && x < (int) m->lineWidth; x++) {
-		unsigned tx = (unsigned) ((x - left) * (int) w / (right - left));
-		if (attr & 4) tx = w - 1 - tx;
-		if (rgba) {
-			alphaPixel(&m->line[x], gfxHalf(m, row + 2 * tx));
-			continue;
+	// Any four corners: the picture on two triangles, split from corner 0 to corner 2. Each corner is the
+	// middle of a corner pixel, so an edge of length n covers n + 1 pixels
+	int left = px[0], right = px[0], top = py[0], bottom = py[0];
+	for (unsigned i = 1; i < 4; i++) {
+		left = px[i] < left ? px[i] : left;
+		right = px[i] > right ? px[i] : right;
+		top = py[i] < top ? py[i] : top;
+		bottom = py[i] > bottom ? py[i] : bottom;
+	}
+	if ((int) line < top || (int) line > bottom) return;
+	struct { int64_t ux, uy, vx, vy, det, ulen, vlen; } half[2];
+	for (unsigned i = 0; i < 2; i++) {
+		// Across: the edge 0 to 1 or 3 to 2; down: 1 to 2 or 0 to 3
+		half[i].ux = i ? px[2] - px[3] : px[1] - px[0];
+		half[i].uy = i ? py[2] - py[3] : py[1] - py[0];
+		half[i].vx = i ? px[3] - px[0] : px[2] - px[1];
+		half[i].vy = i ? py[3] - py[0] : py[2] - py[1];
+		half[i].det = half[i].ux * half[i].vy - half[i].uy * half[i].vx;
+		int64_t const ux = llabs(half[i].ux), uy = llabs(half[i].uy), vx = llabs(half[i].vx), vy = llabs(half[i].vy);
+		half[i].ulen = ux > uy ? ux : uy;
+		half[i].vlen = vx > vy ? vx : vy;
+	}
+	for (int x = left < 0 ? 0 : left; x <= right && x < (int) m->lineWidth; x++) {
+		int64_t const dx = x - px[0], dy = (int) line - py[0];
+		for (unsigned i = 0; i < 2; i++) {
+			int64_t det = half[i].det, u = dx * half[i].vy - dy * half[i].vx, v = half[i].ux * dy - half[i].uy * dx;
+			if (!det) continue;
+			if (det < 0) {
+				det = -det;
+				u = -u;
+				v = -v;
+			}
+			if (i ? u >= v : u < v) continue;
+			int64_t const un = 2 * u * half[i].ulen + det, vn = 2 * v * half[i].vlen + det;
+			int64_t const ud = 2 * det * (half[i].ulen + 1), vd = 2 * det * (half[i].vlen + 1);
+			if (un < 0 || vn < 0 || un >= ud || vn >= vd) continue;
+			unsigned tx = (unsigned) (un * w / ud), ty = (unsigned) (vn * h / vd);
+			if (attr & 4) tx = w - 1 - tx;
+			if (attr & 8) ty = h - 1 - ty;
+			uint32_t const row = at + bytesPerRow * ty;
+			if (rgba) {
+				alphaPixel(&m->line[x], gfxHalf(m, row + 2 * tx));
+				break;
+			}
+			uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, tx)) & 0x7FF);
+			if (rgb & 0x8000) break;
+			uint16_t* const to = &m->line[x];
+			*to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
+			break;
 		}
-		unsigned const i = (base + pixelAt(m, row, bpp, tx)) & 0x7FF;
-		uint16_t const rgb = colour(m, i);
-		if (rgb & 0x8000) continue;
-		uint16_t* const to = &m->line[x];
-		*to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
 	}
 }
 
@@ -284,15 +320,18 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 	uint32_t const ctrl = reg(m, P_SPRITE_CTRL);
 	if (!(ctrl & 1)) return;
 	uint32_t const segment = reg(m, P_SPRITE_SEGMENT);
-	unsigned const count = (ctrl >> 8 & 0xFF) ? (ctrl >> 8 & 0xFF) * 4 : 1024;
+	// Fours of sprites, 0 all of them: 512 on the chips with the extended entries (control bits 18 to 22)
+	unsigned const count = (ctrl >> 8 & 0xFF) ? (ctrl >> 8 & 0xFF) * 4 : (ctrl & 0x7C0000) ? 512 : 1024;
 	unsigned const wrap = 0x3FF;
 	for (unsigned n = 0; n < count; n++) {
 		uint32_t const w0 = m->s.ppu[0x2000 / 4 + 4 * n], w1 = m->s.ppu[0x2000 / 4 + 4 * n + 1];
 		uint32_t const w2 = m->s.ppu[0x2000 / 4 + 4 * n + 2];
 		unsigned const extra = w2 & 0xFFFF;
 		bool const corners = w2 >> 16 || m->s.ppu[0x2000 / 4 + 4 * n + 3];
-		// The boards that set MISC bit 15 have a plain sprite's flips inverted, and a 2.5D one's X flip
-		unsigned const attr = w1 >> 16 ^ ((reg(m, P_MISC) & 0x8000) ? (corners ? 4 : 12) : 0);
+		// With 2.5D sprites on, a plain sprite's flips are inverted; on the boards that set MISC bit 15 so are
+		// a plain one's always, and a 2.5D one's X flip
+		bool const later = reg(m, P_MISC) & 0x8000, mode25 = reg(m, P_ENABLE) & 0x200;
+		unsigned const attr = w1 >> 16 ^ (corners ? (later ? 4u : 0u) : (later || mode25) ? 12u : 0u);
 		uint32_t tile = (w0 & 0xFFFF) | (uint32_t) (extra & 0x7F) << 16;
 		if (!tile || (attr >> 12 & 3) != depth) continue;
 		// The extended entry's large size bit (bit 2 of its second halfword): sizes four times as big
@@ -313,17 +352,19 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		base |= ((attr >> 15 & 1) << 1 | (extra >> 7 & 1)) * 512;
 		unsigned const level = ((extra >> 8 & 0x3F) + 1) / 2;
 		// 2.5D sprites; one whose corner words are clear is a plain one
-		if ((reg(m, P_ENABLE) & 0x200) && corners) {
+		if (mode25 && corners) {
 			drawSprite25(m, line, &m->s.ppu[0x2000 / 4 + 4 * n], ctrl, at, w, h, bpp, bytesPerRow, attr, base, level,
 			             rgba);
 			continue;
 		}
+		if (m->debug && (((ctrl & 0x80) && (w1 >> 10 & 63) != 32) || ((ctrl & 0x40) && w0 >> 26)) && debugOnce(m, 9))
+			fprintf(stderr, "gp: sprite %u rotate %u zoom %u (not drawn so)\n", n, w0 >> 26, w1 >> 10 & 63);
 		int x = (int) (w0 >> 16 & 0x3FF), y = (int) (w1 & 0x3FF);
 		x = x >= 0x200 ? x - 0x400 : x;
 		y = y >= 0x200 ? y - 0x400 : y;
 		if (!(ctrl & 2)) {   // from the centre of the screen, Y up
 			x = (int) m->lineWidth / 2 + x - (int) w / 2;
-			y = (int) m->lineHeight / 2 - y - (int) h / 2;
+			y = middleLine(m) - 1 - y - (int) h / 2;
 		}
 		unsigned const row = (line - (unsigned) y) & wrap;
 		if (row >= h) continue;
