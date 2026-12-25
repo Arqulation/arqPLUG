@@ -158,6 +158,27 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 	}
 }
 
+// A layer of 16-bit pixels without tiles (control bits 7 and 0): one picture from the segment, its rows as
+// wide as the screen
+static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer) {
+	uint32_t const xpos = reg(m, layerX[layer]), ypos = reg(m, layerX[layer] + 4);
+	uint32_t const y = (line + ypos) & 0x3FF;
+	if (y >= m->lineHeight) return;
+	uint32_t const row = reg(m, layerSegment[layer]) + y * m->lineWidth * 2;
+	bool const yuv = yuvBuffer(m);
+	for (unsigned x = 0; x < m->lineWidth; x++) {
+		unsigned const px = (x + xpos) & 0x3FF;
+		if (px >= m->lineWidth) continue;
+		if (yuv) {
+			uint32_t const c = readYuv(m, row, px, 0);
+			m->line[x] = (uint16_t) ((c >> 19 & 31) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31));
+		} else {
+			uint16_t const c = gfxHalf(m, row + 2 * px);
+			if (!(c & 0x8000)) m->line[x] = c;
+		}
+	}
+}
+
 static void drawLayer(struct GpArm* m, unsigned line, unsigned depth, unsigned layer) {
 	uint32_t const attr = reg(m, layerAttr[layer]), ctrl = reg(m, layerAttr[layer] + 4);
 	if (!(ctrl & 8) || (attr >> 12 & 3) != depth) return;
@@ -166,6 +187,10 @@ static void drawLayer(struct GpArm* m, unsigned line, unsigned depth, unsigned l
 	uint32_t const segment = reg(m, layerSegment[layer]);
 	unsigned const bpp = ((attr & 3) + 1) * 2;
 	unsigned const bank = (attr >> 22 & 3) * 512;
+	if ((ctrl & 0x81) == 0x81) {
+		drawBitmapLayer(m, line, layer);
+		return;
+	}
 	if (ctrl & 1) {
 		if (debugOnce(m, layer)) fprintf(stderr, "gp: text%u bitmap mode, ctrl %08x attr %08x (not drawn)\n", layer + 1, ctrl, attr);
 		return;
@@ -245,6 +270,12 @@ static int middleLine(const struct GpArm* m) {
 	return m->lineHeight > 272 ? 256 : 128;
 }
 
+// Sprite control bit 1 puts the origin at the top left, Y down. The one set seen with that bit and a screen
+// size in the free size register (0x36C) still counts from the centre; the rest with the bit leave it 0.
+static bool spritesTopLeft(struct GpArm* m, uint32_t ctrl) {
+	return (ctrl & 2) && !reg(m, 0x36C);
+}
+
 // A 2.5D sprite, its picture stretched over the four corners
 static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint32_t ctrl, uint32_t at,
                          unsigned w, unsigned h, unsigned bpp, unsigned bytesPerRow, unsigned attr, unsigned base,
@@ -258,7 +289,7 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 		py[i] = py[0] + sext10((unsigned) (py[i] - py[0]));
 	}
 	for (unsigned i = 0; i < 4; i++) {
-		if (!(ctrl & 2)) {   // from the centre of the screen, Y up
+		if (!spritesTopLeft(m, ctrl)) {   // from the centre of the screen, Y up
 			px[i] = (int) m->lineWidth / 2 + px[i];
 			py[i] = middleLine(m) - 1 - py[i];
 		}
@@ -339,16 +370,17 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		unsigned const w = 8u << ((attr >> 4 & 3) + large), h = 8u << ((attr >> 6 & 3) + large);
 		unsigned const bpp = ((attr & 3) + 1) * 2;
 		// The last colour mode covers several formats, told apart by the palette number: 11 is 16 bits a
-		// pixel (seen only in sets that set MISC bit 15)
-		bool const rgba = bpp == 8 && (attr >> 8 & 15) == 11 && (reg(m, P_MISC) & 0x8000);
+		// pixel, on with MISC bit 3 (or 15)
+		bool const rgba = bpp == 8 && (attr >> 8 & 15) == 11 && (reg(m, P_MISC) & 0x8008);
 		unsigned const bytesPerRow = rgba ? w * 2 : bpp * w / 8;
 		// Direct addressing (control bit 4): the character number is the picture's offset from the
-		// segment in halfwords, not a count of whole pictures
-		uint32_t const at = (ctrl & 0x10) ? segment + 2 * tile : segment + bytesPerRow * h * tile;
-		// The bank from attribute bit 15 and the extra word's bit 7; the upper half of it with palette
-		// control bit 0
+		// segment in halfwords (16-byte steps with control bit 18), not a count of whole pictures
+		uint32_t const unit = (ctrl & 0x40000) ? 16 : 2;
+		uint32_t const at = (ctrl & 0x10) ? segment + unit * tile : segment + bytesPerRow * h * tile;
+		// The bank from attribute bit 15 and the extra word's bit 7; the second bank with palette control
+		// bit 0
 		unsigned base = ((attr & 0x0F00) >> 4) >> bpp << bpp;
-		if (reg(m, P_PAL_CTRL) & 1) base |= 0x100;
+		if (reg(m, P_PAL_CTRL) & 1) base |= (reg(m, P_MISC) & 0x8000) ? 0x100 : 0x200;
 		base |= ((attr >> 15 & 1) << 1 | (extra >> 7 & 1)) * 512;
 		unsigned const level = ((extra >> 8 & 0x3F) + 1) / 2;
 		// 2.5D sprites; one whose corner words are clear is a plain one
@@ -362,7 +394,7 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		int x = (int) (w0 >> 16 & 0x3FF), y = (int) (w1 & 0x3FF);
 		x = x >= 0x200 ? x - 0x400 : x;
 		y = y >= 0x200 ? y - 0x400 : y;
-		if (!(ctrl & 2)) {   // from the centre of the screen, Y up
+		if (!spritesTopLeft(m, ctrl)) {   // from the centre of the screen, Y up
 			x = (int) m->lineWidth / 2 + x - (int) w / 2;
 			y = middleLine(m) - 1 - y - (int) h / 2;
 		}

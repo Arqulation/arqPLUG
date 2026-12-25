@@ -25,6 +25,7 @@ struct GpArmCpu {
 };
 
 enum { GPARM_SDRAM = 32 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
+enum { GPARM_NAND_BLOCKS = 4096, GPARM_NAND_STRIDE = 2048 + 128, GPARM_NAND_POOL = 64 };
 
 // The motion sensor (sensor.c): the bus's lines, where the transfer stands, and the registers written
 enum { SENSOR_IDLE, SENSOR_ADDRESS, SENSOR_INDEX, SENSOR_WRITE, SENSOR_READ };
@@ -84,6 +85,11 @@ struct GpArmState {
 	// register gives (1 the ID, 2 the page, 3 the status)
 	uint32_t nandRow, nandCol;
 	uint8_t nandCmd, nandMode;
+	// The chip's blocks erased or written since, kept apart from the dump: for each block 0 as dumped, 255
+	// erased, else its place in the pool plus 1; and the page being filled for a program command
+	uint8_t nandSlot[GPARM_NAND_BLOCKS], nandSlots;
+	bool nandFailed;
+	uint8_t nandBuffer[GPARM_NAND_STRIDE];
 	struct SpgSound sound;         // the sound unit at D0400000 (sound.c)
 	// The interrupt controller's FIQs: source n (1-4) is bit 4-n of the lines and of the mask (+0x34)
 	uint32_t fiqLines, fiqMask;
@@ -99,6 +105,7 @@ struct GpArmState {
 	uint32_t ppu[0x2000];
 	struct GpArmSensor sensor;
 	struct GpArmPanel panel;
+	uint32_t rtcStatus, rtcPart, rtcBeats;   // the real-time clock's interrupts raised, and its 2048 Hz beat
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
 };
 
@@ -109,6 +116,8 @@ struct GpArm {
 	uint32_t spiSize;
 	const uint8_t* nand;
 	uint32_t nandSize;
+	uint8_t* nandPool;             // the written blocks, GPARM_NAND_POOL of them
+	uint32_t nandPoolSize;
 	unsigned nandPage, nandSpare;   // the data and spare bytes of a page, from the dump's size
 	uint16_t buttons;
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)

@@ -51,18 +51,83 @@ static inline bool irqLine(struct GpArm* m) {
 	return !m->s.irqOff && (m->s.irqLines & ~m->s.irqMask);
 }
 
-// The timers run from the bus clock (96 MHz) halved, or divided by 256 when control bit 0 is set; bit
-// 13 runs one, bit 14 lets it interrupt, bit 15 is its flag (written 1 to clear). One counts up from
-// its preload and, past 0xFFFF, starts again from there and raises its flag.
+// The real-time clock at C0040000, interrupt source 1: control (+0x50) bit 15 runs it, bit 8 its scheduler
+// (bits 0-2: 16 to 2048 beats a second), bit 9 its clock; +0x54 the interrupts raised (written 1 to
+// clear) and +0x58 those let through: bit 0 the half second, 1 the second, 2 the minute, 3 the hour, 4 the
+// day, 8 the scheduler's
+static void rtcIrqUpdate(struct GpArm* m) {
+	irqSet(m, 1, (m->s.rtcStatus & *regAt(m, 0xC0040058)) != 0);
+}
+
+// The time bases A to C at C0030000, interrupt source 2: bit 13 runs one, 14 lets it interrupt, 15 is its
+// flag (written 1 to clear); bits 0-1 the rate: A 1 to 4 beats a second (1 to 3), B 8 to 64, C 128 to 1024
+static void timeBaseIrqUpdate(struct GpArm* m) {
+	bool on = false;
+	for (unsigned i = 0; i < 3; i++) on = on || (*regAt(m, 0xC0030000 + 4 * i) & 0xC000) == 0xC000;
+	irqSet(m, 2, on);
+}
+
+static void timeBaseBeat(struct GpArm* m) {
+	static const uint16_t every[3] = { 4096, 256, 16 };   // beats of the 2048 Hz clock at rate 0
+	bool raised = false;
+	for (unsigned i = 0; i < 3; i++) {
+		uint32_t* const r = regAt(m, 0xC0030000 + 4 * i);
+		if (!(*r & 0x2000) || (m->s.rtcBeats & ((every[i] >> (*r & 3)) - 1u))) continue;
+		*r |= 0x8000;
+		raised = true;
+	}
+	if (raised) timeBaseIrqUpdate(m);
+}
+
+static void rtcBeat(struct GpArm* m) {
+	uint32_t const beats = ++m->s.rtcBeats;
+	timeBaseBeat(m);
+	uint32_t const ctrl = *regAt(m, 0xC0040050);
+	if (!(ctrl & 0x8000)) return;
+	if ((ctrl & 0x100) && !(beats & ((128u >> (ctrl & 7)) - 1))) m->s.rtcStatus |= 0x100;
+	if ((ctrl & 0x200) && !(beats & 1023)) {
+		m->s.rtcStatus |= 1;
+		if (!(beats & 2047)) {
+			static const uint8_t ends[3] = { 60, 60, 24 };
+			m->s.rtcStatus |= 2;
+			for (unsigned i = 0; i < 3; i++) {
+				uint32_t* const r = regAt(m, 0xC0040000 + 4 * i);
+				if (++*r < ends[i]) break;
+				*r = 0;
+				m->s.rtcStatus |= 4u << i;
+			}
+		}
+	}
+	rtcIrqUpdate(m);
+}
+
+// The timers' clock sources: control bits 0-3 pick source A (0 and 1 are the bus clock, 96 MHz, over 2 and
+// 256) and 4-6 source B, which counts when A is held on. In Hz.
+static uint32_t timerRate(uint32_t c) {
+	static uint32_t const a[] = { 96000000 / 2, 96000000 / 256, 32768, 8192, 4096 };
+	static uint32_t const b[] = { 2048, 1024, 256 };
+	if ((c & 15) < 5) return a[c & 15];
+	return (c & 15) == 5 && (c >> 4 & 7) < 3 ? b[c >> 4 & 7] : 0;
+}
+
+// Control bit 13 runs a timer, bit 14 lets it interrupt, bit 15 is its flag (written 1 to clear). One counts
+// up from its preload and, past 0xFFFF, starts again from there and raises its flag.
 static void timersRun(struct GpArm* m, uint32_t cycles) {
 	struct GpArmState* const s = &m->s;
 	for (unsigned t = 0; t < 6; t++) {
 		uint32_t const c = s->timerControl[t];
 		if (!(c & 0x2000)) continue;
-		uint32_t const div = c & 1 ? 256 : 2;
-		s->timerPart[t] += cycles;
-		uint32_t ticks = s->timerPart[t] / div;
-		s->timerPart[t] %= div;
+		uint32_t ticks;
+		if ((c & 15) < 2) {
+			uint32_t const div = c & 1 ? 256 : 2;
+			s->timerPart[t] += cycles;
+			ticks = s->timerPart[t] / div;
+			s->timerPart[t] %= div;
+		} else {
+			s->timerPart[t] += cycles * timerRate(c);   // (at most 32 cycles at 32768 Hz)
+			ticks = s->timerPart[t] / 96000000;
+			s->timerPart[t] %= 96000000;
+		}
 		while (ticks) {
 			uint32_t const room = 0x10000 - s->timerCount[t];
 			if (ticks < room) {
@@ -326,7 +391,11 @@ static void ppuWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	case 0x188: m->s.tvIrqOn = v; tvIrqUpdate(m); break;
 	case 0x18C: m->s.tvIrq &= ~v; tvIrqUpdate(m); break;
 	case 0x140: *r = v; gpArmPanelControl(m, v); break;
-	case 0x1C8: *r = v; ppuDma(m, v); break;
+	case 0x1E0:   // the TV's frame, and the panel's unless the two are kept apart (MISC bit 1)
+		*r = v;
+		if (!(m->s.ppu[0x1F8 / 4] & 2)) m->s.ppu[0x33C / 4] = v;
+		break;
+	case 0x1C8: *r = v; ppuDma(m, v); *r = 0; break;   // (done at once: the count back at 0)
 	case 0x1F0:
 		*r = (*r & 0x4000) | (v & ~0x4000u);   // (bit 14: the field last drawn)
 		if (v & 1) {   // a frame drawn into the buffer at FBO
@@ -347,14 +416,60 @@ static uint8_t nandId(const struct GpArm* m, unsigned i) {
 	return i < 6 ? id[i] : 0;
 }
 
+// A page of the chip as it stands: from the dump, or from the pool if its block was written; NULL if erased
+static uint8_t* nandPageAt(struct GpArm* m, uint32_t row) {
+	uint32_t const stride = m->nandPage + m->nandSpare, block = row / 64;
+	if (!m->nand || block >= GPARM_NAND_BLOCKS || ((size_t) row + 1) * stride > m->nandSize) return NULL;
+	uint8_t const slot = m->s.nandSlot[block];
+	if (slot == 0xFF) return NULL;
+	if (slot) return m->nandPool + ((slot - 1u) * 64 + row % 64) * stride;
+	return (uint8_t*) m->nand + (size_t) row * stride;
+}
+
+static void nandErase(struct GpArm* m, uint32_t row) {
+	uint32_t const stride = m->nandPage + m->nandSpare, block = row / 64;
+	m->s.nandFailed = false;
+	if (block >= GPARM_NAND_BLOCKS) return;
+	uint8_t const slot = m->s.nandSlot[block];
+	if (slot && slot != 0xFF) memset(m->nandPool + (slot - 1u) * 64 * stride, 0xFF, 64 * stride);
+	else m->s.nandSlot[block] = 0xFF;
+}
+
+// The page buffer into the chip: bits only go from 1 to 0
+static void nandProgram(struct GpArm* m, uint32_t row) {
+	uint32_t const stride = m->nandPage + m->nandSpare, block = row / 64;
+	m->s.nandFailed = true;
+	if (!m->nand || block >= GPARM_NAND_BLOCKS || ((size_t) row + 1) * stride > m->nandSize) return;
+	uint8_t slot = m->s.nandSlot[block];
+	if (!slot || slot == 0xFF) {
+		if (m->s.nandSlots >= GPARM_NAND_POOL) {
+			if (m->debug) fprintf(stderr, "gp: nand pool full, block %u not written\n", block);
+			return;
+		}
+		uint8_t* const to = m->nandPool + (size_t) m->s.nandSlots * 64 * stride;
+		if (slot) memset(to, 0xFF, 64 * stride);
+		else memcpy(to, m->nand + (size_t) block * 64 * stride, 64 * stride);
+		slot = m->s.nandSlot[block] = ++m->s.nandSlots;
+	}
+	uint8_t* const page = m->nandPool + ((slot - 1u) * 64 + row % 64) * stride;
+	for (uint32_t i = 0; i < stride; i++) page[i] &= m->s.nandBuffer[i];
+	m->s.nandFailed = false;
+}
+
+static void nandPut(struct GpArm* m, uint8_t v) {
+	if (m->s.nandCol < GPARM_NAND_STRIDE) m->s.nandBuffer[m->s.nandCol] = v;
+	m->s.nandCol++;
+}
+
 static uint8_t nandByte(struct GpArm* m) {
 	switch (m->s.nandMode) {
 	case 1: return nandId(m, m->s.nandCol++);
 	case 2: {
-		size_t const at = (size_t) m->s.nandRow * (m->nandPage + m->nandSpare) + m->s.nandCol++;
-		return at < m->nandSize ? m->nand[at] : 0xFF;
+		uint8_t const* const page = nandPageAt(m, m->s.nandRow);
+		uint32_t const col = m->s.nandCol++;
+		return page && col < m->nandPage + m->nandSpare ? page[col] : 0xFF;
 	}
-	case 3: return 0xE0;   // ready, not write protected
+	case 3: return m->s.nandFailed ? 0xE1 : 0xE0;   // ready, not write protected
 	default: return 0xFF;
 	}
 }
@@ -369,6 +484,29 @@ static void nandCommand(struct GpArm* m, uint8_t c) {
 		m->s.nandCol = lo & 0xFFFF;
 		m->s.nandRow = hi;
 		m->s.nandMode = 2;
+		break;
+	case 0x80:   // a page program: the same address, then the bytes
+		m->s.nandCol = lo & 0xFFFF;
+		m->s.nandRow = hi;
+		m->s.nandMode = 4;
+		memset(m->s.nandBuffer, 0xFF, sizeof m->s.nandBuffer);
+		break;
+	case 0x85: m->s.nandCol = lo & 0xFFFF; m->s.nandMode = 4; break;   // random data in
+	case 0x35: {   // a page read into the buffer, for a copy
+		uint8_t const* const page = nandPageAt(m, hi);
+		memset(m->s.nandBuffer, 0xFF, sizeof m->s.nandBuffer);
+		if (page) memcpy(m->s.nandBuffer, page, m->nandPage + m->nandSpare);
+		m->s.nandCol = lo & 0xFFFF;
+		m->s.nandRow = hi;
+		m->s.nandMode = 2;
+		break;
+	}
+	case 0x10:
+		if (m->s.nandCmd == 0x85) m->s.nandRow = hi;
+		nandProgram(m, m->s.nandRow);
+		break;
+	case 0xD0:   // an erase: the page in the low register
+		if (m->s.nandCmd == 0x60) nandErase(m, (lo & 0xFFFF) | hi << 16);
 		break;
 	case 0xE0: m->s.nandCol = lo & 0xFFFF; m->s.nandMode = 2; break;   // random data out
 	default: break;
@@ -399,6 +537,10 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		v = *regAt(m, a + 4);
 		if (a == 0xC0000040 && !m->s.sensor.out) v &= ~0x40u;   // the motion sensor holding its data line low
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
+		if (m->nand && (m->s.powerKey || (m->buttons & PLUG_START))) {   // the power key, low when held, on some boards:
+			if (a == 0xC0000040) v &= ~0x400u;   // on port C
+			if (a == 0xC00000A0) v &= ~4u;       // on port F
+		}
 		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
 			v |= 0x1700;
 			if (m->buttons & PLUG_A) v &= ~0x100u;
@@ -426,6 +568,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		break;
 	}
 	case 0xD0100034: v = m->s.fiqMask; break;
+	case 0xC0040054: v = m->s.rtcStatus; break;
+	case 0xC004005C: v = 0; break;   // the clock's registers written: never busy
 	case 0xC00A0014: case 0xC00B0014: v = 0x03CC; break;   // SD controllers: no card; every wait ends at once, timed out
 	case 0xC00C0004: v = m->s.adcCtrl; break;
 	case 0xC00C0008: v = m->s.adcData; break;
@@ -462,6 +606,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		case 0x00:
 			m->s.timerControl[t] = (v & ~0x8000u) | (m->s.timerControl[t] & 0x8000 & ~v);
 			if ((v & 0x2000) && !(*r & 0x2000)) m->s.timerCount[t] = m->s.timerPreload[t];
+			if ((v ^ *r) & 0x7F) m->s.timerPart[t] = 0;   // another clock source: its parts are of another size
 			irqSet(m, timerIrq[t], (m->s.timerControl[t] & 0xC000) == 0xC000);
 			break;
 		case 0x08: m->s.timerPreload[t] = (uint16_t) v; break;
@@ -478,6 +623,21 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 			m->s.uartFill = 0;
 		}
 		if (ch != '\n' && ch != '\r') m->s.uart[m->s.uartFill++] = ch;
+	}
+	if (a >= 0xC0030000 && a <= 0xC0030008) {
+		*r = (v & ~0x8000u) | (*r & 0x8000 & ~v);
+		timeBaseIrqUpdate(m);
+		return;
+	}
+	if (a == 0xC0040054) {
+		m->s.rtcStatus &= ~v;
+		rtcIrqUpdate(m);
+		return;
+	}
+	if (a == 0xC0040050 || a == 0xC0040058) {
+		*r = v;
+		rtcIrqUpdate(m);
+		return;
 	}
 	if (a == 0xD0000030 && v == 0x5005) m->s.cpu.halted = true;   // asleep till an interrupt
 	if (a == 0xD0100030) m->s.irqMask = v;
@@ -514,6 +674,22 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		*r = v;
 		return;
 	}
+	// The de-flicker unit, at the error corrector's address on the chips that have it; told apart by its
+	// interrupt enable (bit 11; bit 8 starts it, bits 0 and 1 are the frame's size). It smooths a finished frame for the TV: here only copied
+	if (a == 0xD0800000 && (v & 0xFFFF0900) == 0x900) {
+		uint32_t const from = *regAt(m, 0xD0800004), to = *regAt(m, 0xD0800008);
+		uint32_t const n = (v & 2) ? 720 * 480 * 2 : (v & 1) ? 640 * 480 * 2 : 320 * 240 * 2;
+		for (uint32_t i = 0; from != to && i < n; i += 4) busWrite(m, to + i, busRead(m, from + i, 4), 4);
+		*r = v & ~0x100u;
+		*regAt(m, 0xD080007C) |= 1;
+		irqSet(m, 12, true);
+		return;
+	}
+	if (a == 0xD080007C) {   // its interrupt status: written 1 to clear
+		*r &= ~v;
+		irqSet(m, 12, *r & 1);
+		return;
+	}
 	if (a == 0xD0800000 && (v & 1) && m->nand) {
 		// The newer error correction engine, started on a page in memory: done at once, with no errors.
 		// Its report's bit 28 says every byte is 0; bits 4 and 24 that the page is erased, its parity too
@@ -544,9 +720,16 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		nandCommand(m, (uint8_t) v);
 		return;
 	}
-	if (a == 0xD0900000 && (v & 1) && m->nand) {   // NAND DMA: the length's bytes from the chip into memory
+	// A write's address comes after its command
+	if (a == 0xD0900148 && m->s.nandMode == 4) m->s.nandCol = v & 0xFFFF;
+	if (a == 0xD090014C && m->s.nandMode == 4) m->s.nandRow = v;
+	if (a == 0xD0900150 && m->nand && m->s.nandMode == 4) nandPut(m, (uint8_t) v);
+	if (a == 0xD0900000 && (v & 1) && m->nand) {   // NAND DMA: the length's bytes from the chip into memory, or with bit 1 back
 		uint32_t const to = *regAt(m, 0xD0900004), n = *regAt(m, 0xD0900008) & 0xFFFF;
-		for (uint32_t i = 0; i < n; i++) busWrite(m, to + i, nandByte(m), 1);
+		for (uint32_t i = 0; i < n; i++) {
+			if (v & 2) nandPut(m, (uint8_t) busRead(m, to + i, 1));
+			else busWrite(m, to + i, nandByte(m), 1);
+		}
 		*r = v & ~1u;
 		return;
 	}
@@ -697,6 +880,11 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->nandPage = 2048;
 	m->nandSpare = 64;
 	if (nandSize % 2176 == 0 && !((nandSize / 2176) & (nandSize / 2176 - 1))) m->nandSpare = 128;
+	if (nand) {
+		m->nandPoolSize = GPARM_NAND_POOL * 64 * (m->nandPage + m->nandSpare);
+		m->nandPool = malloc(m->nandPoolSize);
+		if (!m->nandPool) return false;
+	}
 	m->debug = getenv("GPARM_DEBUG") != NULL;
 	m->width = 320;
 	m->height = 240;
@@ -707,6 +895,8 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 void gpArmFree(struct GpArm* m) {
 	free(m->sdram);
 	free(m->spi);
+	free(m->nandPool);
+	m->nandPool = NULL;
 	m->sdram = NULL;
 }
 
@@ -715,6 +905,7 @@ void gpArmFree(struct GpArm* m) {
 void gpArmReset(struct GpArm* m) {
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
+	if (m->nandPool) memset(m->nandPool, 0, m->nandPoolSize);
 	uint32_t start = 0;
 	if (m->spi && m->spiSize > 0x1000 && !memcmp(m->spi, "GPNV", 4)) {
 		// The later chips' header: the first stage after 0x800 bytes of it, its size at 0x10 and where it
@@ -739,6 +930,7 @@ void gpArmReset(struct GpArm* m) {
 		// the first stage, copied without its spare bytes to 0 as the boot ROM would; the stage reads the
 		// rest itself. Two blocks, as the copies are spaced on some boards
 		unsigned const stride = m->nandPage + m->nandSpare, block = 64 * stride;
+		m->s.powerKey = 300;
 		for (unsigned b = 0; b < 64 && (b + 1) * block <= m->nandSize; b++) {
 			uint8_t const* const p = m->nand + b * block;
 			if (!(p[0] == 0x18 && p[1] == 0xF0 && p[2] == 0x9F && p[3] == 0xE5 && p[16] == 0x18)) continue;
@@ -770,6 +962,8 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	}
 	static uint32_t* hist;
 	static int histFrames;
+	static uint32_t stopAt = ~0u, stops;   // GPARM_STOP=address: the registers and stack each time it gets there
+	if (m->debug && stopAt == ~0u) stopAt = getenv("GPARM_STOP") ? (uint32_t) strtoul(getenv("GPARM_STOP"), NULL, 0) + 4 : 0;
 	if (m->debug && !hist && getenv("GPARM_HIST")) hist = calloc(1 << 20, sizeof *hist);
 	if (hist && ++histFrames % 30 == 0) {
 		fprintf(stderr, "gp: hist");
@@ -801,6 +995,14 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 				m->s.cpu.irqMasked = true;
 			}
 			if (m->steps >= traceFrom && m->steps < traceTo) fprintf(stderr, "gp: t %llu %08x %08x r0 %08x r1 %08x r2 %08x r3 %08x sp %08x lr %08x\n", (unsigned long long) m->steps, m->s.cpu.r[15], m->s.cpu.cpsr, m->s.cpu.r[0], m->s.cpu.r[1], m->s.cpu.r[2], m->s.cpu.r[3], m->s.cpu.r[13], m->s.cpu.r[14]);
+			if (m->s.cpu.r[15] == stopAt && stops < 8) {
+				stops++;
+				fprintf(stderr, "gp: stop frame %u step %llu cpsr %08x regs", m->frames, (unsigned long long) m->steps, m->s.cpu.cpsr);
+				for (int r = 0; r < 16; r++) fprintf(stderr, " %08x", m->s.cpu.r[r]);
+				fprintf(stderr, "\ngp: stack");
+				for (uint32_t r = 0; r < 40; r++) fprintf(stderr, " %08x", busRead(m, m->s.cpu.r[13] + 4 * r, 4));
+				fprintf(stderr, "\n");
+			}
 			if (hist) hist[(m->s.cpu.r[15] >> 4) & 0xFFFFF]++;
 			gparm_stepInstruction(m);
 			m->steps++;
@@ -813,6 +1015,11 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 			m->s.dacStereo = *regAt(m, 0xC00D0020) & 0x2000;
 			gpArmSoundSample(m);
 			fiqUpdate(m);
+		}
+		m->s.rtcPart += 32;
+		if (m->s.rtcPart >= 96000000 / 2048) {
+			m->s.rtcPart -= 96000000 / 2048;
+			rtcBeat(m);
 		}
 		if (m->s.ppuBusy) {   // the frame drawn: the picture unit's frame end (interrupt 0)
 			m->s.ppuBusy = m->s.ppuBusy > 32 ? m->s.ppuBusy - 32 : 0;
@@ -867,6 +1074,8 @@ void gpArmLoaded(struct GpArm* m) {
 	// A crafted state's fills and places brought into range
 	struct GpArmState* const s = &m->s;
 	if (s->spiFill > 7) s->spiFill = 7;
+	if (s->nandSlots > GPARM_NAND_POOL) s->nandSlots = GPARM_NAND_POOL;
+	for (unsigned i = 0; i < GPARM_NAND_BLOCKS; i++) if (s->nandSlot[i] > GPARM_NAND_POOL) s->nandSlot[i] = 0xFF;
 	for (unsigned c = 0; c < 2; c++) if (s->dacFill[c] > 16) s->dacFill[c] = 16;
 	if (s->uartFill >= sizeof s->uart) s->uartFill = 0;
 	s->sensor.device &= 1;
