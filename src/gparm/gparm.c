@@ -362,9 +362,9 @@ static void nandCommand(struct GpArm* m, uint8_t c) {
 	case 0xFF: m->s.nandMode = 0; break;
 	case 0x90: m->s.nandMode = 1; m->s.nandCol = 0; break;
 	case 0x70: m->s.nandMode = 3; break;
-	case 0x30:   // a page read: two column bytes, then the row
+	case 0x30:   // a page read: the column in the low register, the page in the high one
 		m->s.nandCol = lo & 0xFFFF;
-		m->s.nandRow = lo >> 16 | (hi & 0xFF) << 16;
+		m->s.nandRow = hi;
 		m->s.nandMode = 2;
 		break;
 	case 0xE0: m->s.nandCol = lo & 0xFFFF; m->s.nandMode = 2; break;   // random data out
