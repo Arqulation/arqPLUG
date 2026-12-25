@@ -335,6 +335,44 @@ static void ppuWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	}
 }
 
+// The NAND chip's ID, from the dump's size: 1 Gbit or 2 Gbit, 2048-byte pages
+static uint8_t nandId(const struct GpArm* m, unsigned i) {
+	static const uint8_t small[6] = { 0x98, 0xF1, 0x80, 0x15, 0x72, 0x16 }, big[6] = { 0x01, 0xDA, 0x90, 0x95, 0x44, 0x00 };
+	static const uint8_t huge[6] = { 0xEC, 0xDC, 0x10, 0x95, 0x54, 0x00 };
+	uint64_t const pages = m->nandSize / (m->nandPage + m->nandSpare);
+	uint8_t const* const id = pages <= 65536 ? small : pages <= 131072 ? big : huge;
+	return i < 6 ? id[i] : 0;
+}
+
+static uint8_t nandByte(struct GpArm* m) {
+	switch (m->s.nandMode) {
+	case 1: return nandId(m, m->s.nandCol++);
+	case 2: {
+		size_t const at = (size_t) m->s.nandRow * (m->nandPage + m->nandSpare) + m->s.nandCol++;
+		return at < m->nandSize ? m->nand[at] : 0xFF;
+	}
+	case 3: return 0xE0;   // ready, not write protected
+	default: return 0xFF;
+	}
+}
+
+static void nandCommand(struct GpArm* m, uint8_t c) {
+	uint32_t const lo = *regAt(m, 0xD0900148), hi = *regAt(m, 0xD090014C);
+	switch (c) {
+	case 0xFF: m->s.nandMode = 0; break;
+	case 0x90: m->s.nandMode = 1; m->s.nandCol = 0; break;
+	case 0x70: m->s.nandMode = 3; break;
+	case 0x30:   // a page read: two column bytes, then the row
+		m->s.nandCol = lo & 0xFFFF;
+		m->s.nandRow = lo >> 16 | (hi & 0xFF) << 16;
+		m->s.nandMode = 2;
+		break;
+	case 0xE0: m->s.nandCol = lo & 0xFFFF; m->s.nandMode = 2; break;   // random data out
+	default: break;
+	}
+	m->s.nandCmd = c;
+}
+
 static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	if ((a & 0xFFFFE000) == 0xD0400000) return gpArmSoundGet(m, a & 0x1FFF);
 	if ((a & 0xFFFF8000) == 0xD0500000) {
@@ -358,6 +396,10 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		v = *regAt(m, a + 4);
 	}
 	switch (a) {
+	case 0xD0900000: v &= ~1u; break;   // NAND DMA: done at once
+	case 0xD0900140: v |= 0x8000; break;   // the NAND chip ready
+	case 0xD0900150: v = nandByte(m); break;
+	case 0xD0900160: v = 0; break;   // BCH: no errors (the dumps are clean)
 	case 0xD000003C: v = 0xFFFFFFFF; break;   // (a status the boot code waits on: ready)
 	case 0xD0100028: {   // the IRQ source to serve: the lowest numbered of those raised and let through
 		uint32_t const p = m->s.irqLines & ~m->s.irqMask;
@@ -456,6 +498,17 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		m->s.adcCtrl = c;
 		irqSet(m, 29, (c & 0xC000) == 0xC000);
 		*r = v;
+		return;
+	}
+	if (a == 0xD0900144) {
+		*r = v;
+		nandCommand(m, (uint8_t) v);
+		return;
+	}
+	if (a == 0xD0900000 && (v & 1) && m->nand) {   // NAND DMA: the length's bytes from the chip into memory
+		uint32_t const to = *regAt(m, 0xD0900004), n = *regAt(m, 0xD0900008) & 0xFFFF;
+		for (uint32_t i = 0; i < n; i++) busWrite(m, to + i, nandByte(m), 1);
+		*r = v & ~1u;
 		return;
 	}
 	if (a == 0xC00000A4) {
@@ -600,6 +653,10 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->spiSize = m->spi ? spiSize : 0;
 	m->nand = nand;
 	m->nandSize = nandSize;
+	// 2048-byte pages with 64 or 128 spare bytes: whichever makes a power of two of pages
+	m->nandPage = 2048;
+	m->nandSpare = 64;
+	if (nandSize % 2176 == 0 && !((nandSize / 2176) & (nandSize / 2176 - 1))) m->nandSpare = 128;
 	m->debug = getenv("GPARM_DEBUG") != NULL;
 	m->width = 320;
 	m->height = 240;
@@ -621,6 +678,19 @@ void gpArmReset(struct GpArm* m) {
 	if (m->spi && m->spiSize > 0x80) {
 		uint32_t const n = m->spiSize - 0x80 < GPARM_SDRAM ? m->spiSize - 0x80 : GPARM_SDRAM;
 		memcpy(m->sdram, m->spi + 0x80, n);
+	} else if (m->nand) {
+		// A NAND board: the first block of the first 64 to begin with the ARM vectors (ldr pc, [pc, #24]),
+		// the first stage, copied without its spare bytes to 0 as the boot ROM would; the stage reads the
+		// rest itself. Two blocks, as the copies are spaced on some boards
+		unsigned const stride = m->nandPage + m->nandSpare, block = 64 * stride;
+		for (unsigned b = 0; b < 64 && (b + 1) * block <= m->nandSize; b++) {
+			uint8_t const* const p = m->nand + b * block;
+			if (!(p[0] == 0x18 && p[1] == 0xF0 && p[2] == 0x9F && p[3] == 0xE5 && p[16] == 0x18)) continue;
+			for (unsigned pg = 0; pg < 128 && (size_t) b * block + (pg + 1) * stride <= m->nandSize; pg++)
+				memcpy(m->sdram + pg * m->nandPage, p + pg * stride, m->nandPage);
+			if (m->debug) fprintf(stderr, "gp: nand first stage at block %u\n", b);
+			break;
+		}
 	}
 	struct GpArmCpu* const c = &m->s.cpu;
 	c->mode = MODE_SUPERVISOR;

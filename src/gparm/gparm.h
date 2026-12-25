@@ -60,6 +60,10 @@ struct GpArmState {
 	uint32_t soundPart;            // bus cycles towards the next output sample
 	// The ADC's manual conversions (C00C0004): its control and the value converted
 	uint32_t adcCtrl, adcData;
+	// The NAND controller and its chip: the last command, the page and column read from, what the data
+	// register gives (1 the ID, 2 the page, 3 the status)
+	uint32_t nandRow, nandCol;
+	uint8_t nandCmd, nandMode;
 	struct SpgSound sound;         // the sound unit at D0400000 (sound.c)
 	// The interrupt controller's FIQs: source n (1-4) is bit 4-n of the lines and of the mask (+0x34)
 	uint32_t fiqLines, fiqMask;
@@ -82,6 +86,7 @@ struct GpArm {
 	uint32_t spiSize;
 	const uint8_t* nand;
 	uint32_t nandSize;
+	unsigned nandPage, nandSpare;   // the data and spare bytes of a page, from the dump's size
 	uint16_t buttons;
 	bool debug;
 	uint32_t warned;               // debug notes already given
