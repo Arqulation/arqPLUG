@@ -99,6 +99,7 @@ struct GpArmState {
 	uint32_t ppu[0x2000];
 	struct GpArmSensor sensor;
 	struct GpArmPanel panel;
+	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
 };
 
 struct GpArm {
@@ -110,6 +111,7 @@ struct GpArm {
 	uint32_t nandSize;
 	unsigned nandPage, nandSpare;   // the data and spare bytes of a page, from the dump's size
 	uint16_t buttons;
+	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)
 	bool debug;
 	uint32_t warned;               // debug notes already given
 	uint64_t steps;

@@ -399,6 +399,13 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		v = *regAt(m, a + 4);
 		if (a == 0xC0000040 && !m->s.sensor.out) v &= ~0x40u;   // the motion sensor holding its data line low
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
+		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
+			v |= 0x1700;
+			if (m->buttons & PLUG_A) v &= ~0x100u;
+			if (m->buttons & PLUG_B) v &= ~0x200u;
+			if (m->buttons & PLUG_X) v &= ~0x400u;
+			if ((m->buttons & PLUG_START) || m->s.powerKey) v &= ~0x1000u;
+		}
 	}
 	switch (a) {
 	case 0xD0900000: v &= ~1u; break;   // NAND DMA: done at once
@@ -721,6 +728,8 @@ void gpArmReset(struct GpArm* m) {
 		if (start >= GPARM_SDRAM) start = 0;
 		if (n > GPARM_SDRAM - start) n = GPARM_SDRAM - start;
 		memcpy(m->sdram + start, m->spi + 0x800, n);
+		m->handheld = true;
+		m->s.powerKey = 90;
 		*regAt(m, 0xC0080000) = 0x8000;   // the boot ROM leaves the flash's port on, which is how the stage knows
 	} else if (m->spi && m->spiSize > 0x80) {
 		uint32_t const n = m->spiSize - 0x80 < GPARM_SDRAM ? m->spiSize - 0x80 : GPARM_SDRAM;
@@ -830,6 +839,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 		fprintf(stderr, " control %08x ttb %08x\n", m->s.control, m->s.ttb);
 	}
 	m->frames++;
+	if (m->s.powerKey) m->s.powerKey--;
 	if (m->debug) {
 		char const* const dump = getenv("GPARM_DUMP");
 		char const* const at = getenv("GPARM_DUMP_AT");
