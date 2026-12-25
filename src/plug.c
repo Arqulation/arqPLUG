@@ -273,11 +273,13 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		p->gparm = malloc(sizeof *p->gparm);
 		if (!p->gparm || !gpArmInit(p->gparm, spi->size ? spi->data : NULL, spi->size, nand->size ? nand->data : NULL, nand->size,
-		                                p->game.set->portChip & PLUG_CHIP_CLOCK, p->game.set->portChip & PLUG_CHIP_BUS_TURNED)) {
+		                                p->game.set->portChip & PLUG_CHIP_CLOCK, p->game.set->portChip & PLUG_CHIP_BUS_TURNED,
+		                                p->game.set->pen ? &plugPens[p->game.set->pen] : NULL)) {
 			free(p->gparm);
 			p->gparm = NULL;
 			return loadFail(p, "out of memory");
 		}
+		p->touch = p->game.set->pen;
 		p->fps = 60.0;
 	}
 	plugReset(p);
@@ -425,7 +427,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->gparm) {
-		gpArmButtons(p->gparm, p->buttons);
+		gpArmButtons(p->gparm, p->buttons, p->stick);
 		p->soundFrames = gpArmRunFrame(p->gparm, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->gparm->width;
 		p->height = p->gparm->height;

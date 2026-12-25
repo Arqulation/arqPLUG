@@ -128,6 +128,7 @@ struct GpArm {
 	uint8_t eccPage[GPARM_NAND_STRIDE];
 	unsigned nandPage, nandSpare;   // the data and spare bytes of a page, from the dump's size
 	uint16_t buttons;
+	const struct PlugPen* pen;     // the touch panel, NULL without one
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)
 	uint32_t busData, busClock;    // port C's pins for the settings and clock chips' bus
 	bool clockChip;                // it has a clock chip, and no 32768 Hz crystal for the clock inside
@@ -143,10 +144,11 @@ struct GpArm {
 	uint16_t line[GPARM_LINE_MAX];    // a line as the picture unit draws it, RGB555 (bit 15 clear)
 };
 
-bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned);
+bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
+               const struct PlugPen* pen);
 void gpArmFree(struct GpArm* m);
 void gpArmReset(struct GpArm* m);
-void gpArmButtons(struct GpArm* m, uint16_t buttons);
+void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]);
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max);
 void gpArmLoaded(struct GpArm* m);
 

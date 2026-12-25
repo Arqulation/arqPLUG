@@ -706,6 +706,8 @@ VOICES = {"rad_jib"}
 # right, top and bottom edges, and whether port B pin 2 makes channel 0 tell if the pen is down
 PENS = {
 	"jouet": (1232, 2638, 1280, 2651, 0),
+	"pokepeac": (152 << 6, 875 << 6, 326 << 6, 769 << 6, 0),   # (each unit's own limits, from its flash)
+	"rotom2": (65 << 8, 226 << 8, 232 << 8, 60 << 8, 1),   # upside down
 	"lexiart": (36, 932, 0, 960, 1),
 	"lexibds": (44, 924, 46, 886, 1),
 	"wfart": (176, 3696, 184, 3544, 1),

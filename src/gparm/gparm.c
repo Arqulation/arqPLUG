@@ -586,6 +586,12 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 			if (a == 0xC0000040) v &= ~0x400u;   // on port C
 			if (a == 0xC00000A0) v &= ~4u;       // on port F
 		}
+		if (a == 0xC00000A0 && m->pen && m->pen->sensed) {   // port F: the home key on pin 5, low when held, and the pen on pin 6, high when down
+			uint32_t const in = ~*regAt(m, 0xC00000A8);
+			v = (v & ~(in & 0x40)) | (in & 0x20);
+			if (m->buttons & PLUG_B) v &= ~(in & 0x20);
+			if (m->buttons & PLUG_A) v |= in & 0x40;
+		}
 		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
 			v |= 0x1700;
 			if (m->buttons & PLUG_A) v &= ~0x100u;
@@ -630,6 +636,10 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	default: break;
 	}
 	if (m->debug) fprintf(stderr, "gp: io read%d %08x = %08x at %08x\n", size * 8, a, v, m->s.cpu.r[15]);
+	if (m->debug && a >= 0xC0000000 && a < 0xC0000100 && !(a & 0x1F)) {   // who reads a port, and for which pin
+		uint32_t const* const r = m->s.cpu.r;
+		fprintf(stderr, "gp: port %c at %08x from %08x r %x %x %x %x %x\n", 'A' + (int) (a >> 5 & 7), r[15], r[14], r[0], r[1], r[2], r[3], r[12]);
+	}
 	return v;
 }
 
@@ -943,9 +953,11 @@ static void nandEccFind(struct GpArm* m) {
 	m->ecc = NULL;
 }
 
-bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned) {
+bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
+               const struct PlugPen* pen) {
 	memset(m, 0, sizeof *m);
 	m->clockChip = clockChip;
+	m->pen = pen;
 	m->busData = busTurned ? 4 : 2;
 	m->busClock = busTurned ? 2 : 4;
 	m->sdram = calloc(1, GPARM_SDRAM);
@@ -1037,8 +1049,14 @@ void gpArmReset(struct GpArm* m) {
 	gparm_stepReset(m);
 }
 
-void gpArmButtons(struct GpArm* m, uint16_t buttons) {
+// A pad's A presses the panel where the stick points, as a touch does; with the pen up both channels read nothing
+void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
+	const struct PlugPen* const p = m->pen;
+	if (!p) return;
+	bool const down = buttons & PLUG_A;
+	m->adc[0] = (uint16_t) (down ? p->left + (int64_t) (stick[0] + 32768) * (p->right - p->left) / 65536 : 0);
+	m->adc[1] = (uint16_t) (down ? p->top + (int64_t) (stick[1] + 32768) * (p->bottom - p->top) / 65536 : 0);
 }
 
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max) {

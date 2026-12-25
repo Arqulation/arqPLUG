@@ -215,7 +215,8 @@ struct PlugPulse {
 extern const struct PlugPulse plugPulses[];
 
 // A resistive touch panel with a pen, X on ADC channel 1 and Y on 0: what they read at the picture's edges, and
-// whether port B pin 2 high makes channel 0 tell if the pen is down (docs/notes/pen-panel.md)
+// whether port B pin 2 high makes channel 0 tell if the pen is down (docs/notes/pen-panel.md). On the GeneralPlus
+// ARM boards X is on channel 0 and Y on 1, in the top bits, and sensed is port F pin 6 high while the pen is down
 struct PlugPen {
 	uint16_t left, right, top, bottom;
 	bool sensed;
