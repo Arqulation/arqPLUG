@@ -14,7 +14,7 @@
 
 enum {
 	P_BLEND = 0xA8, P_FADE = 0xC0, P_PAL_CTRL = 0xE8, P_TV_CTRL = 0xF0, P_SPRITE_CTRL = 0x108, P_TFT_CTRL = 0x140,
-	P_FBI = 0x1E0, P_FBO = 0x1E8, P_MISC = 0x1F8, P_ENABLE = 0x1FC, P_TFT_FBI = 0x33C, P_FREE_SIZE = 0x36C,
+	P_FBI = 0x1E0, P_FBO = 0x1E8, P_GO = 0x1F0, P_MISC = 0x1F8, P_ENABLE = 0x1FC, P_TFT_FBI = 0x33C, P_FREE_SIZE = 0x36C,
 	P_SPRITE_SEGMENT = 0x88,
 };
 
@@ -151,21 +151,20 @@ static void drawLayer(struct GpArm* m, unsigned line, unsigned depth, unsigned l
 	}
 }
 
-// A 2.5D sprite's four corners, written to the corner registers (0x300 on), come back from the word
-// registers (0x320 on) as the five words the program puts in the sprite's entry. The hardware's own
-// packing isn't documented; this one keeps the first corner where a 2D sprite has its position (the
-// low 10 bits of the first two words) and the other three as 10-bit offsets from it
+// A 2.5D sprite's four corners, written to the corner registers (0x300 on: x and y of the top left, top
+// right, bottom right and bottom left), come back from the word registers (0x320 on) as the five words the
+// program puts in the sprite's entry: the first y and all the x in the low 10 bits, the other y in the
+// bits above them. (Some programs pack the words themselves, which is where the layout is from)
 uint16_t gpArmSpriteWords(const struct GpArm* m, unsigned word) {
-	int c[8];
-	for (unsigned i = 0; i < 8; i++) c[i] = (int) (int16_t) m->s.ppu[0x300 / 4 + i];
-	uint64_t d = 0;
-	for (unsigned i = 0; i < 6; i++) d |= (uint64_t) ((unsigned) (c[2 + i] - c[i & 1]) & 0x3FF) << (10 * i);
+	unsigned c[8];
+	for (unsigned i = 0; i < 8; i++) c[i] = m->s.ppu[0x300 / 4 + i] & 0x3FF;
+	unsigned const y1 = c[3], y2 = c[5], y3 = c[7];
 	switch (word) {
-	case 0: return (uint16_t) (((unsigned) c[0] & 0x3FF) | (unsigned) (d & 0x3F) << 10);
-	case 1: return (uint16_t) (((unsigned) c[1] & 0x3FF) | (unsigned) (d >> 6 & 0x3F) << 10);
-	case 2: return (uint16_t) (d >> 12);
-	case 3: return (uint16_t) (d >> 28);
-	default: return (uint16_t) (d >> 44);
+	case 0: return (uint16_t) (c[0] | y1 << 10);
+	case 1: return (uint16_t) (c[1] | y2 << 10);
+	case 2: return (uint16_t) (c[2] | y3 << 10);
+	case 3: return (uint16_t) (c[4] | (y1 & 0x3C0) << 4 | (y3 & 0xC0) << 8);
+	default: return (uint16_t) (c[6] | (y2 & 0x3C0) << 4 | (y3 & 0x300) << 6);
 	}
 }
 
@@ -173,6 +172,14 @@ static unsigned pixelAt(struct GpArm* m, uint32_t row, unsigned bpp, unsigned i)
 	unsigned const bit = i * bpp;
 	unsigned const v = (unsigned) gfxByte(m, row + bit / 8) << 8 | gfxByte(m, row + bit / 8 + 1);
 	return v >> (16 - bpp - bit % 8) & ((1u << bpp) - 1);
+}
+
+// A 16-bit sprite pixel, 4 bits each of alpha, red, green and blue, over what's on the line
+static void alphaPixel(uint16_t* to, uint16_t pixel) {
+	unsigned const a = pixel >> 12, r = pixel >> 8 & 15, g = pixel >> 4 & 15, b = pixel & 15;
+	if (!a) return;
+	uint16_t const rgb = (uint16_t) ((r << 1 | r >> 3) << 10 | (g << 1 | g >> 3) << 5 | (b << 1 | b >> 3));
+	*to = a == 15 ? rgb : rgbMix((*to & 0x8000) ? 0 : *to, rgb, a * 32 / 15);
 }
 
 static int sext10(unsigned v) {
@@ -183,17 +190,11 @@ static int sext10(unsigned v) {
 // edges row by row, across between them
 static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint32_t ctrl, uint32_t at,
                          unsigned w, unsigned h, unsigned bpp, unsigned bytesPerRow, unsigned attr, unsigned base,
-                         unsigned level) {
+                         unsigned level, bool rgba) {
 	unsigned const w0 = e[0] >> 16, w1 = e[1] & 0xFFFF, w2 = e[2] >> 16, w3 = e[3] & 0xFFFF, w4 = e[3] >> 16;
-	uint64_t const d = (w0 >> 10 & 0x3F) | (uint64_t) (w1 >> 10 & 0x3F) << 6 | (uint64_t) w2 << 12 |
-	                   (uint64_t) w3 << 28 | (uint64_t) w4 << 44;
-	int px[4], py[4];
-	px[0] = sext10(w0);
-	py[0] = sext10(w1);
-	for (unsigned i = 1; i < 4; i++) {
-		px[i] = px[0] + sext10((unsigned) (d >> (20 * (i - 1))));
-		py[i] = py[0] + sext10((unsigned) (d >> (20 * (i - 1) + 10)));
-	}
+	int px[4] = { sext10(w0), sext10(w2), sext10(w3), sext10(w4) };
+	int py[4] = { sext10(w1), sext10(w0 >> 10 | (w3 >> 10 & 15) << 6), sext10(w1 >> 10 | (w4 >> 10 & 15) << 6),
+	              sext10(w2 >> 10 | (w3 >> 14) << 6 | (w4 >> 14) << 8) };
 	for (unsigned i = 0; i < 4; i++) {
 		if (!(ctrl & 2)) {   // from the centre of the screen, Y up
 			px[i] = (int) m->lineWidth / 2 + px[i];
@@ -210,11 +211,15 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 	int const v256 = ((int) line - top) * 256 / (bottom - top);
 	int const left = px[0] + (px[3] - px[0]) * v256 / 256, right = px[1] + (px[2] - px[1]) * v256 / 256;
 	if (right <= left) return;
-	unsigned const ty = (unsigned) (v256 * (int) h / 256), r = (attr & 8) ? h - 1 - ty : ty;
+	unsigned const ty = (unsigned) (v256 * (int) h / 256), r = !rgba && (attr & 8) ? h - 1 - ty : ty;
 	uint32_t const row = at + bytesPerRow * r;
 	for (int x = left < 0 ? 0 : left; x < right && x < (int) m->lineWidth; x++) {
 		unsigned tx = (unsigned) ((x - left) * (int) w / (right - left));
-		if (attr & 4) tx = w - 1 - tx;
+		if (!rgba && (attr & 4)) tx = w - 1 - tx;
+		if (rgba) {
+			alphaPixel(&m->line[x], gfxHalf(m, row + 2 * tx));
+			continue;
+		}
 		unsigned const i = (base + pixelAt(m, row, bpp, tx)) & 0x7FF;
 		uint16_t const rgb = colour(m, i);
 		if (rgb & 0x8000) continue;
@@ -238,7 +243,11 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		// The extended entry's large size bit (bit 2 of its second halfword): sizes four times as big
 		unsigned const large = (m->s.ppu[0x6000 / 4 + n] >> 16 & 4) ? 2 : 0;
 		unsigned const w = 8u << ((attr >> 4 & 3) + large), h = 8u << ((attr >> 6 & 3) + large);
-		unsigned const bpp = ((attr & 3) + 1) * 2, bytesPerRow = bpp * w / 8;
+		unsigned const bpp = ((attr & 3) + 1) * 2;
+		// The last colour mode covers several formats, told apart by the palette number: 11 is 16 bits a
+		// pixel (seen only in sets that set MISC bit 15; their flip bits don't flip)
+		bool const rgba = bpp == 8 && (attr >> 8 & 15) == 11 && (reg(m, P_MISC) & 0x8000);
+		unsigned const bytesPerRow = rgba ? w * 2 : bpp * w / 8;
 		// Direct addressing (control bit 4): the character number is the picture's offset from the
 		// segment in halfwords, not a count of whole pictures
 		uint32_t const at = (ctrl & 0x10) ? segment + 2 * tile : segment + bytesPerRow * h * tile;
@@ -248,8 +257,10 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		if (reg(m, P_PAL_CTRL) & 1) base |= 0x100;
 		base |= ((attr >> 15 & 1) << 1 | (extra >> 7 & 1)) * 512;
 		unsigned const level = ((extra >> 8 & 0x3F) + 1) / 2;
-		if (reg(m, P_ENABLE) & 0x200) {   // 2.5D sprites
-			drawSprite25(m, line, &m->s.ppu[0x2000 / 4 + 4 * n], ctrl, at, w, h, bpp, bytesPerRow, attr, base, level);
+		// 2.5D sprites; one whose corner words are clear is a plain one
+		if ((reg(m, P_ENABLE) & 0x200) && (w2 >> 16 || m->s.ppu[0x2000 / 4 + 4 * n + 3])) {
+			drawSprite25(m, line, &m->s.ppu[0x2000 / 4 + 4 * n], ctrl, at, w, h, bpp, bytesPerRow, attr, base, level,
+			             rgba);
 			continue;
 		}
 		int x = (int) (w0 >> 16 & 0x3FF), y = (int) (w1 & 0x3FF);
@@ -261,6 +272,13 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		}
 		unsigned const row = (line - (unsigned) y) & wrap;
 		if (row >= h) continue;
+		if (rgba) {
+			for (unsigned i = 0; i < w; i++) {
+				unsigned const sx = ((unsigned) x + i) & wrap;
+				if (sx < m->lineWidth) alphaPixel(&m->line[sx], gfxHalf(m, at + bytesPerRow * row + 2 * i));
+			}
+			continue;
+		}
 		unsigned const r = (attr & 8) ? h - 1 - row : row;
 		strip(m, (int) ((unsigned) x & wrap), w, at + bytesPerRow * r, bpp, attr & 4, base,
 		      attr & 0x4000, level, wrap);
@@ -280,17 +298,71 @@ static inline uint16_t rgb565(uint16_t c) {
 	return (uint16_t) (r << 11 | g << 6 | (g >> 4) << 5 | b);
 }
 
-// FB go: the frame drawn into the buffer at FBO, all at once
+// The frame buffer's YUYV format (enable bits 8 and 10): two pixels to a word, sharing U and V. Bits 20 and
+// 21 pick the order of its bytes, bit 22 signed U and V
+static bool yuvBuffer(const struct GpArm* m) {
+	return (reg(m, P_ENABLE) & 0x500) == 0x500;
+}
+
+static uint8_t clip8(int v) {
+	return (uint8_t) (v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+// Where a pair's bytes are: Y of the first and second pixels, U and V
+static uint8_t const yuvOrder[4][4] = { { 0, 2, 1, 3 }, { 1, 3, 0, 2 }, { 0, 2, 3, 1 }, { 1, 3, 2, 0 } };
+
+static void writeYuvLine(struct GpArm* m, uint32_t at, unsigned w) {
+	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
+	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
+	for (unsigned x = 0; x + 1 < w; x += 2) {
+		int y[2], u = 0, v = 0;
+		for (unsigned i = 0; i < 2; i++) {
+			unsigned const c = m->line[x + i];
+			int const r = (int) ((c >> 10 & 31) * 255 / 31), g = (int) ((c >> 5 & 31) * 255 / 31), b = (int) ((c & 31) * 255 / 31);
+			y[i] = (77 * r + 150 * g + 29 * b + 128) >> 8;
+			u += -43 * r - 85 * g + 128 * b;
+			v += 128 * r - 107 * g - 21 * b;
+		}
+		uint8_t const bytes[4] = { clip8(y[0]), clip8(y[1]), (uint8_t) (clip8(u / 512 + 128) ^ sign), (uint8_t) (clip8(v / 512 + 128) ^ sign) };
+		for (unsigned i = 0; i < 4; i++) m->sdram[(at + 2 * x + order[i]) & (GPARM_SDRAM - 1)] = bytes[i];
+	}
+}
+
+static uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x) {
+	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
+	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
+	uint32_t const pair = row + (x & ~1u) * 2;
+	int const y = gfxByte(m, pair + order[x & 1]), u = (int) (gfxByte(m, pair + order[2]) ^ sign) - 128,
+	          v = (int) (gfxByte(m, pair + order[3]) ^ sign) - 128;
+	int ch[3] = { y + (359 * v + 128) / 256, y - (88 * u + 183 * v) / 256, y + (454 * u + 128) / 256 };
+	int const fade = (int) (reg(m, P_FADE) & 0xFF);
+	return (uint32_t) clip8(clip8(ch[0]) - fade) << 16 | (uint32_t) clip8(clip8(ch[1]) - fade) << 8 | clip8(clip8(ch[2]) - fade);
+}
+
+// FB go: the frame drawn into the buffer at FBO, all at once; in interlaced VGA one field of it, the even
+// lines and the odd ones in turn (bit 14 of the go register set after the even ones)
 void gpArmPpuDraw(struct GpArm* m) {
-	unsigned w, h;
+	unsigned w, h, first = 0, step = 1;
 	gpArmPpuSize(m, &w, &h);
 	m->lineWidth = w;
 	m->lineHeight = h;
+	if ((reg(m, P_ENABLE) & 0x30) == 0x10) {
+		m->s.ppu[P_GO / 4] ^= 0x4000;
+		first = (reg(m, P_GO) & 0x4000) ? 0 : 1;
+		step = 2;
+	} else {
+		m->s.ppu[P_GO / 4] &= ~0x4000u;
+	}
+	bool const yuv = yuvBuffer(m);
 	uint32_t const to = reg(m, P_FBO);
-	for (unsigned line = 0; line < h; line++) {
+	for (unsigned line = first; line < h; line += step) {
 		composeLine(m, line);
 		uint32_t const at = to + line * w * 2;
 		if (at + w * 2 > 0x10000000) break;
+		if (yuv) {
+			writeYuvLine(m, at, w);
+			continue;
+		}
 		for (unsigned x = 0; x < w; x++) {
 			uint16_t const c = rgb565(m->line[x]);
 			m->sdram[(at + 2 * x) & (GPARM_SDRAM - 1)] = (uint8_t) c;
@@ -340,6 +412,9 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 	uint32_t const from = tv ? reg(m, P_FBI) : reg(m, P_TFT_FBI);
 	for (unsigned y = 0; y < outH; y++) {
 		uint32_t const row = from + (y * h / outH) * w * 2;
-		for (unsigned x = 0; x < outW; x++) picture[y * outW + x] = rgb888(m, gfxHalf(m, row + (x * w / outW) * 2));
+		for (unsigned x = 0; x < outW; x++) {
+			unsigned const px = x * w / outW;
+			picture[y * outW + x] = ppu && yuvBuffer(m) ? readYuv(m, row, px) : rgb888(m, gfxHalf(m, row + px * 2));
+		}
 	}
 }

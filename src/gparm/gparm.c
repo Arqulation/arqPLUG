@@ -305,7 +305,7 @@ static uint32_t ppuRead(struct GpArm* m, uint32_t a) {
 	case 0x18C: return m->s.tvIrq;
 	case 0x188: return m->s.tvIrqOn;
 	case 0x0E0: return m->s.line;
-	case 0x1F0: return (m->s.ppu[off / 4] & ~0xE001u) | 0xA000 | (m->s.ppuBusy ? 1 : 0);   // TV and panel updated
+	case 0x1F0: return (m->s.ppu[off / 4] & ~0xA001u) | 0xA000 | (m->s.ppuBusy ? 1 : 0);   // TV and panel updated
 	case 0x320: case 0x324: case 0x328: case 0x32C: case 0x330:
 		return gpArmSpriteWords(m, (off - 0x320) / 4);
 	default: return m->s.ppu[off / 4];
@@ -325,7 +325,7 @@ static void ppuWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	case 0x18C: m->s.tvIrq &= ~v; tvIrqUpdate(m); break;
 	case 0x1C8: *r = v; ppuDma(m, v); break;
 	case 0x1F0:
-		*r = v;
+		*r = (*r & 0x4000) | (v & ~0x4000u);   // (bit 14: the field last drawn)
 		if (v & 1) {   // a frame drawn into the buffer at FBO
 			gpArmPpuDraw(m);
 			m->s.ppuBusy = 100000;
