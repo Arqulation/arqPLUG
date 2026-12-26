@@ -146,15 +146,15 @@ static inline bool layer32(uint32_t attr) {
 	return (attr & 0xF03) == 0x502;
 }
 
-// With palette number 5 a layer without tiles has each row's address from the segment in its number array
+// In colour mode 1, or with 32-bit pixels, a layer without tiles has each row's address from the segment in its number array
 static inline bool layerRows(uint32_t attr) {
-	return layer32(attr) || (attr & 0xF03) == 0x501;
+	return layer32(attr) || (attr & 3) == 1;
 }
 
 // A pixel of a 16-bit layer onto the line. The layer's colour mode 0 is 5 bits a channel, the top bit transparent; 1
-// with palette number 5 is 5, 6 and 5, with one colour transparent if the register's bit 24 is set
+// is 5, 6 and 5, with one colour transparent if the register's bit 24 is set
 static inline void layerPixel(const struct GpArm* m, uint16_t* to, uint16_t c, uint32_t attr) {
-	if ((attr & 0xF03) == 0x501) {
+	if ((attr & 3) == 1) {
 		uint32_t const clear = reg(m, 0x1F4);
 		if (!(clear & 0x1000000) || c != (clear & 0xFFFF)) *to = (uint16_t) ((c >> 1 & 0x7FE0) | (c & 0x1F));
 	} else if (!(c & 0x8000)) {
