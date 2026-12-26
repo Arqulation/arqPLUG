@@ -208,6 +208,24 @@ static bool linked(struct GpArm* m, uint32_t mode, unsigned yh, unsigned yv, uns
 	return varied;
 }
 
+// A YUYV picture cut in cells and put together again, and one pixel's place in the cells
+static bool cells(struct GpArm* m, uint32_t format, uint32_t width, unsigned wide, unsigned high) {
+	enum { W = 128, H = 128, SIZE = W * H * 2 };
+	memset(&m->s.jpeg, 0, sizeof m->s.jpeg);
+	for (unsigned i = 0; i < SIZE; i++) m->sdram[OUT + i] = (uint8_t) (i * 2654435761u >> 24);
+	for (unsigned k = 0; k < 2; k++) {
+		uint32_t const set[14] = { 0, 0, W - 1, H - 1, 0x10000, 0x10000, 0, 0, W - 1, H - 1, OUT + k * 0x10000, 0, 0, OUT + (k + 1) * 0x10000 };
+		for (unsigned i = 1; i < 14; i++) *gpArmReg(m, 0xD0600000 + i * 4) = set[i];
+		put(m, 0xD0600000, 0x200);
+		put(m, 0xD0600000, k ? 0x140 | format | width << 20 : 0x104 | format << 4 | width << 18);
+		for (unsigned i = 0; i < 100000 && !(*gpArmReg(m, 0xD060007C) & 2); i++) gpArmJpegRun(m, 32);
+		if (!(*gpArmReg(m, 0xD060007C) & 2)) return false;
+		put(m, 0xD060007C, 5);
+	}
+	unsigned const x = 70, y = 97, at = (y / high * (W / wide) + x / wide) * wide * high + y % high * wide + x % wide;
+	return !memcmp(m->sdram + OUT + 0x10000 + at * 2, m->sdram + OUT + (y * W + x) * 2, 4) && !memcmp(m->sdram + OUT, m->sdram + OUT + 0x20000, SIZE);
+}
+
 int main(void) {
 	static struct GpArm m;
 	m.sdram = calloc(1, GPARM_SDRAM);
@@ -226,6 +244,10 @@ int main(void) {
 	};
 	for (unsigned i = 0; i < sizeof modes / sizeof *modes; i++) {
 		if (!linked(&m, modes[i][0], modes[i][1], modes[i][2], modes[i][3], modes[i][4])) bad++, printf("for the scaler, mode %03x: wrong\n", modes[i][0]);
+	}
+	for (unsigned t = 0; t < 6; t++) {
+		unsigned const high = t < 3 ? 32 : 64, width = t % 3;
+		if (!cells(&m, t < 3 ? 6 : 7, width, width == 1 ? 8 : width == 2 ? 16 : high, high)) bad++, printf("cells %u: wrong\n", t);
 	}
 	if (!stuffing) bad++, printf("no stuffed byte in the test's data\n");
 	printf("%u wrong\n", bad);

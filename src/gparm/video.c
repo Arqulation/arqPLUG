@@ -310,13 +310,19 @@ static void alphaPixel(uint16_t* to, uint16_t pixel) {
 }
 
 // The formats of 16-bit and 32-bit sprite pixels
-enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND, SPRITE_RGB555, SPRITE_ARGB32 };
+enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND, SPRITE_RGB555, SPRITE_ARGB32, SPRITE_YUYV };
 
 // Pixel x of the row at the address onto the line
 static void directPixel(struct GpArm* m, uint16_t* to, uint32_t row, unsigned x, unsigned format, unsigned base,
                         bool blend, unsigned level) {
 	if (format == SPRITE_ARGB32) {
 		alphaPixel32(m, to, row + 4 * x);
+		return;
+	}
+	if (format == SPRITE_YUYV) {   // as the layers' of colour mode 3
+		uint16_t rgb = 0x8000;
+		layerYuv(m, &rgb, row, x);
+		if (!(rgb & 0x8000)) *to = blend && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
 		return;
 	}
 	uint16_t const pixel = gfxHalf(m, row + 2 * x);
@@ -484,11 +490,12 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		unsigned const w = 8u << ((attr >> 4 & 3) + large), h = 8u << ((attr >> 6 & 3) + large);
 		unsigned const bpp = ((attr & 3) + 1) * 2;
 		// The last colour mode covers several formats, told apart by the palette number: 11 is 16 bits a
-		// pixel, on with MISC bit 3 (or 15), and so are 1 and, 32 bits a pixel, 5
+		// pixel, on with MISC bit 3 (or 15), and so are 1, 7 (YUYV) and, 32 bits a pixel, 5
 		unsigned const number = bpp == 8 ? attr >> 8 & 15 : 0;
 		unsigned const format = number == 11 && (reg(m, P_MISC) & 0x8008) ? SPRITE_RGBA
 		                      : number == 1 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_RGB555
 		                      : number == 5 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_ARGB32
+		                      : number == 7 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_YUYV
 		                      : number == 3 && effects                     ? SPRITE_RGB565
 		                      : number == 9 && effects                     ? SPRITE_BLEND
 		                                                                   : SPRITE_PALETTE;

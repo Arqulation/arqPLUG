@@ -318,6 +318,14 @@ static uint8_t clamp(int v) {
 // How far the planes of formats 8 to 14 are apart: a chroma sample's pixels across and down (0: none)
 static uint8_t const planeX[8] = { 2, 2, 4, 1, 0, 1, 1, 0 }, planeY[8] = { 1, 2, 1, 1, 0, 2, 4, 0 };
 
+// Where a pixel of a YUYV picture is from its start, in pixels. Formats 6 and 7 are cut in cells for the picture unit's
+// sprites, each cell whole before the next: 32 lines high or 64, and as wide, or 8 or 16 pixels by the width bits
+static uint32_t cellPixel(uint32_t x, uint32_t y, uint32_t stride, unsigned format, unsigned width) {
+	if (format < 6) return y * stride + x;
+	uint32_t const high = format == 6 ? 32 : 64, wide = width == 1 ? 8 : width == 2 ? 16 : high;
+	return (y / high * (stride / wide) + x / wide) * wide * high + y % high * wide + x % wide;
+}
+
 // Scales the lines it has been given: each output pixel takes the nearest input one
 static void scalerRun(struct GpArm* m) {
 	struct GpArmJpeg* const j = &m->s.jpeg;
@@ -353,7 +361,7 @@ static void scalerRun(struct GpArm* m) {
 				c[1] = in ? (v >> 5 & 63) << 2 | (v >> 9 & 3) : (v >> 5 & 31) << 3 | (v >> 7 & 7);
 				c[2] = (v & 31) << 3 | (v >> 2 & 7);
 			} else if (in < 8) {   // YUYV, named from a word's top byte down (V is the lowest), or UYVY
-				uint32_t const pair = r[10] + (iy * inW + (ix & ~1u)) * 2;
+				uint32_t const pair = r[10] + cellPixel(ix & ~1u, iy, inW, in, ctrl >> 20 & 3) * 2;
 				unsigned const odd = in != 5;
 				c[0] = get8(m, pair + (ix & 1) * 2 + odd);
 				c[1] = get8(m, pair + 3 - odd) ^ sign;
@@ -380,7 +388,7 @@ static void scalerRun(struct GpArm* m) {
 				uint32_t const to = r[13] + (oy * stride + x) * 2;
 				put16(m, to, out ? (unsigned) (c[0] >> 3 << 11 | c[1] >> 2 << 5 | c[2] >> 3) : (unsigned) (c[0] >> 3 << 10 | c[1] >> 3 << 5 | c[2] >> 3));
 			} else if (out < 8) {
-				uint32_t const to = r[13] + (oy * stride + x) * 2;
+				uint32_t const to = r[13] + cellPixel(x, oy, stride, out, ctrl >> 18 & 3) * 2;
 				unsigned const odd = out != 5;
 				put8(m, to + odd, (unsigned) c[0]);
 				put8(m, to + 1 - odd, (unsigned) c[2 - (x & 1)] ^ sign);
