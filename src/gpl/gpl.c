@@ -533,15 +533,22 @@ static uint16_t const* cartAt(const struct Gpl* m, uint32_t a) {
 }
 
 // Where n words from a, an address as the picture unit has it, are in the board's RAM, or NULL if they aren't all
-// there in one piece
-const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n) {
-	if (!m->csRam || a < 0x20000) {
+// there in one piece; rom is set where they start in the ROM. As csRamAt, with the last word's place got from the first's
+static inline const uint16_t* ramRun(const struct Gpl* m, uint32_t a, unsigned n, bool* rom) {
+	uint32_t const cs0 = ((uint32_t) (m->s.sys[SYS_MCS0] >> 8) + 1) << 16;
+	uint16_t const* const at = csRamAt(m, a, rom);
+	if (!at) {
 		return NULL;
 	}
-	bool rom, romToo;
-	uint16_t const* const first = csRamAt(m, a - 0x20000, &rom);
-	uint16_t const* const last = csRamAt(m, a - 0x20000 + n - 1, &romToo);
-	return !rom && !romToo && first && last && last - first == (ptrdiff_t) n - 1 ? first : NULL;
+	uint32_t const cs1 = ((uint32_t) (m->s.sys[SYS_MCS0 + 1] >> 8) + 1) << 16;
+	uint32_t const left = a < cs0 ? cs0 - a : cs0 + cs1 - a;
+	size_t const word = (size_t) (at - m->csRam), size = m->board->ramWords;
+	return n <= left && (word >= size || n <= size - word) ? at : NULL;
+}
+
+const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n) {
+	bool rom;
+	return m->csRam && a >= 0x20000 ? ramRun(m, a - 0x20000, n, &rom) : NULL;
 }
 
 // A word of the chip-select space: the ROM, repeating, and any RAM on chip select 1
@@ -573,11 +580,13 @@ const uint16_t* gplRun(const struct Gpl* m, uint32_t a, unsigned n) {
 	}
 	uint32_t const at = a - 0x20000;
 	if (m->csRam) {
-		bool rom, romToo;
-		csRamAt(m, at, &rom);
-		csRamAt(m, at + n - 1, &romToo);
-		if (!rom || !romToo) {
-			return gplRamRun(m, a, n);
+		bool rom;
+		uint16_t const* const ram = ramRun(m, at, n, &rom);
+		if (!rom) {
+			return ram;
+		}
+		if (n > (((uint32_t) (m->s.sys[SYS_MCS0] >> 8) + 1) << 16) - at) {
+			return NULL;
 		}
 	}
 	uint32_t const w = at & m->romMask;

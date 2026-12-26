@@ -45,13 +45,12 @@ static uint16_t colour(const struct GplState* s, unsigned i) {
 	return (uint16_t) ((r & 0x100) << 7 | (r & 0xF8) << 7 | (gb & 0xF800) >> 6 | (gb & 0xF8) >> 3);
 }
 
-static uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
-	uint16_t r = 0;
-	for (unsigned shift = 0; shift < 15; shift += 5) {
-		unsigned const a = under >> shift & 31, b = over >> shift & 31;
-		r |= (uint16_t) ((((32 - level) * a + level * b) >> 5) << shift);
-	}
-	return r;
+// Over on under at level 32nds: the three channels spread out with ten bits each, so one multiplication does them all
+static inline uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
+	uint32_t const apart = 0x03E07C1F;
+	uint32_t const a = (under | (uint32_t) under << 16) & apart, b = (over | (uint32_t) over << 16) & apart;
+	uint32_t const r = (a * (32 - level) + b * level) >> 5 & apart;
+	return (uint16_t) (r | r >> 16);
 }
 
 // A row of a tile or sprite: w pixels of bpp bits from the word at addr on, high byte first, top bit
@@ -85,6 +84,26 @@ static inline void stripRow(struct Gpl* m, int x, unsigned w, uint32_t addr, con
 	}
 }
 
+// The same for a row that's all on the line, with its graphics in one piece and plain 15-bit colours: eight dots
+// at a time, which are bpp / 2 whole words at every depth
+static inline void stripWhole(const uint16_t* palette, uint16_t* dot, unsigned w, const uint16_t* words, unsigned bpp,
+                              bool flipX, unsigned base, bool blend, unsigned level) {
+	int const step = flipX ? -1 : 1;
+	for (unsigned i = 0; i < w; i += 8) {
+		uint64_t bits = 0;
+		for (unsigned k = 0; k < bpp / 2; k++) {
+			uint16_t const v = *words++;
+			bits = bits << 16 | (uint16_t) (v << 8 | v >> 8);
+		}
+		for (unsigned k = 0; k < 8; k++, dot += step) {
+			uint16_t const rgb = palette[(base + (unsigned) (bits >> (7 - k) * bpp & ((1u << bpp) - 1))) & 0x3FF];
+			if (!(rgb & 0x8000)) {
+				*dot = blend && !(*dot & 0x8000) ? rgbMix(*dot, rgb, level) : rgb;
+			}
+		}
+	}
+}
+
 static void strip(struct Gpl* m, int x, unsigned w, uint32_t addr, unsigned bpp, bool flipX, unsigned base,
                   bool blend, unsigned level, unsigned wrap) {
 	unsigned const first = (unsigned) x & wrap;
@@ -92,16 +111,26 @@ static void strip(struct Gpl* m, int x, unsigned w, uint32_t addr, unsigned bpp,
 		return;  // all of it past the right edge
 	}
 	uint16_t const* const words = gplRun(m, addr & 0x7FFFFFF, (w * bpp + 15) / 16);
-	switch (bpp) {
-	case 4:
-		stripRow(m, x, w, addr, words, 4, flipX, base, blend, level, wrap);
-		break;
-	case 8:
-		stripRow(m, x, w, addr, words, 8, flipX, base, blend, level, wrap);
-		break;
-	default:
+	if (!words || (m->s.video[V_PAL_CTRL] & 2) || first + w > m->width || first + w - 1 > wrap || w % 8) {
 		stripRow(m, x, w, addr, words, bpp, flipX, base, blend, level, wrap);
+		return;
 	}
+	uint16_t* const dot = &m->lineBuffer[flipX ? first + w - 1 : first];
+#define WHOLE(depth) \
+	case depth: \
+		if (blend) { \
+			stripWhole(m->s.palette, dot, w, words, depth, flipX, base, true, level); \
+		} else { \
+			stripWhole(m->s.palette, dot, w, words, depth, flipX, base, false, 0); \
+		} \
+		break;
+	switch (bpp) {
+	WHOLE(2)
+	WHOLE(4)
+	WHOLE(6)
+	WHOLE(8)
+	}
+#undef WHOLE
 }
 
 static unsigned blendLevel(const struct GplState* s) {
@@ -390,24 +419,55 @@ static void turnedLine(struct Gpl* m, int line, int x, int y, unsigned angle, un
 	}
 }
 
-static void drawSprites(struct Gpl* m, unsigned line, unsigned depth) {
-	struct GplState* const s = &m->s;
+// The sprites in use at each depth, in order, with the first line and height of those that are upright and whole.
+// It holds for as long as the registers do: a line, or all of a picture drawn at once
+struct SpriteList {
+	unsigned count[4];
+	struct SpriteEntry {
+		uint16_t n, y, h; // h 0 for one drawSprites has to work out
+	} of[4][256];
+};
+
+static void listSprites(const struct Gpl* m, struct SpriteList* list) {
+	struct GplState const* const s = &m->s;
 	uint16_t const ctrl = s->video[V_SPRITE_CTRL];
+	memset(list->count, 0, sizeof list->count);
 	if (!(ctrl & 1)) {
 		return;
 	}
-	uint32_t const graphics = graphicsBase(s, 0x22, 0x2D);
 	unsigned const count = (ctrl >> 8) ? ctrl >> 8 : 256;
+	int const middle = (s->video[V_PPU] & 0x10) ? 256 : 128;
+	bool const upright = !(ctrl & 0xC0) && !(s->video[V_PPU] & 0x200);
+	for (unsigned n = 0; n < count; n++) {
+		uint16_t const* const sp = &s->sprites[4 * n];
+		if (!sp[0]) {
+			continue;
+		}
+		unsigned const depth = sp[3] >> 12 & 3, h = 8u << (sp[3] >> 6 & 3);
+		int const y = (ctrl & 2) ? signed10(sp[2]) : middle - signed10(sp[2]) - (int) h / 2;
+		list->of[depth][list->count[depth]++] = (struct SpriteEntry) { (uint16_t) n, (uint16_t) y, (uint16_t) (upright ? h : 0) };
+	}
+}
+
+static void drawSprites(struct Gpl* m, unsigned line, unsigned depth, const struct SpriteList* list) {
+	struct GplState* const s = &m->s;
+	uint16_t const ctrl = s->video[V_SPRITE_CTRL];
+	if (!list->count[depth]) {
+		return;
+	}
+	uint32_t const graphics = graphicsBase(s, 0x22, 0x2D);
 	// Positions wrap at 512, or 1024 in the 640 by 480 mode, which centres them on (320, 256) (MAME's lead)
 	bool const vga = s->video[V_PPU] & 0x10;
 	unsigned const wrap = vga ? 0x3FF : 0x1FF;
-	for (unsigned n = 0; n < count; n++) {
+	for (unsigned k = 0; k < list->count[depth]; k++) {
+		struct SpriteEntry const* const entry = &list->of[depth][k];
+		if (entry->h && ((line - entry->y) & wrap) >= entry->h) {
+			continue;
+		}
+		unsigned const n = entry->n;
 		uint16_t const* const sp = &s->sprites[4 * n];
 		unsigned const attr = sp[3];
 		uint32_t tile = sp[0];
-		if (!tile || (attr >> 12 & 3) != depth) {
-			continue;
-		}
 		unsigned const w = 8u << (attr >> 4 & 3), h = 8u << (attr >> 6 & 3);
 		int x = signed10(sp[1]), y = signed10(sp[2]);
 		// Bit 4 of the palette control goes with sprites whose second-bank words are all filled in: games
@@ -523,17 +583,15 @@ static void showColours(struct Gpl* m, uint32_t* to, const uint16_t* from) {
 		}
 		return;
 	}
-	uint8_t shown[32];
-	for (unsigned v = 0; v < 32; v++) {
-		shown[v] = (uint8_t) rgb888(&m->s, (uint16_t) v);
-	}
+	unsigned const fade = m->s.video[V_FADE] & 0xFF;
 	for (unsigned x = 0; x < m->width; x++) {
-		uint16_t const c = from[x];
-		to[x] = (uint32_t) shown[c >> 10 & 31] << 16 | (uint32_t) shown[c >> 5 & 31] << 8 | shown[c & 31];
+		uint32_t const c = from[x], r = c >> 10 & 31, g = c >> 5 & 31, b = c & 31;
+		uint32_t const r8 = r << 3 | r >> 2, g8 = g << 3 | g >> 2, b8 = b << 3 | b >> 2;
+		to[x] = (r8 > fade ? r8 - fade : 0) << 16 | (g8 > fade ? g8 - fade : 0) << 8 | (b8 > fade ? b8 - fade : 0);
 	}
 }
 
-static void composeLine(struct Gpl* m, unsigned line) {
+static void composeLine(struct Gpl* m, unsigned line, const struct SpriteList* sprites) {
 	for (unsigned x = 0; x < m->width; x++) {
 		m->lineBuffer[x] = 0;
 	}
@@ -541,7 +599,7 @@ static void composeLine(struct Gpl* m, unsigned line) {
 		for (unsigned layer = 0; layer < 4; layer++) {
 			drawLayer(m, line, depth, layer);
 		}
-		drawSprites(m, line, depth);
+		drawSprites(m, line, depth, sprites);
 	}
 }
 
@@ -565,7 +623,9 @@ void gplDrawLine(struct Gpl* m, unsigned line) {
 		showColours(m, to, words);
 		return;
 	}
-	composeLine(m, line);
+	struct SpriteList sprites;
+	listSprites(m, &sprites);
+	composeLine(m, line, &sprites);
 	showColours(m, to, m->lineBuffer);
 }
 
@@ -574,8 +634,10 @@ void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height) {
 	unsigned const shown = m->width;
 	m->width = width;
 	uint32_t const to = frameBuffer(&m->s, V_FBO);
+	struct SpriteList sprites;
+	listSprites(m, &sprites);
 	for (unsigned line = 0; line < height; line++) {
-		composeLine(m, line);
+		composeLine(m, line, &sprites);
 		gplGraphicsLine(m, to + line * width, width);
 	}
 	m->width = shown;
