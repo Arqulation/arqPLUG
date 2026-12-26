@@ -713,6 +713,7 @@ PENS = {
 	"dmnslayg": (3974, 61385, 10145, 57281, 0),
 	"anpntb18": (2992, 62504, 8256, 61436, 0),
 	"doraet17": (4161, 61799, 5009, 61444, 0),
+	"neopad": (448 << 4, 3363 << 4, 2703 << 4, 458 << 4, 0, 1),   # X on channel 1, Y on 0
 	"jouet": (1232, 2638, 1280, 2651, 0),
 	"pokepeac": (152 << 6, 875 << 6, 326 << 6, 769 << 6, 0),   # (each unit's own limits, from its flash)
 	"rotom2": (65 << 8, 226 << 8, 232 << 8, 60 << 8, 1),   # upside down
@@ -736,6 +737,8 @@ SUMI = pins(3, 3, a="C10", b="C2", l="B11", r="B12")
 TABLET = pins(a="C5")   # (the pen on the panel)
 JAKKS = pins(a="A10", b="A11")
 PINS = {
+	"smatomo": pins(up="B8/G10", down="B9/G10", left="B10/G10", right="B11/G10", a="B12/G10", b="B13/G10",
+		x="B8/G14", y="B9/G14", l="B10/G14", r="B11/G14", start="B12/G14", select="B13/G14"),
 	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I21", select="I15"), "spicanot": pins(0, 5),
 	"banpear": UPRIGHT, "banaquap": UPRIGHT,
 	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="F3", x="B15"), "pocketmp": pins(2, 2),
@@ -1090,7 +1093,7 @@ def main():
 	out("const struct PlugPen plugPens[] = {")
 	out("\t{0},")
 	for p in PEN_ORDER:
-		out("\t{%d, %d, %d, %d, %s}," % (p[:4] + ("true" if p[4] else "false",)))
+		out("\t{%d, %d, %d, %d, %s%s}," % (p[:4] + ("true" if p[4] else "false", ", true" if p[5:] else ", false")))
 	out("};")
 	out()
 	out("const struct PlugKeys plugKeys[] = {")

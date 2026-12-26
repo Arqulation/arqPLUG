@@ -104,12 +104,6 @@ static unsigned blendLevel(const struct GpArm* m, uint32_t ctrl) {
 	return levels[reg(m, P_BLEND) & 3];
 }
 
-static bool debugOnce(struct GpArm* m, unsigned what) {
-	if (!m->debug || (m->warned & (1u << what))) return false;
-	m->warned |= 1u << what;
-	return true;
-}
-
 // The frame buffer's YUYV format (enable bits 8 and 10): two pixels to a word, sharing U and V. Bits 20 and
 // 21 pick the order of its bytes, bit 22 signed U and V
 static bool yuvBuffer(const struct GpArm* m) {
@@ -240,8 +234,11 @@ static void drawLayer(struct GpArm* m, unsigned line, unsigned depth, unsigned l
 		drawBitmapLayer(m, line, layer, attr);
 		return;
 	}
-	if (ctrl & 1) {
-		if (debugOnce(m, layer)) fprintf(stderr, "gp: text%u bitmap mode, ctrl %08x attr %08x (not drawn)\n", layer + 1, ctrl, attr);
+	if (ctrl & 1) {   // one picture from the segment in the palette's colours, its rows as wide as the screen
+		unsigned const y = (line + ypos) & 0x3FF;
+		if (y >= m->lineHeight) return;
+		strip(m, -(int) (xpos & 0x3FF), m->lineWidth, segment + y * (m->lineWidth * bpp / 8), bpp, false,
+		      bank | (((attr & 0x0F00) >> 4) >> bpp << bpp), ctrl & 0x100, blendLevel(m, ctrl), 0x3FF);
 		return;
 	}
 	if (ctrl & 0x80) {
@@ -466,8 +463,8 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 	uint32_t const ctrl = reg(m, P_SPRITE_CTRL);
 	if (!(ctrl & 1)) return;
 	uint32_t const segment = reg(m, P_SPRITE_SEGMENT);
-	// Fours of sprites, 0 all of them: 512 on the chips with the extended entries (control bits 18 to 22)
-	unsigned const count = (ctrl >> 8 & 0xFF) ? (ctrl >> 8 & 0xFF) * 4 : (ctrl & 0x7C0000) ? 512 : 1024;
+	// Fours of sprites, 0 all 512 of them. The memory past those is free: one program keeps sound in it
+	unsigned const count = (ctrl >> 8 & 0xFF) ? (ctrl >> 8 & 0xFF) * 4 : 512;
 	unsigned const wrap = 0x3FF;
 	// With control bit 16 (special effects) an entry is twice as long, its second half the effect's (not drawn).
 	// The chip that has it also counts its palette banks in 256 colours, not 512, and has two more formats

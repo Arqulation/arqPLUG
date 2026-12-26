@@ -227,7 +227,7 @@ extern const struct PlugPulse plugPulses[];
 // ARM boards X is on channel 0 and Y on 1, in the top bits, and sensed is port F pin 6 high while the pen is down
 struct PlugPen {
 	uint16_t left, right, top, bottom;
-	bool sensed;
+	bool sensed, swapped;   // (swapped: X on channel 1 and Y on 0)
 };
 extern const struct PlugPen plugPens[];
 

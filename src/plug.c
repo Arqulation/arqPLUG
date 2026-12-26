@@ -397,7 +397,7 @@ bool plugStickUsed(const struct Plug* p) {
 		return p->s29->i2cBytes; // the light-gun units' camera
 	}
 	if (p->gparm) {
-		return p->gparm->pen || (p->gparm->pins && p->gparm->pins->mouse);
+		return p->touch || (p->gparm->pins && p->gparm->pins->mouse);
 	}
 	return false;
 }

@@ -1172,8 +1172,8 @@ void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	bool const down = buttons & PLUG_A;
 	int16_t const turned[2] = { m->turnLeft ? ~stick[1] : stick[1], m->turnLeft ? stick[0] : ~stick[0] };
 	if (m->turned) stick = turned;
-	m->adc[0] = (uint16_t) (down ? p->left + (int64_t) (stick[0] + 32768) * (p->right - p->left) / 65536 : 0);
-	m->adc[1] = (uint16_t) (down ? p->top + (int64_t) (stick[1] + 32768) * (p->bottom - p->top) / 65536 : 0);
+	m->adc[p->swapped] = (uint16_t) (down ? p->left + (int64_t) (stick[0] + 32768) * (p->right - p->left) / 65536 : 0);
+	m->adc[!p->swapped] = (uint16_t) (down ? p->top + (int64_t) (stick[1] + 32768) * (p->bottom - p->top) / 65536 : 0);
 }
 
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max) {

@@ -12,6 +12,9 @@ code and from the register names in GeneralPlus's published driver headers. Each
   number 5 is 32-bit.
 - Sprites in the last colour mode take their format from the palette number: 1 is RGB555, 5 is 32-bit ARGB, 7 is YUYV
   and 11 is ARGB4444.
+- There are 512 sprites, and a count of 0 is all of them. The memory past them is free: one program keeps sound there.
+- A layer with control bit 0 is one picture without tiles, its rows as wide as the screen, in the palette's colours or
+  with bit 7 in 16 bits.
 - Sprites turn in 64ths of a full turn and zoom in 32nds.
 - YUYV pairs are in memory as V, Y0, U, Y1 in pixel order 3 and scaler format 4.
 
@@ -57,6 +60,7 @@ the wirings in a table.
   start. Port C's pin 10 and the second interrupt pin (`0xD0100020` bits 1, 5 and 7) are low while it's touched, and the
   interrupt also comes for a reading: a program that never gets one takes the panel as missing.
   The last two values stay the same for one finger. A touch of more than about 15 frames is a hold, not a tap.
+- One panel on the ADC has X on channel 1 and Y on channel 0, bottom to top.
 - The optical mouse takes a register's number in eight pulses, bit 7 set to write, then a byte. Registers: 0 the part
   (0x30), 2 bit 7 set once it has moved (one program wants the value 2 in the low bits), 3 and 4 how far. Most boards
   have it turned half round. Some programs only ask it when port F's pin 5 is low, which is when it has moved.
