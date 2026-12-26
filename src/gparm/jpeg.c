@@ -14,17 +14,20 @@
 // them from there the same way.
 //
 // The work is done when a step starts, and its interrupt comes after about the time the chip would take: a bus cycle a
-// pixel, not measured. Not here: encoding, progressive files, and the two units
-// going on by themselves when linked.
+// pixel, not measured. Not here: progressive files, and the two units going on
+// by themselves when linked.
+//
+// It compresses too, with the same tables, from planes or YUYV: only the scan and the end marker, as the program
+// writes the header. How many bytes that made is at +0x23F4.
 
 enum {
 	J_QUANT = 0xD0700000, J_RESTART = 0xD0701220, J_WIDTH = 0xD07012C4, J_HEIGHT = 0xD07012CC,
 	J_Y = 0xD0702380, J_READ = 0xD070238C, J_CLIP = 0xD0702390, J_MARKERS = 0xD07023A4, J_CTRL = 0xD07023C0,
-	J_LENGTH = 0xD07023C4, J_DATA = 0xD07023CC, J_FIFO = 0xD07023D4, J_RESET = 0xD07023DC, J_IRQ_ON = 0xD07023E0, J_IRQ = 0xD07023E4,
+	J_LENGTH = 0xD07023C4, J_DATA = 0xD07023CC, J_FIFO = 0xD07023D4, J_RESET = 0xD07023DC, J_IRQ_ON = 0xD07023E0, J_IRQ = 0xD07023E4, J_PACKED = 0xD07023F4,
 	J_CODES = 0xD0703000, J_AC_VALUES = 0xD0704000,
 	S_CTRL = 0xD0600000, S_OUTSIDE = 0xD0600004, S_IRQ = 0xD060007C,
 };
-enum { IRQ_DONE = 2, IRQ_FIFO = 4, IRQ_EMPTY = 8 };
+enum { IRQ_PACKED = 1, IRQ_DONE = 2, IRQ_FIFO = 4, IRQ_EMPTY = 8 };
 enum { CTRL_SCALER = 0x2000 };   // its picture is for the scaler: YUYV in one piece, not three planes
 
 // The blocks of Y across and down in a unit of the scan, and of U and of V, by the control register's mode
@@ -147,11 +150,12 @@ static void transform(const int32_t* in, unsigned step, int64_t* out) {
 	}
 }
 
+static uint8_t const zigzag[64] = {
+	0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+	35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+};
+
 static void blockRead(struct Decoder* d, unsigned plane, uint8_t out[64]) {
-	static uint8_t const zigzag[64] = {
-		0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
-		35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
-	};
 	unsigned const colour = plane != 0;
 	int32_t f[64] = { 0 };
 	d->j->place.dc[plane] = (int16_t) (d->j->place.dc[plane] + valueRead(d, codeRead(d, &d->codes[colour]) & 15));
@@ -203,8 +207,180 @@ static bool restartFind(struct Decoder* d) {
 	}
 }
 
+static uint8_t get8(const struct GpArm* m, uint32_t a) {
+	return a < 0x10000000 ? m->sdram[a & (GPARM_SDRAM - 1)] : 0;
+}
+
 static void put8(struct GpArm* m, uint32_t a, unsigned v) {
 	if (a < 0x10000000) m->sdram[a & (GPARM_SDRAM - 1)] = (uint8_t) v;
+}
+
+// The tables as the program loaded them
+static void tablesRead(struct Decoder* d) {
+	for (unsigned t = 0; t < 2; t++) {
+		codesRead(d, &d->codes[t], J_CODES + t * 0x100, J_CODES + 0x80 + t * 0x100, 12);
+		codesRead(d, &d->codes[2 + t], J_CODES + 0x200 + t * 0x80, J_AC_VALUES + t * 0x400, 162);
+		for (unsigned i = 0; i < 64; i++) d->quant[t][i] = (uint16_t) *gpArmReg(d->m, J_QUANT + t * 0x100 + i * 4);
+	}
+}
+
+// Compressing: each value's code and its length, from the decoder's tables
+struct Packer {
+	struct Decoder d;
+	uint16_t code[4][256];
+	uint8_t length[4][256];
+};
+
+static void byteOut(struct Decoder* d, unsigned v) {
+	uint32_t* const packed = gpArmReg(d->m, J_PACKED);
+	put8(d->m, *gpArmReg(d->m, J_DATA) + *packed, v);
+	++*packed;
+}
+
+static void bitsPut(struct Decoder* d, unsigned v, unsigned n) {   // up to 16; fewer than 8 stay in hand
+	struct GpArmJpegPlace* const p = &d->j->place;
+	p->held = p->held << n | (v & ((1u << n) - 1));
+	p->bits += n;
+	while (p->bits >= 8) {
+		p->bits -= 8;
+		unsigned const b = p->held >> p->bits & 0xFF;
+		byteOut(d, b);
+		if (b == 0xFF) byteOut(d, 0);
+	}
+}
+
+static void valuePut(struct Packer* p, unsigned table, unsigned run, int v) {
+	unsigned n = 0;
+	for (unsigned a = (unsigned) (v < 0 ? -v : v); a; a >>= 1) n++;
+	bitsPut(&p->d, p->code[table][run << 4 | n], p->length[table][run << 4 | n]);
+	if (n) bitsPut(&p->d, (unsigned) (v < 0 ? v - 1 : v), n);
+}
+
+// A row or column of the transform, the inverse's turned round
+static void analyse(const int32_t* in, unsigned step, int64_t* out) {
+	static int16_t const c[8] = { 2896, 4017, 3784, 3406, 2896, 2276, 1567, 799 };
+	for (unsigned u = 0; u < 8; u++) {
+		int64_t sum = 0;
+		for (unsigned x = 0; x < 8; x++) {
+			unsigned const angle = (2 * x + 1) * u & 31, back = angle > 16 ? 32 - angle : angle;
+			if (back != 8) sum += (int64_t) in[x * step] * (!u ? c[0] : back < 8 ? c[back] : -c[16 - back]);
+		}
+		out[u] = sum;
+	}
+}
+
+static void blockPut(struct Packer* p, unsigned plane, const uint8_t in[64]) {
+	unsigned const colour = plane != 0;
+	int32_t half[64], f[64];
+	for (unsigned y = 0; y < 8; y++) {
+		int32_t line[8];
+		int64_t row[8];
+		for (unsigned x = 0; x < 8; x++) line[x] = in[y * 8 + x] - 128;
+		analyse(line, 1, row);
+		for (unsigned x = 0; x < 8; x++) half[y * 8 + x] = (int32_t) ((row[x] + 128) >> 8);
+	}
+	for (unsigned x = 0; x < 8; x++) {
+		int64_t column[8];
+		analyse(half + x, 8, column);
+		for (unsigned y = 0; y < 8; y++) {
+			int64_t const q = (int64_t) (p->d.quant[colour][y * 8 + x] ? p->d.quant[colour][y * 8 + x] : 1) << 18;
+			int64_t const v = column[y];
+			int32_t const r = (int32_t) (v < 0 ? -((-v + q / 2) / q) : (v + q / 2) / q);
+			f[y * 8 + x] = r > 1023 ? 1023 : r < -1023 ? -1023 : r;
+		}
+	}
+	int16_t* const dc = &p->d.j->place.dc[plane];
+	valuePut(p, colour, 0, f[0] - *dc);
+	*dc = (int16_t) f[0];
+	unsigned run = 0;
+	for (unsigned k = 1; k < 64; k++) {
+		int32_t const v = f[zigzag[k]];
+		if (!v) {
+			run++;
+			continue;
+		}
+		for (; run > 15; run -= 16) bitsPut(&p->d, p->code[2 + colour][0xF0], p->length[2 + colour][0xF0]);
+		valuePut(p, 2 + colour, run, v);
+		run = 0;
+	}
+	if (run) bitsPut(&p->d, p->code[2 + colour][0], p->length[2 + colour][0]);
+}
+
+static void bitsEnd(struct Decoder* d) {   // to a whole byte, with 1s
+	if (d->j->place.bits) bitsPut(d, 0xFF, 8 - d->j->place.bits);
+}
+
+// Compresses till the picture's done or, given it in pieces, this one's used up
+static void jpegPack(struct GpArm* m) {
+	struct GpArmJpeg* const j = &m->s.jpeg;
+	uint32_t const ctrl = *gpArmReg(m, J_CTRL), read = *gpArmReg(m, J_READ), interval = *gpArmReg(m, J_RESTART);
+	if (m->debug) fprintf(stderr, "gp: jpeg pack ctrl %08x read %08x unit %u\n", ctrl, read, j->unit);
+	struct Sampling const* const s = sampling(ctrl);
+	struct Packer p = { .d = { .m = m, .j = j } };
+	tablesRead(&p.d);
+	for (unsigned t = 0; t < 4; t++) {
+		struct Codes const* const c = &p.d.codes[t];
+		for (unsigned n = 1; n <= 16; n++) {
+			for (unsigned i = c->first[n]; i < c->first[n + 1]; i++) {
+				p.code[t][c->values[i]] = (uint16_t) (c->low[n] + i - c->first[n]);
+				p.length[t][c->values[i]] = (uint8_t) n;
+			}
+		}
+	}
+	uint32_t const wide = gpArmJpegSize(m, false), high = gpArmJpegSize(m, true);
+	uint32_t const across = wide / (s->yh * 8u), down = high / (s->yv * 8u);
+	bool const yuyv = ctrl & 0x4000;
+	uint32_t const lineBytes = yuyv ? wide * 2 : wide + (s->ch ? wide * 2 * s->ch * s->cv / (s->yh * s->yv) : 0);
+	uint32_t const last = (read & 0x80000000) && lineBytes ? j->kept + (read & 0xFFFFF) / lineBytes : high;   // the lines given so far
+	uint32_t pixels = 0, raise = 0;
+	while (!raise) {
+		if (j->unit >= across * down) {
+			bitsEnd(&p.d);
+			byteOut(&p.d, 0xFF);
+			byteOut(&p.d, 0xD9);
+			raise = IRQ_PACKED;
+			break;
+		}
+		uint32_t const ux = j->unit % across, uy = j->unit / across;
+		if ((uy + 1) * s->yv * 8 > last && (read & 0x80000000)) {
+			j->kept = uy * s->yv * 8;
+			raise = IRQ_EMPTY;
+			break;
+		}
+		if (interval && j->unit && j->unit % interval == 0) {
+			bitsEnd(&p.d);
+			byteOut(&p.d, 0xFF);
+			byteOut(&p.d, 0xD0 | ((j->unit / interval - 1) & 7));
+			memset(j->place.dc, 0, sizeof j->place.dc);
+		}
+		for (unsigned plane = 0; plane < 3; plane++) {
+			unsigned const bh = plane ? s->ch : s->yh, bv = plane ? s->cv : s->yv;
+			unsigned const nx = bh ? s->yh / bh : 1, ny = bv ? s->yv / bv : 1;
+			uint32_t const from = *gpArmReg(m, J_Y + plane * 4), top = j->kept / ny;
+			for (unsigned b = 0; b < bh * bv; b++) {
+				uint8_t block[64];
+				for (unsigned i = 0; i < 64; i++) {
+					uint32_t const x = (ux * bh + b % bh) * 8 + (i & 7), y = (uy * bv + b / bh) * 8 + (i >> 3) - top;
+					if (!yuyv) {
+						block[i] = get8(m, from + y * (wide / nx) + x);
+					} else if (!plane) {
+						block[i] = get8(m, *gpArmReg(m, J_Y) + (y * wide + x) * 2 + 1);
+					} else {   // the mean of the pairs' U or V it covers
+						unsigned sum = 0, n = 0;
+						for (unsigned k = 0; k < ny; k++) {
+							for (unsigned h = 0; h < nx || !h; h += 2, n++) sum += get8(m, *gpArmReg(m, J_Y) + ((y * ny + k) * wide + ((x * nx + h) & ~1u)) * 2 + (plane == 1 ? 2 : 0));
+						}
+						block[i] = (uint8_t) ((sum + n / 2) / n);
+					}
+				}
+				blockPut(&p, plane, block);
+			}
+		}
+		j->unit++;
+		pixels += s->yh * s->yv * 64u;
+	}
+	j->raise = raise;
+	j->busy = pixels + 32;
 }
 
 // Decodes till the picture's done, the FIFO's full or the data runs out
@@ -214,11 +390,7 @@ static void jpegRun(struct GpArm* m) {
 	if (m->debug) fprintf(stderr, "gp: jpeg ctrl %08x fifo %x unit %u\n", ctrl, *gpArmReg(m, J_FIFO), j->unit);
 	struct Sampling const* const s = sampling(ctrl);
 	struct Decoder d = { .m = m, .j = j };
-	for (unsigned t = 0; t < 2; t++) {
-		codesRead(&d, &d.codes[t], J_CODES + t * 0x100, J_CODES + 0x80 + t * 0x100, 12);
-		codesRead(&d, &d.codes[2 + t], J_CODES + 0x200 + t * 0x80, J_AC_VALUES + t * 0x400, 162);
-		for (unsigned i = 0; i < 64; i++) d.quant[t][i] = (uint16_t) *gpArmReg(m, J_QUANT + t * 0x100 + i * 4);
-	}
+	tablesRead(&d);
 	uint32_t const across = gpArmJpegSize(m, false) / (s->yh * 8u), down = gpArmJpegSize(m, true) / (s->yv * 8u);
 	uint32_t const interval = *gpArmReg(m, J_RESTART);
 	unsigned const shrink = (ctrl & 4) ? 3 : (ctrl & 0x10000) ? 1 : 0, side = 8u >> shrink;
@@ -296,10 +468,6 @@ static void jpegRun(struct GpArm* m) {
 	}
 	j->raise = raise;
 	j->busy = pixels + 32;
-}
-
-static uint8_t get8(const struct GpArm* m, uint32_t a) {
-	return a < 0x10000000 ? m->sdram[a & (GPARM_SDRAM - 1)] : 0;
 }
 
 static uint16_t get16(const struct GpArm* m, uint32_t a) {
@@ -411,10 +579,16 @@ static void scalerRun(struct GpArm* m) {
 void gpArmJpegWrite(struct GpArm* m, uint32_t a, uint32_t v, uint32_t was) {
 	struct GpArmJpeg* const j = &m->s.jpeg;
 	if (a == J_CTRL) {
-		if (!(v & 2)) {
+		if (!(v & 3)) {
 			j->busy = j->raise = 0;
 			j->running = false;
-		} else if (!j->running && !(was & 2)) {
+		} else if ((v & 1) && !j->running && !(was & 1)) {
+			memset(&j->place, 0, sizeof j->place);
+			j->unit = j->kept = 0;
+			*gpArmReg(m, J_PACKED) = 0;
+			j->running = true;
+			jpegPack(m);
+		} else if ((v & 2) && !j->running && !(was & 2)) {
 			uint32_t const piece = *gpArmReg(m, J_READ);
 			memset(j->place.dc, 0, sizeof j->place.dc);
 			j->unit = j->kept = j->place.at = j->place.bits = 0;
@@ -431,7 +605,9 @@ void gpArmJpegWrite(struct GpArm* m, uint32_t a, uint32_t v, uint32_t was) {
 	} else if (a == J_IRQ) {
 		*gpArmReg(m, J_IRQ) = was & ~v;
 		uint32_t const let = was & v & (IRQ_FIFO | IRQ_EMPTY);
-		if (let && j->running && !j->busy) {
+		if (let && j->running && !j->busy && (*gpArmReg(m, J_CTRL) & 1)) {
+			jpegPack(m);
+		} else if (let && j->running && !j->busy) {
 			if (let & IRQ_EMPTY) {
 				j->from = *gpArmReg(m, J_DATA);
 				j->length = *gpArmReg(m, J_READ) & 0xFFFFF;
@@ -458,9 +634,9 @@ void gpArmJpegRun(struct GpArm* m, uint32_t cycles) {
 		j->busy = j->busy > cycles ? j->busy - cycles : 0;
 		if (!j->busy) {
 			*gpArmReg(m, J_IRQ) |= j->raise;
-			if (j->raise == IRQ_DONE) {
+			if (j->raise == IRQ_DONE || j->raise == IRQ_PACKED) {
 				j->running = false;
-				*gpArmReg(m, J_CTRL) &= ~2u;
+				*gpArmReg(m, J_CTRL) &= ~3u;
 			}
 			irqUpdate(m);
 		}

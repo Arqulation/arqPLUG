@@ -226,6 +226,67 @@ static bool cells(struct GpArm* m, uint32_t format, uint32_t width, unsigned wid
 	return !memcmp(m->sdram + OUT + 0x10000 + at * 2, m->sdram + OUT + (y * W + x) * 2, 4) && !memcmp(m->sdram + OUT, m->sdram + OUT + 0x20000, SIZE);
 }
 
+// A picture compressed, whole or in pieces, and decompressed again: nearly the same comes back
+static bool packed(struct GpArm* m, uint32_t mode, unsigned yv, unsigned chroma, bool yuyv, bool pieces, unsigned interval) {
+	enum { W = 64, H = 64, FILE_AT = 0x80000, BACK = 0x60000 };
+	unsigned const size = yuyv ? W * H * 2 : W * H + chroma * 2, lines = yv * 8 * 2, half = size / H * lines;
+	memset(&m->s.jpeg, 0, sizeof m->s.jpeg);
+	memset(m->sdram, 0, 0xA0000);
+	for (unsigned i = 0; i < size; i++) m->sdram[OUT + i] = (uint8_t) (i * 2654435761u >> 24);
+	for (unsigned t = 0; t < 2; t++) {
+		for (unsigned i = 0; i < 64; i++) *gpArmReg(m, 0xD0700000 + t * 0x100 + i * 4) = 1 + t;
+		for (unsigned i = 0; i < 16; i++) {
+			*gpArmReg(m, 0xD0703000 + t * 0x100 + i * 4) = 0;   // twelve DC codes of 4 bits, 162 AC codes of 8
+			*gpArmReg(m, 0xD0703040 + t * 0x100 + i * 4) = i > 3 ? 12 : 0;
+			*gpArmReg(m, 0xD0703200 + t * 0x80 + i * 4) = 0;
+			*gpArmReg(m, 0xD0703240 + t * 0x80 + i * 4) = i > 7 ? 162 : 0;
+		}
+		for (unsigned i = 0; i < 12; i++) *gpArmReg(m, 0xD0703080 + t * 0x100 + i * 4) = 11 - i;
+		for (unsigned i = 0; i < 160; i++) *gpArmReg(m, 0xD0704000 + t * 0x400 + i * 4) = i / 10 << 4 | (i % 10 + 1);
+		*gpArmReg(m, 0xD0704000 + t * 0x400 + 640) = 0;
+		*gpArmReg(m, 0xD0704000 + t * 0x400 + 644) = 0xF0;
+	}
+	*gpArmReg(m, 0xD0701220) = interval;
+	*gpArmReg(m, 0xD07012C4) = W;
+	*gpArmReg(m, 0xD07012CC) = H;
+	*gpArmReg(m, 0xD07023CC) = FILE_AT;
+	*gpArmReg(m, 0xD07023E0) = 11;
+	*gpArmReg(m, 0xD07023D4) = 0;
+	*gpArmReg(m, 0xD0702380) = OUT;
+	*gpArmReg(m, 0xD0702384) = OUT + W * H;
+	*gpArmReg(m, 0xD0702388) = OUT + W * H + chroma;
+	*gpArmReg(m, 0xD070238C) = pieces ? 0x80000000 | half : 0;   // (YUYV only: planes would need places of their own)
+	put(m, 0xD07023C0, 0);
+	put(m, 0xD07023C0, 0x1001 | mode | yuyv * 0x4000u);
+	for (unsigned n = 0, given = half;; n++) {
+		uint32_t const irq = *gpArmReg(m, 0xD07023E4);
+		if (irq & 1) break;
+		if (n > 1000000) return false;
+		if (irq & 8) {
+			*gpArmReg(m, 0xD0702380) = OUT + given;
+			*gpArmReg(m, 0xD070238C) = 0x80000000 | half;
+			given += half;
+			put(m, 0xD07023E4, 8);
+		}
+		gpArmJpegRun(m, 32);
+	}
+	put(m, 0xD07023E4, 1);
+	uint32_t const length = *gpArmReg(m, 0xD07023F4);
+	if (m->sdram[FILE_AT + length - 2] != 0xFF || m->sdram[FILE_AT + length - 1] != 0xD9 || m->sdram[FILE_AT + length]) return false;
+	*gpArmReg(m, 0xD070238C) = 0;
+	*gpArmReg(m, 0xD07023C4) = length;
+	*gpArmReg(m, 0xD0702380) = BACK;
+	*gpArmReg(m, 0xD0702384) = BACK + W * H;
+	*gpArmReg(m, 0xD0702388) = BACK + W * H + chroma;
+	put(m, 0xD07023C0, 0);
+	put(m, 0xD07023C0, 0x1002 | mode | yuyv * 0x2000u);
+	for (unsigned i = 0; i < 1000000 && !(*gpArmReg(m, 0xD07023E4) & 2); i++) gpArmJpegRun(m, 32);
+	if (!(*gpArmReg(m, 0xD07023E4) & 2)) return false;
+	put(m, 0xD07023E4, 2);
+	for (unsigned i = 0; i < size; i++) if (abs(m->sdram[OUT + i] - m->sdram[BACK + i]) > 4) return false;
+	return true;
+}
+
 int main(void) {
 	static struct GpArm m;
 	m.sdram = calloc(1, GPARM_SDRAM);
@@ -244,6 +305,11 @@ int main(void) {
 	};
 	for (unsigned i = 0; i < sizeof modes / sizeof *modes; i++) {
 		if (!linked(&m, modes[i][0], modes[i][1], modes[i][2], modes[i][3], modes[i][4])) bad++, printf("for the scaler, mode %03x: wrong\n", modes[i][0]);
+	}
+	for (unsigned t = 0; t < 12; t++) {
+		unsigned const k = t % 6;   // YUYV as 4:2:2, whole and in pieces; planes as 4:2:2, 4:2:0, 4:4:4 and Y alone
+		static uint16_t const kind[6][3] = { { 0x010, 1, 2048 }, { 0x010, 1, 2048 }, { 0x010, 1, 2048 }, { 0x020, 2, 1024 }, { 0x000, 1, 4096 }, { 0x040, 1, 0 } };
+		if (!packed(&m, kind[k][0], kind[k][1], kind[k][2], k < 2, k == 1, t < 6 ? 0 : 5)) bad++, printf("compressing %u: wrong\n", t);
 	}
 	for (unsigned t = 0; t < 6; t++) {
 		unsigned const high = t < 3 ? 32 : 64, width = t % 3;
