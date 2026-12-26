@@ -743,7 +743,7 @@ PINS = {
 	"jak_dchp": JAKKS, "jak_ddhp": JAKKS, "jak_prhp": JAKKS, "jak_tmnthp": JAKKS, "jak_swbstrik": pins(a="A11", b="A12"),
 	"anpanm19": pins(a="A8", b="A9", x="A10", y="A11"), "anp2020t": pins(a="G5"),
 	"kidizmp": pins(up="A15/A8", down="A14/A8", left="A15/A10", right="A14/A10", a="A13/A8",
-		b="A12/A8", x="A12/A10", l="A12/A9", r="A13/A9", start="A14/A9", select="A15/A9"),
+		b="A12/A8", x="A12/A10", y="A14/A11", l="A12/A9", r="A13/A9", start="A13/A10", select="A15/A9"),   # (x the shutter, y effects, start the menu; A14/A9 does something unknown)
 	"arcadege": pins(x="E2", y="E3", select="H5"),   # (volume and menu; the rest are on the lock chip)
 	"zippity": pins(a="A6"), "zippityuk": pins(a="A6"),
 }
