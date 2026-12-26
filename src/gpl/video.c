@@ -56,28 +56,51 @@ static uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
 
 // A row of a tile or sprite: w pixels of bpp bits from the word at addr on, high byte first, top bit
 // first, onto the line from x on (wrapping at wrap), through the palette from base
-static void strip(struct Gpl* m, int x, unsigned w, uint32_t addr, unsigned bpp, bool flipX, unsigned base,
-                  bool blend, unsigned level, unsigned wrap) {
+static inline void stripRow(struct Gpl* m, int x, unsigned w, uint32_t addr, const uint16_t* words, unsigned bpp,
+                            bool flipX, unsigned base, bool blend, unsigned level, unsigned wrap) {
+	// With plain 15-bit colours and the graphics in one piece there's nothing to work out for each word
+	uint16_t const* const palette = (m->s.video[V_PAL_CTRL] & 2) ? NULL : m->s.palette;
+	unsigned const width = m->width, step = flipX ? ~0u : 1u;
+	unsigned to = (unsigned) x + (flipX ? w - 1 : 0);
 	uint32_t bits = 0;
 	unsigned have = 0;
-	for (unsigned i = 0; i < w; i++) {
+	for (unsigned i = 0; i < w; i++, to += step) {
 		if (have < bpp) {
-			uint16_t const v = graphicsWord(m, addr++);
+			uint16_t const v = words ? *words++ : graphicsWord(m, addr++);
 			bits = bits << 16 | (uint16_t) (v << 8 | v >> 8);
 			have += 16;
 		}
 		have -= bpp;
-		unsigned const pixel = bits >> have & ((1u << bpp) - 1);
-		unsigned const at = (unsigned) (x + (int) (flipX ? w - 1 - i : i)) & wrap;
-		if (at >= m->width) {
+		unsigned const at = to & wrap;
+		if (at >= width) {
 			continue;
 		}
-		uint16_t const rgb = colour(&m->s, base + pixel);
+		unsigned const i0 = base + (bits >> have & ((1u << bpp) - 1));
+		uint16_t const rgb = palette ? palette[i0 & 0x3FF] : colour(&m->s, i0);
 		if (rgb & 0x8000) {
 			continue;
 		}
-		uint16_t* const to = &m->lineBuffer[at];
-		*to = blend && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
+		uint16_t* const dot = &m->lineBuffer[at];
+		*dot = blend && !(*dot & 0x8000) ? rgbMix(*dot, rgb, level) : rgb;
+	}
+}
+
+static void strip(struct Gpl* m, int x, unsigned w, uint32_t addr, unsigned bpp, bool flipX, unsigned base,
+                  bool blend, unsigned level, unsigned wrap) {
+	unsigned const first = (unsigned) x & wrap;
+	if (first >= m->width && first + w - 1 <= wrap) {
+		return;  // all of it past the right edge
+	}
+	uint16_t const* const words = gplRun(m, addr & 0x7FFFFFF, (w * bpp + 15) / 16);
+	switch (bpp) {
+	case 4:
+		stripRow(m, x, w, addr, words, 4, flipX, base, blend, level, wrap);
+		break;
+	case 8:
+		stripRow(m, x, w, addr, words, 8, flipX, base, blend, level, wrap);
+		break;
+	default:
+		stripRow(m, x, w, addr, words, bpp, flipX, base, blend, level, wrap);
 	}
 }
 
@@ -545,9 +568,7 @@ void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height) {
 	uint32_t const to = frameBuffer(&m->s, V_FBO);
 	for (unsigned line = 0; line < height; line++) {
 		composeLine(m, line);
-		for (unsigned x = 0; x < width; x++) {
-			gplGraphicsWrite(m, to + line * width + x, m->lineBuffer[x]);
-		}
+		gplGraphicsLine(m, to + line * width, width);
 	}
 	m->width = shown;
 }

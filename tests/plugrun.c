@@ -10,6 +10,7 @@
 // sound as a WAV. PLUG_INPUT="frame:buttons:x:y,..." holds Plug's buttons (hex) and stick from each
 // frame on. PLUG_STATE_SAVE=frame:file writes a save state before that frame, and PLUG_STATE_LOAD=file
 // starts from one, its frames numbered on from where it was saved (so <frames> is still the last one).
+#include "gpl/gpl.h"
 #include "plug.h"
 
 #include <stdio.h>
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "plugrun <set.zip|set.7z> <frames> [picture.ppm]\n");
 		return 2;
 	}
+	gplInterpret = getenv("PLUG_INTERPRET") != NULL;
 	if (!plugLoad(&plug, argv[1])) {
 		fprintf(stderr, "%s: %s\n", argv[1], plug.game.problem);
 		return 1;

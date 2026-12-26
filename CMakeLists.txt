@@ -21,6 +21,7 @@ set(CORE_SOURCES
 	src/spg2xx/sound.c
 	src/gpl/gpl.c
 	src/gpl/video.c
+	src/unsp/jit.c
 	src/spg2xx/spg110.c
 	src/xavix/xavix.c
 	src/xavix/video.c
@@ -106,6 +107,10 @@ foreach(isa 10 11 12 20)
 	target_include_directories(unsptest${isa} PRIVATE src)
 	target_compile_definitions(unsptest${isa} PRIVATE UNSP_ISA=${isa})
 endforeach()
+
+# Its recompiler against its interpreter
+add_executable(unspjittest tests/unspjittest.c src/unsp/jit.c)
+target_include_directories(unspjittest PRIVATE src)
 
 # The I2C EEPROM driven like a game drives it
 add_executable(scoretest tests/scoretest.c src/spg29x/score.c)

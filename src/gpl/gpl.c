@@ -543,17 +543,83 @@ uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 }
 #define csRead gplCsRead
 
+// The same as gplRamRun for reading only, so the ROM counts too where no port pins bank it
+const uint16_t* gplRun(const struct Gpl* m, uint32_t a, unsigned n) {
+	if (a < 0x20000 || !n) {
+		return NULL;
+	}
+	uint32_t const at = a - 0x20000;
+	if (m->csRam) {
+		bool rom, romToo;
+		csRamAt(m, at, &rom);
+		csRamAt(m, at + n - 1, &romToo);
+		if (!rom || !romToo) {
+			return gplRamRun(m, a, n);
+		}
+	}
+	uint32_t const w = at & m->romMask;
+	if ((m->board->flags & (PLUG_BOARD_PORTD_BANK | PLUG_BOARD_PORTA_BANK)) || w >= m->romWords || n > m->romWords - w) {
+		return NULL;
+	}
+	return &m->rom[w];
+}
+
+// Before a word of the board's RAM changes, which may be code that's been compiled
+static inline void codeCheck(struct Gpl* m, const uint16_t* at, uint16_t v) {
+	if (m->jit && m->codeFlags[(size_t) (at - m->csRam) / UNSP_JIT_GRAIN]) {
+		unspJitWritten(m->jit, at, v);
+	}
+}
+
 static void csWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 	if (m->csRam) {
 		bool rom;
 		uint16_t* const at = csRamAt(m, a, &rom);
 		if (at) {
+			codeCheck(m, at, v);
 			*at = v;
 		}
 	}
 }
 
+// n words of the board's RAM written in order, from as many words or, with fill, one word again and again
+static void ramWrite(struct Gpl* m, uint16_t* to, const uint16_t* from, uint32_t n, bool fill) {
+	while (n) {
+		size_t const at = (size_t) (to - m->csRam);
+		uint32_t k = m->jit ? UNSP_JIT_GRAIN - (uint32_t) (at % UNSP_JIT_GRAIN) : n;
+		k = k < n ? k : n;
+		if (m->jit && m->codeFlags[at / UNSP_JIT_GRAIN]) {
+			for (uint32_t i = 0; i < k; i++) {
+				uint16_t const v = from[fill ? 0 : i];
+				unspJitWritten(m->jit, &to[i], v);
+				to[i] = v;
+			}
+		} else if (fill) {
+			for (uint32_t i = 0; i < k; i++) {
+				to[i] = *from;
+			}
+		} else {
+			memmove(to, from, k * sizeof *to);
+		}
+		to += k;
+		from += fill ? 0 : k;
+		n -= k;
+	}
+}
+
 static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v);
+
+// The drawn line's first n words written to a, an address as the picture unit has it
+void gplGraphicsLine(struct Gpl* m, uint32_t a, unsigned n) {
+	uint16_t* const to = (uint16_t*) (uintptr_t) gplRamRun(m, a, n);
+	if (to) {
+		ramWrite(m, to, m->lineBuffer, n, false);
+		return;
+	}
+	for (unsigned x = 0; x < n; x++) {
+		gplGraphicsWrite(m, a + x, m->lineBuffer[x]);
+	}
+}
 
 // A word written where the picture unit's addresses point: below the chip-select space into the CPU's map
 void gplGraphicsWrite(struct Gpl* m, uint32_t a, uint16_t v) {
@@ -1195,6 +1261,32 @@ static void soundOut(struct Gpl* m, int16_t left, int16_t right) {
 // the channel is on and the count isn't 0, and is done here at once. The count is of reads, or of writes
 // with WRITEREQ; a byte side takes two of them for each word. Requests from the peripherals (external
 // mode) aren't followed.
+// A copy or fill going up through plain memory, done in one go; false if it's any other kind
+static bool dmaPlain(struct Gpl* m, uint32_t src, uint32_t dst, uint32_t n, bool fill) {
+	uint32_t const reads = fill ? 1 : n;
+	if (n > 0x4000000 - dst || reads > 0x4000000 - src) {
+		return false;
+	}
+	uint16_t const* const from = src < 0x7000 && reads <= 0x7000 - src ? &m->s.ram[src] : gplRun(m, src, reads);
+	bool const low = dst < 0x7000 && n <= 0x7000 - dst;
+	uint16_t* const to = low ? &m->s.ram[dst] : (uint16_t*) (uintptr_t) gplRamRun(m, dst, n);
+	// One that overwrites words it has yet to read goes a word at a time
+	uintptr_t const f = (uintptr_t) from, t = (uintptr_t) to;
+	if (!from || !to || (t < f + reads * sizeof *from && f < t + n * sizeof *to)) {
+		return false;
+	}
+	if (!low) {
+		ramWrite(m, to, from, n, fill);
+	} else if (fill) {
+		for (uint32_t i = 0; i < n; i++) {
+			to[i] = *from;
+		}
+	} else {
+		memcpy(to, from, n * sizeof *to);
+	}
+	return true;
+}
+
 static void dmaRun(struct Gpl* m, unsigned ch) {
 	struct GplState* const s = &m->s;
 	uint16_t* const d = &s->sys[SYS_DMA + ch * 8];
@@ -1207,7 +1299,13 @@ static void dmaRun(struct Gpl* m, unsigned ch) {
 	int const srcStep = (ctrl & 0x80) ? 0 : (ctrl & 0x20) ? -1 : 1;
 	int const dstStep = (ctrl & 0x40) ? 0 : (ctrl & 0x10) ? -1 : 1;
 	unsigned const per = (ctrl & ((ctrl & 0x8000) ? 0x2000 : 0x1000)) ? 2 : 1;
-	for (uint32_t n = (count + per - 1) / per; n; n--) {
+	uint32_t n = (count + per - 1) / per;
+	if (per == 1 && dstStep == 1 && srcStep >= 0 && dmaPlain(m, src, dst, n, !srcStep)) {
+		src += srcStep ? n : 0;
+		dst += n;
+		n = 0;
+	}
+	for (; n; n--) {
 		uint16_t v = dmaRead(m, src & 0x3FFFFFF);
 		// A byte-wide side (SRCBYTE, or TARBYTE for a write request) gives or takes two bytes for each word,
 		// the low first. From memory that packs the low bytes of two words into one.
@@ -1654,6 +1752,9 @@ static void gplMapCheck(struct Gpl* m) {
 		memset(m->readPage, 0, sizeof m->readPage);
 		memset(m->writePage, 0, sizeof m->writePage);
 		memset(m->pageTried, 0, sizeof m->pageTried);
+		if (m->jit) {
+			unspJitMoved(m->jit);
+		}
 	}
 }
 
@@ -1675,6 +1776,7 @@ static void gplMapPage(struct Gpl* m, unsigned page) {
 		uint16_t* const at = csRamAt(m, cs, &rom);
 		if (!rom) {
 			m->readPage[page] = m->writePage[page] = m->board->ramWords >= 0x8000 ? at : NULL;
+			m->flagPage[page] = m->jit && m->writePage[page] ? m->codeFlags + (at - m->csRam) / UNSP_JIT_GRAIN : NULL;
 			return;
 		}
 	}
@@ -1740,6 +1842,9 @@ static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 		return;
 	}
 	if (a >= 0x8000) {
+		if (!m->pageTried[a >> 15]) {
+			gplMapPage(m, a >> 15);
+		}
 		if (a < 0x10000 && !m->bootRom) {
 			csWrite(m, a, v);
 		} else if (a >= 0x200000) {
@@ -1792,6 +1897,7 @@ static inline void gplCpuWrite(struct Gpl* m, uint32_t a, uint16_t v) {
 	}
 	uint16_t* const page = m->writePage[a >> 15 & 127];
 	if (page) {
+		codeCheck(m, &page[a & 0x7FFF], v);
 		page[a & 0x7FFF] = v;
 		return;
 	}
@@ -1938,6 +2044,17 @@ static void runTo(struct Gpl* m, uint64_t until) {
 		}
 		s->tickArmed = false;
 		while (s->clock < next && !s->tickArmed) {
+			if (m->jit && !gplCpuDue(m, &s->cpu)) {
+				uint64_t const left = (next - s->clock + s->cycleScale - 1) / s->cycleScale;
+				bool tail;
+				s->clock += (uint64_t) unspJitRun(m->jit, &s->cpu, left < 1 << 30 ? (uint32_t) left : 1 << 30, &tail) * s->cycleScale;
+				while (tail && s->clock < next && !s->tickArmed) {
+					s->clock += (uint64_t) gplCpuStep(m, &s->cpu) * s->cycleScale;
+				}
+				if (s->clock >= next || s->tickArmed) {
+					break;
+				}
+			}
 			s->clock += (uint64_t) gplCpuStep(m, &s->cpu) * s->cycleScale;
 		}
 		for (unsigned i = 0; i < GPL_TICKS; i++) {
@@ -1949,6 +2066,8 @@ static void runTo(struct Gpl* m, uint64_t until) {
 		}
 	}
 }
+
+bool gplInterpret;
 
 bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports) {
@@ -1978,6 +2097,11 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
 		if (!m->csRam) {
 			return false;
 		}
+	}
+	if (!gplInterpret) {
+		struct UnspJitMemory const memory = { m->s.ram, m->csRam, m->csRamWords, m->readPage, m->writePage, m->flagPage };
+		m->jit = unspJitNew(&memory);
+		m->codeFlags = m->jit ? unspJitFlags(m->jit) : NULL;
 	}
 	return true;
 }
@@ -2054,6 +2178,8 @@ static void nandStart(struct Gpl* m) {
 }
 
 void gplFree(struct Gpl* m) {
+	unspJitFree(m->jit);
+	m->jit = NULL;
 	free(m->csRam);
 	m->csRam = NULL;
 	free(m->ownBootRom);
@@ -2209,6 +2335,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 void gplLoaded(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	gplCpuLoaded(&s->cpu);
+	if (m->jit) {
+		unspJitFlush(m->jit);
+	}
 	gplSoundLoaded(&s->sound);
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->camera);

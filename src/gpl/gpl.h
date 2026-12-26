@@ -6,6 +6,7 @@
 #include "../i2cmem.h"
 #include "../sets.h"
 #include "../spg2xx/spg2xx.h"
+#include "../unsp/jit.h"
 #include "../unsp/unsp.h"
 
 #include <stdbool.h>
@@ -121,12 +122,18 @@ struct Gpl {
 	// depend on (gplMapCheck)
 	const uint16_t* readPage[128];
 	uint16_t* writePage[128];
+	const uint8_t* flagPage[128]; // which of writePage's words have been compiled (unsp/jit.h)
 	bool pageTried[128];
 	uint64_t mapKey;
 	// The interrupt lines as last worked out: only the registers and the ticks change them
 	bool linesKnown, quiet, fiqLine; // quiet: known, and none are up
 	uint8_t irqLines;
+	struct UnspJit* jit; // NULL to interpret
+	const uint8_t* codeFlags;
 };
+
+// For tests: machines made while it's set only interpret
+extern bool gplInterpret;
 
 bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports);
@@ -145,6 +152,8 @@ void gplLoaded(struct Gpl* m);
 uint16_t gplBusRead(struct Gpl* m, uint32_t a);
 uint16_t gplCsRead(const struct Gpl* m, uint32_t a);
 const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n);
+const uint16_t* gplRun(const struct Gpl* m, uint32_t a, unsigned n);
+void gplGraphicsLine(struct Gpl* m, uint32_t a, unsigned n);
 void gplDrawLine(struct Gpl* m, unsigned line);
 void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height);
 void gplGraphicsWrite(struct Gpl* m, uint32_t a, uint16_t v);

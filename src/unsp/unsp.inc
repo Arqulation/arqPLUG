@@ -977,6 +977,23 @@ static const uint8_t UNSP_NAME(Kinds)[1024] = {
 	UNSP_KIND_TOP(12), UNSP_KIND_TOP(13), UNSP_KIND_TOP(14), UNSP_KIND_TOP(15),
 };
 
+// Whether Step would take an interrupt now, but for a hold
+static inline __attribute__((unused)) bool UNSP_NAME(Due)(UNSP_BUS* m, struct Unsp* c) {
+	if (UNSP_QUIET(m) || c->inFiq) {
+		return false;
+	}
+	if (c->fiqEnabled && UNSP_FIQ(m)) {
+		return true;
+	}
+	unsigned const irq = c->irqEnabled ? UNSP_IRQ(m) & 0xFF : 0;
+#if UNSP_ISA >= 12
+	if (irq && c->irqNest) {
+		return (unsigned) __builtin_ctz(irq) < c->priority;
+	}
+#endif
+	return irq && !c->inIrq;
+}
+
 static inline int UNSP_NAME(Step)(UNSP_BUS* m, struct Unsp* c) {
 #if UNSP_ISA >= 20
 	bool const hold = c->hold;
