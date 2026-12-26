@@ -59,6 +59,20 @@ struct GpArmPanel {
 	uint16_t pixels[GPARM_PANEL * GPARM_PANEL];   // RGB565
 };
 
+// The JPEG decoder and the scaler (jpeg.c): the decoder's place in its data, the unit it's on, the data given and what's
+// kept of the piece before, and each one's time left and the interrupt it then raises
+struct GpArmJpegPlace {
+	uint32_t at, held, bits;
+	int16_t dc[3];
+};
+struct GpArmJpeg {
+	struct GpArmJpegPlace place;
+	bool running;
+	uint32_t unit, from, length, total, kept, busy, raise;
+	uint8_t keep[4096];
+	uint32_t row, lines, scaling, scaled;   // the scaler's next output row and the input lines it's been given
+};
+
 struct GpArmState {
 	struct GpArmCpu cpu;
 	uint32_t control;     // CP15 register 1
@@ -121,6 +135,7 @@ struct GpArmState {
 	struct I2cMem clock;             // some boards' clock chip, on the same two pins
 	uint32_t clockPart;              // 2048ths into its second
 	struct GpArmPanel panel;
+	struct GpArmJpeg jpeg;
 	uint32_t rtcStatus, rtcPart, rtcBeats;   // the real-time clock's interrupts raised, and its 2048 Hz beat
 	uint32_t lockStep;             // the questions the lock chip has been asked
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
@@ -178,6 +193,15 @@ bool gpArmSoundBeat(struct GpArm* m);
 bool gpArmSoundFiq(struct GpArm* m);
 void gpArmSoundReset(struct GpArm* m);
 void gpArmSoundLoaded(struct GpArm* m);
+
+// gparm.c, for the units: a peripheral register as stored, and an interrupt source's line
+uint32_t* gpArmReg(struct GpArm* m, uint32_t a);
+void gpArmIrq(struct GpArm* m, unsigned source, bool on);
+
+// jpeg.c
+uint32_t gpArmJpegSize(struct GpArm* m, bool height);
+void gpArmJpegWrite(struct GpArm* m, uint32_t a, uint32_t v, uint32_t was);
+void gpArmJpegRun(struct GpArm* m, uint32_t cycles);
 
 // mouse.c
 void gpArmMousePins(struct GpArm* m, uint32_t level);

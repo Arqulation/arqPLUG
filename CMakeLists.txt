@@ -37,6 +37,7 @@ set(CORE_SOURCES
 	src/trkfldch/trkfldch.c
 	src/gparm/gparm.c
 	src/gparm/nandecc.c
+	src/gparm/jpeg.c
 	src/gparm/mouse.c
 	src/gparm/panel.c
 	src/gparm/sdcard.c
@@ -123,6 +124,11 @@ target_include_directories(i2c64test PRIVATE src)
 # The NAND pages' error correction, against a page of a dump
 add_executable(nandecctest tests/nandecctest.c src/gparm/nandecc.c)
 target_include_directories(nandecctest PRIVATE src)
+
+# The GeneralPlus ARM chip's JPEG decoder and scaler
+add_executable(jpegtest tests/jpegtest.c src/gparm/jpeg.c)
+target_include_directories(jpegtest PRIVATE src)
+target_link_libraries(jpegtest m)
 
 # The 93C66 EEPROM driven like a game drives it
 add_executable(mwtest tests/mwtest.c src/mwmem.c)

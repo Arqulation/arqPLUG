@@ -194,6 +194,14 @@ static uint32_t* regAt(struct GpArm* m, uint32_t a) {
 	return &spare;
 }
 
+uint32_t* gpArmReg(struct GpArm* m, uint32_t a) {
+	return regAt(m, a);
+}
+
+void gpArmIrq(struct GpArm* m, unsigned source, bool on) {
+	irqSet(m, source, on);
+}
+
 // Erases the flash from a, n bytes on, with the write latch set (it then drops)
 static void spiErase(struct GpArm* m, uint32_t a, uint32_t n) {
 	if (!m->s.spiWel || !m->spi) return;
@@ -645,6 +653,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	case 0xD0900140: v |= 0x8000; break;   // the NAND chip ready
 	case 0xD0900150: v = nandByte(m); break;
 	case 0xD0900160: v = 0; break;   // BCH: no errors (the dumps are clean)
+	case 0xD07012D8: v = gpArmJpegSize(m, false); break;
+	case 0xD07012E0: v = gpArmJpegSize(m, true); break;
 	case 0xD000003C: v = 0xFFFFFFFF; break;   // (a status the boot code waits on: ready)
 	case 0xD0100000: v = m->s.irqLines; break;   // the IRQ sources raised, masked or not
 	case 0xD0100004: v = m->s.fiqLines; break;
@@ -792,6 +802,12 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		*r = v & ~0x100u;
 		*regAt(m, 0xD080007C) |= 1;
 		irqSet(m, 12, true);
+		return;
+	}
+	if ((a & 0xFFFFF000) == 0xD0702000 || a == 0xD0600000 || a == 0xD060007C) {   // the JPEG decoder, the scaler
+		uint32_t const was = *r;
+		*r = v;
+		gpArmJpegWrite(m, a, v, was);
 		return;
 	}
 	// The two pins' interrupts: bits 0 and 1 turn them on, 4 and 5 are the edge, 6 and 7 that it came (written 1 to
@@ -1205,6 +1221,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 			m->s.rtcPart -= 96000000 / 2048;
 			rtcBeat(m);
 		}
+		if (m->s.jpeg.busy | m->s.jpeg.scaling) gpArmJpegRun(m, 32);
 		if (m->s.ppuBusy) {   // the frame drawn: the picture unit's frame end (interrupt 0)
 			m->s.ppuBusy = m->s.ppuBusy > 32 ? m->s.ppuBusy - 32 : 0;
 			if (!m->s.ppuBusy) {
