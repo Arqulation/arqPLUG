@@ -50,6 +50,7 @@ enum {
 	BEAT_ENABLE = 0x8000, BEAT_STATUS = 0x4000, BEAT_COUNT = 0x3FFF,
 	CONTROL_NO_INTERPOLATION = 0x0200,
 	ADPCM36 = 0x8000,
+	ADPCM36_LAST = 0x4000,
 	ONE_SAMPLE = 1 << 17,
 };
 
@@ -177,6 +178,9 @@ static int16_t ima(struct SpgVoice* v, unsigned nibble) {
 }
 
 // 3.6-bit ADPCM: each block's header word gives a shift (bits 0-3) and a predictor (bits 4-9, signed)
+// The last block's header has bit 14 set, and how many pairs of samples it holds, less one, in bits 10-13;
+// FFFF in the data is ordinary, and what follows the last sample is filled with it.
+// Joined clips have such a block, full, in the middle, with no FFFF after it: they play on.
 static int16_t adpcm36Nibble(struct SpgVoice* v, unsigned nibble) {
 	int const shift = v->header & 15;
 	int filter = v->header >> 4 & 0x3F;
@@ -198,15 +202,31 @@ static bool fetch(SOUND_BUS* m, unsigned c) {
 	struct SpgVoice* const v = &s->voice[c];
 	REG(s, c, R_PREVIOUS) = REG(s, c, R_DATA);
 	unsigned const tone = toneMode(s, c);
-	bool const is36 = adpcm36(s, c);
-	if (is36 && tone != TONE_SOFTWARE && v->remaining == 0) {
-		v->header = SOUND_READ(m, waveAddr(s, c));
-		v->remaining = 8;
-		setWaveAddr(s, c, waveAddr(s, c) + 1);
+	bool is36 = adpcm36(s, c);
+	if (is36 && tone != TONE_SOFTWARE) {
+		unsigned const played = (8u - v->remaining) * 4 + v->shift / 4u, last = ((v->header >> 10 & 15u) + 1) * 2;
+		if ((v->header & ADPCM36_LAST) && played >= last &&
+		    (v->remaining || SOUND_READ(m, waveAddr(s, c)) == 0xFFFF)) {
+			if (tone == TONE_ONE_SHOT) {
+				end(s, c);
+				return false;
+			}
+			// A loop plays on as PCM
+			loop(s, c);
+			REG(s, c, R_ADPCM_SELECT) &= (uint16_t) ~ADPCM36;
+			REG(s, c, R_MODE) &= (uint16_t) ~MODE_ADPCM;
+			v->header = 0;
+			v->remaining = 0;
+			is36 = false;
+		} else if (v->remaining == 0) {
+			v->header = SOUND_READ(m, waveAddr(s, c));
+			v->remaining = 8;
+			setWaveAddr(s, c, waveAddr(s, c) + 1);
+		}
 	}
 	uint16_t raw = tone != TONE_SOFTWARE ? SOUND_READ(m, waveAddr(s, c)) : REG(s, c, R_DATA);
 	if (adpcm(s, c) || is36) {
-		if (tone != TONE_SOFTWARE && raw == 0xFFFF) {
+		if (tone != TONE_SOFTWARE && raw == 0xFFFF && !is36) {
 			if (tone == TONE_ONE_SHOT) {
 				end(s, c);
 				return false;

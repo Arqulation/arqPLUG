@@ -66,8 +66,6 @@ the wirings in a table.
 - One laptop's mouse has its button and wheel on ADC channel 3: with the button up 3900 and more of 4095, down
   between 1250 and 1700, and lower steps in each for where the wheel is. Three readings alike count.
 - The sound unit's phase registers are 0x40 apart, like the channels' own (one program's driver shifts the channel by 6).
-- 3.6-bit samples end at a block whose header is FFFF. FFFF among a block's eight data words is ordinary sound:
-  one title's sample has it 274 words in, and its FFFF header 1920 blocks in.
 - One panel on the ADC has X on channel 1 and Y on channel 0, bottom to top.
 - The optical mouse takes a register's number in eight pulses, bit 7 set to write, then a byte. Registers: 0 the part
   (0x30), 2 bit 7 set once it has moved (one program wants the value 2 in the low bits), 3 and 4 how far. Most boards

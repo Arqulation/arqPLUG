@@ -185,11 +185,15 @@ copies at once.
   - Each playing channel steps by its phase. Samples between steps are interpolated linearly,
     scaled by EDD/128, then panned.
   - A word of 0xFFFF (0xFF for 8-bit samples) ends a one-shot or jumps a loop to its loop address.
+    3.6-bit ADPCM has its own end mark, and there the word is ordinary data.
     8-bit samples play the low byte first.
   - ADPCM is IMA ADPCM, four bits a sample, low nibble first. A looped ADPCM sample plays on as
     PCM after the jump.
   - 3.6-bit ADPCM starts each block of 8 words with a header word: a shift in bits 0–3 and a
-    signed predictor in bits 4–9.
+    signed predictor in bits 4–9. Bit 15 is always set. Bit 14 marks the last block, which holds
+    2 × (bits 10–13 + 1) samples; the rest of its words are 0xFFFF. That gives the end
+    of all 424 one-shot samples checked in one unit's ROM; ten of them also have a full block marked last in the
+    middle, with sound and no 0xFFFF after it, and are taken to play on there.
 - **Envelopes.**
   - Every 4 to 8192 samples, set by the channel's clock, the count runs down.
   - At zero, EDD moves by the step toward the target. A falling envelope that reaches 0 stops the
