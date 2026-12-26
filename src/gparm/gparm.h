@@ -35,9 +35,17 @@ enum { SENSOR_IDLE, SENSOR_ADDRESS, SENSOR_INDEX, SENSOR_WRITE, SENSOR_READ };
 // The laptops' mouse sensor (mouse.c)
 struct GpArmMouse {
 	int32_t moved[2];              // since the last read, in 256ths
-	uint32_t frame;                // the frame of the last pulse
+	uint32_t idle;                 // no pulse yet this frame
 	uint32_t bits;                 // of the transfer, 0 to 15
 	uint8_t command, shift, regs[8];
+	bool clock, out;
+};
+
+// The laptops' pin expander (keypins.c)
+struct GpArmKeyPins {
+	uint8_t regs[16];
+	uint8_t command, shift;
+	uint32_t bits, idle;           // of the transfer, and the frames since its last clock
 	bool clock, out;
 };
 
@@ -131,6 +139,7 @@ struct GpArmState {
 	uint32_t ppu[0x2000];
 	struct GpArmSensor sensor;
 	struct GpArmMouse mouse;
+	struct GpArmKeyPins keyPins;
 	struct I2cMem eeprom;            // the NAND boards' settings chip, on port C
 	struct I2cMem clock;             // some boards' clock chip, on the same two pins
 	uint32_t clockPart;              // 2048ths into its second
@@ -161,6 +170,7 @@ struct GpArm {
 	struct SdCard* card;           // the SD card, NULL without one
 	const struct PlugPins* pins;   // the keys, NULL when they aren't known
 	const struct PlugPen* pen;     // the touch panel, NULL without one
+	uint8_t cell[2];               // the touch cell A presses, across and down, on the units that have a grid of them
 	bool turnLeft;                 // the upright picture's quarter turn is to the left
 	bool lockChip;                 // a lock chip on ports C, F and G
 	bool framePulse;               // the panel tells of each frame on the first interrupt pin
@@ -211,8 +221,15 @@ uint32_t gpArmJpegSize(struct GpArm* m, bool height);
 void gpArmJpegWrite(struct GpArm* m, uint32_t a, uint32_t v, uint32_t was);
 void gpArmJpegRun(struct GpArm* m, uint32_t cycles);
 
+// keypins.c
+bool gpArmKeyPinsPicked(struct GpArm* m);
+uint8_t gpArmKeyPinsByte(struct GpArm* m, uint8_t out);
+void gpArmKeyPinsLines(struct GpArm* m);
+uint32_t gpArmKeyPinsRead(const struct GpArm* m, unsigned port, uint32_t v, uint32_t in);
 // mouse.c
-void gpArmMousePins(struct GpArm* m, uint32_t level);
+void gpArmMousePins(struct GpArm* m);
+uint32_t gpArmMouseRead(const struct GpArm* m, unsigned port, uint32_t v, uint32_t in);
+uint32_t gpArmPortOut(struct GpArm* m, unsigned port);   // a port's output register
 void gpArmMouseMove(struct GpArm* m, const int16_t stick[2]);
 
 // sensor.c

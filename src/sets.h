@@ -242,7 +242,9 @@ extern const struct PlugKeys plugKeys[];
 // A press turns the pin round from its rest, or in a key grid joins it to the pin across, numbered the same way
 struct PlugPins {
 	uint8_t pin[12], across[12];
-	bool mouse;   // a mouse sensor on port F, moved with the stick
+	uint8_t mouse;   // a mouse sensor, moved with the stick, and which of the wirings in gparm/mouse.c it has
+	uint8_t chip;    // a pin expander for the keys, its pins numbered on from the ports' 128 (gparm/keypins.c): 1 on the
+	                 // SPI port, picked by pin B8, 2 by pin C10, from 3 by hand, on that file's wirings
 };
 extern const struct PlugPins plugPins[];
 extern const size_t plugSetCount;

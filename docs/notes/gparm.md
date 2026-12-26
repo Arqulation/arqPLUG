@@ -38,6 +38,22 @@ code and from the register names in GeneralPlus's published driver headers. Each
 - Control bit 0 turns the interface on. `+0x278` is the buffer, `+0x284` the width and `+0x288` the height.
 - Bit 6 of the picture unit's interrupts comes with each frame.
 
+## Keys and pointers of the laptops and pads (`keypins.c`, `mouse.c`)
+
+The programs work these chips' pins by hand, or through the SPI port; which pins differs by board, and both files have
+the wirings in a table.
+
+- The pin expander has three ports of eight pins. A byte goes out first, bit 7 set to write a register, then the
+  register's byte. Registers: 0-2 what the ports drive, 4-6 which pins are outputs, 8-10 which of the rest are pulled
+  up (the others are pulled down), 12-14 what the pins read. One program also sets bit 6 of the first byte.
+- Laptops drive one row high and read which columns follow it; the pads drive one low. On three laptops the click is a
+  key too: pin 15 on row 4. One laptop is switched on by any key, held for about 200 frames.
+- The pads' touch panel is such a grid: pins 0 to 5 are six strips across the upright picture, 8 to 15 eight down it,
+  and 16 a ninth whose use isn't known.
+- The optical mouse takes a register's number in eight pulses, bit 7 set to write, then a byte. Registers: 0 the part
+  (0x30), 2 bit 7 set once it has moved (one program wants the value 2 in the low bits), 3 and 4 how far. Most boards
+  have it turned half round. Some programs only ask it when port F's pin 5 is low, which is when it has moved.
+
 ## Not done
 
 - A real camera picture: a grey one stands in.

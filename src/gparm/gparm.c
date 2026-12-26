@@ -20,6 +20,10 @@ static inline void irqSet(struct GpArm* m, unsigned source, bool on) {
 
 static uint32_t* regAt(struct GpArm* m, uint32_t a);
 
+uint32_t gpArmPortOut(struct GpArm* m, unsigned port) {
+	return *regAt(m, 0xC0000004 + port * 32);
+}
+
 // The DMA unit's are source 24: a channel done (every one interrupts; the controller masks)
 static inline void dmaIrqUpdate(struct GpArm* m) {
 	irqSet(m, 24, (*regAt(m, 0xD03001FC) & m->s.dmaIrqOn) != 0);
@@ -638,7 +642,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 				if (!m->pins->across[i]) v ^= bit;
 				else if (*regAt(m, 0xC0000008 + across / 16 * 32) & ~*regAt(m, 0xC0000004 + across / 16 * 32) & 1u << (across & 15)) v &= ~bit;   // driven low
 			}
-			if (m->pins->mouse && a == 0xC00000A0 && (in & 0x100)) v = (v & ~0x100u) | (uint32_t) m->s.mouse.out << 8;
+			if (m->pins->mouse) v = gpArmMouseRead(m, a >> 5 & 7, v, in);
+			if (m->pins->chip) v = gpArmKeyPinsRead(m, a >> 5 & 7, v, in);
 		}
 		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
 			v |= 0x1700;
@@ -869,7 +874,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		if (!(v & 2) && (*r & 2)) m->s.spiCount = 0;   // the flash selected: a new command
 		if ((v & 2) && !(*r & 2) && m->s.spiCmd == 0x02 && m->s.spiCount > 4) m->s.spiWel = false;   // a page programmed
 		*r = v;
-		if (m->pins && m->pins->mouse) gpArmMousePins(m, v);
+		if (m->pins && m->pins->mouse) gpArmMousePins(m);
 		return;
 	}
 	if (m->lockChip && a == 0xC00000C4 && (*r & ~v & 0x8000)) m->s.lockStep++;   // pin 15 of port G asks
@@ -880,9 +885,12 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		if (m->clockChip) i2cChipLines(&m->s.clock, 0xA2, pins & m->busClock, pins & m->busData);
 		if (m->camera) gpArmCameraLines(m, pins & m->busClock, pins & m->busData);
 	}
+	if (m->pins && m->pins->mouse && a == 0xC0000024) gpArmMousePins(m);
+	if (m->pins && m->pins->chip >= 3 && a >= 0xC0000004 && a < 0xC0000100 && (a & 31) == 4) gpArmKeyPinsLines(m);
+	if (m->pins && m->pins->chip && m->pins->chip < 3 && !gpArmKeyPinsPicked(m)) m->s.keyPins.bits = 0;
 	if (a == 0xC0000044 || a == 0xC0000048) gpArmSensorPins(m, *regAt(m, 0xC0000044), *regAt(m, 0xC0000048));
 	if (a == 0xC0080008) {   // a byte out of the SPI port, its answer into the FIFO
-		uint8_t const in = spiByte(m, (uint8_t) v);
+		uint8_t const in = gpArmKeyPinsPicked(m) ? gpArmKeyPinsByte(m, (uint8_t) v) : spiByte(m, (uint8_t) v);
 		if (m->s.spiFill < 7) m->s.spiFifo[m->s.spiFill++] = in;
 	}
 	if ((a & 0xFFFFFE3F) == 0xD0300000) {
@@ -1124,7 +1132,7 @@ void gpArmReset(struct GpArm* m) {
 		// the first stage, copied without its spare bytes to 0 as the boot ROM would; the stage reads the
 		// rest itself. Two blocks, as the copies are spaced on some boards
 		unsigned const stride = m->nandPage + m->nandSpare, block = 64 * stride;
-		m->s.powerKey = 150;   // long enough for all of them
+		m->s.powerKey = m->pins && m->pins->chip == 2 ? 240 : 150;   // long enough for all of them
 		for (unsigned b = 0; b < 64 && (b + 1) * block <= m->nandSize; b++) {
 			uint8_t const* const p = m->nand + b * block;
 			if (!(p[0] == 0x18 && p[1] == 0xF0 && p[2] == 0x9F && p[3] == 0xE5 && p[16] == 0x18)) continue;
@@ -1146,7 +1154,10 @@ void gpArmReset(struct GpArm* m) {
 // A pad's A presses the panel where the stick points, as a touch does; with the pen up both channels read nothing
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
+	m->s.keyPins.idle++;
 	if (m->pins && m->pins->mouse) gpArmMouseMove(m, stick);
+	m->cell[0] = (uint8_t) ((stick[0] + 32768) * 6 / 65536);
+	m->cell[1] = (uint8_t) ((stick[1] + 32768) * 8 / 65536);
 	const struct PlugPen* const p = m->pen;
 	if (!p) return;
 	bool const down = buttons & PLUG_A;
@@ -1298,6 +1309,7 @@ void gpArmLoaded(struct GpArm* m) {
 	if (s->uartFill >= sizeof s->uart) s->uartFill = 0;
 	s->sensor.device &= 1;
 	s->mouse.bits &= 15;
+	s->keyPins.bits &= 15;
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->clock);
 	i2cMemLoaded(&s->camera);

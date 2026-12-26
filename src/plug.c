@@ -284,7 +284,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->gparm = NULL;
 			return loadFail(p, "out of memory");
 		}
-		p->touch = p->game.set->pen;
+		p->touch = p->game.set->pen || (p->gparm->pins && p->gparm->pins->chip == 4);   // (a grid of cells on some)
 		p->fps = 60.0;
 	}
 	plugReset(p);

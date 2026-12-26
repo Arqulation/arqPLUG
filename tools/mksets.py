@@ -723,21 +723,24 @@ PENS = {
 }
 
 # The GeneralPlus ARM boards' keys, found by turning each pin round in turn: the button's letter and the pin
-def pins(mouse=0, **on):
+def pins(mouse=0, chip=0, **on):
 	order = ("up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "start", "select")
 	number = lambda pin: (ord(pin[0]) - 65) * 16 + int(pin[1:]) + 1 if pin else 0
 	grid = [on.get(k, "").partition("/") for k in order]   # (in a key grid, the pin it reads on and the one across)
-	return tuple(number(g[0]) for g in grid) + tuple(number(g[2]) for g in grid) + (mouse,)
+	return tuple(number(g[0]) for g in grid) + tuple(number(g[2]) for g in grid) + (mouse, chip)
 
 UPRIGHT = pins(a="F10")
 LAPTOP = pins(1, a="F3")
-SUMI = pins(a="C10", b="C2", l="B11", r="B12")
+KEYBOARD = pins(5, 1, a="I15/I4", x="I15/I5", y="I15/I6")   # (port I is the pin expander's pins; the click is a key)
+SUMI = pins(3, 3, a="C10", b="C2", l="B11", r="B12")
 TABLET = pins(a="C5")   # (the pen on the panel)
 JAKKS = pins(a="A10", b="A11")
 PINS = {
+	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I15", select="I21"), "spicanot": pins(0, 5),
 	"banpear": UPRIGHT, "banaquap": UPRIGHT,
-	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "displpc": pins(a="F3"),
-	"sumikpc": SUMI, "sumikpcp": SUMI, "sumipc21": pins(a="C10", l="C1", r="C2"), "dinopc": pins(a="C10", b="C2"),
+	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="F3", x="B15"), "pocketmp": pins(2, 2),
+	"displpc": KEYBOARD, "chiikpc": KEYBOARD, "doralpc": KEYBOARD, "saikyopc": KEYBOARD,
+	"sumikpc": SUMI, "sumikpcp": SUMI, "sumipc21": pins(4, 3, a="C10", l="C1", r="C2"), "dinopc": pins(3, 3, a="C10", b="C2"),
 	"froz2dct": pins(a="F8"), "dmnslayg": pins(a="F8"),
 	"anpncp17": TABLET, "anpntb18": TABLET, "doraet17": TABLET, "tmydistb": TABLET,
 	"jak_dchp": JAKKS, "jak_ddhp": JAKKS, "jak_prhp": JAKKS, "jak_tmnthp": JAKKS, "jak_swbstrik": pins(a="A11", b="A12"),
@@ -1078,10 +1081,10 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugPins plugPins[] = {")
-	out("\t{{0}, {0}, false},")
+	out("\t{{0}, {0}, 0, 0},")
 	for p in PIN_ORDER:
 		across = ", ".join(map(str, p[12:24])) if any(p[12:24]) else "0"
-		out("\t{{%s}, {%s}, %s}," % (", ".join(map(str, p[:12])), across, "true" if p[24] else "false"))
+		out("\t{{%s}, {%s}, %s}," % (", ".join(map(str, p[:12])), across, "%d, %d" % p[24:]))
 	out("};")
 	out()
 	out("const struct PlugPen plugPens[] = {")
