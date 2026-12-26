@@ -3824,7 +3824,7 @@ static const struct PlugSet plugSets[] = {
 	{0x2dc3e45a, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0xbc419b62, 0, 322, 2, 0, 0, 0, 0, 0, 0, 0, 0, 13},
 	{0xe1db49b1, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0xbc419b62, 0, 324, 2, 0, 0, 0, 0, 0, 65536, 11, 0, 12},
 	{0xce9b1bb0, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0xbc419b62, 0, 326, 2, 0, 0, 0, 0, 0, 0, 5, 0, 5},
-	{0x8c481e19, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0xbc419b62, 0, 328, 2, 0, 0, 0, 0, 0, 0, 6, 0, 5},
+	{0x8c481e19, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0xbc419b62, 0, 328, 2, 0, 0, 0, 0, 0, 8192, 6, 0, 5},
 	{0x8f25da13, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0xbc419b62, 0, 330, 2, 0, 0, 0, 0, 0, 0, 8, 0, 5},
 	{0x832174c0, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0xbc419b62, 0, 332, 2, 0, 0, 0, 0, 0, 98304, 12, 0, 12},
 	{0x42a077d0, 0x00000000, PLUG_FAMILY_GPARM, 0xbe9d54ad, 0xbe9d54ad, 0x2eda4814, 0, 334, 2, 0, 0, 0, 0, 0, 0, 7, 0, 11},

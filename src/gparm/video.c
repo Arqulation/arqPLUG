@@ -261,11 +261,14 @@ static void alphaPixel(uint16_t* to, uint16_t pixel) {
 }
 
 // The formats of 16-bit sprite pixels
-enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND };
+enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND, SPRITE_RGB555 };
 
-static void directPixel(struct GpArm* m, uint16_t* to, uint16_t pixel, unsigned format, unsigned base) {
+static void directPixel(struct GpArm* m, uint16_t* to, uint16_t pixel, unsigned format, unsigned base, bool blend,
+                        unsigned level) {
 	if (format == SPRITE_RGBA) {
 		alphaPixel(to, pixel);
+	} else if (format == SPRITE_RGB555) {   // as the palette's colours, the top bit transparent
+		if (!(pixel & 0x8000)) *to = blend && !(*to & 0x8000) ? rgbMix(*to, pixel, level) : pixel;
 	} else if (format == SPRITE_RGB565) {   // with one colour transparent, if the register's bit 24 is set
 		uint32_t const clear = reg(m, 0x1F4);
 		if (!(clear & 0x1000000) || pixel != (clear & 0xFFFF)) *to = (uint16_t) ((pixel >> 1 & 0x7FE0) | (pixel & 0x1F));
@@ -351,7 +354,7 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 			if (attr & 8) ty = h - 1 - ty;
 			uint32_t const row = at + bytesPerRow * ty;
 			if (format) {
-				directPixel(m, &m->line[x], gfxHalf(m, row + 2 * tx), format, base);
+				directPixel(m, &m->line[x], gfxHalf(m, row + 2 * tx), format, base, attr & 0x4000, level);
 				break;
 			}
 			uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, tx)) & 0x7FF);
@@ -360,6 +363,41 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 			*to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
 			break;
 		}
+	}
+}
+
+// The sine of an angle in 64ths of a turn, 16384 for 1
+static int sine(unsigned angle) {
+	static const uint16_t quarter[17] = { 0, 1606, 3196, 4756, 6270, 7723, 9102, 10394, 11585, 12665, 13623, 14449,
+	                                      15137, 15679, 16069, 16305, 16384 };
+	unsigned const a = angle & 31, v = quarter[a > 16 ? 32 - a : a];
+	return (angle & 32) ? -(int) v : (int) v;
+}
+
+// A plain sprite turned about its middle (cx, cy), clockwise by turn 64ths of a turn, and zoom 32nds of its size
+static void drawTurned(struct GpArm* m, unsigned line, int cx, int cy, unsigned turn, unsigned zoom, uint32_t at,
+                       unsigned w, unsigned h, unsigned bpp, unsigned bytesPerRow, unsigned attr, unsigned base,
+                       unsigned level, unsigned format) {
+	int const sin = sine(turn), cos = sine(turn + 16);
+	int const reach = (int) ((w + h) * zoom / 64) + 1, dy = 2 * ((int) line - cy) + 1;
+	if (dy < -2 * reach || dy > 2 * reach) return;
+	int const scale = 1024 * (int) zoom;   // half pixels by 16384, over the zoom's 32nds
+	for (int x = cx - reach < 0 ? 0 : cx - reach; x <= cx + reach && x < (int) m->lineWidth; x++) {
+		int const dx = 2 * (x - cx) + 1;
+		int const u = dx * cos + dy * sin + (int) w * scale / 2, v = dy * cos - dx * sin + (int) h * scale / 2;
+		if (u < 0 || v < 0) continue;
+		unsigned tx = (unsigned) u / (unsigned) scale, ty = (unsigned) v / (unsigned) scale;
+		if (tx >= w || ty >= h) continue;
+		if (attr & 4) tx = w - 1 - tx;
+		if (attr & 8) ty = h - 1 - ty;
+		uint32_t const row = at + bytesPerRow * ty;
+		uint16_t* const to = &m->line[x];
+		if (format) {
+			directPixel(m, to, gfxHalf(m, row + 2 * tx), format, base, attr & 0x4000, level);
+			continue;
+		}
+		uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, tx)) & 0x7FF);
+		if (!(rgb & 0x8000)) *to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
 	}
 }
 
@@ -391,9 +429,10 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		unsigned const w = 8u << ((attr >> 4 & 3) + large), h = 8u << ((attr >> 6 & 3) + large);
 		unsigned const bpp = ((attr & 3) + 1) * 2;
 		// The last colour mode covers several formats, told apart by the palette number: 11 is 16 bits a
-		// pixel, on with MISC bit 3 (or 15)
+		// pixel, on with MISC bit 3 (or 15), and so is 1
 		unsigned const number = bpp == 8 ? attr >> 8 & 15 : 0;
 		unsigned const format = number == 11 && (reg(m, P_MISC) & 0x8008) ? SPRITE_RGBA
+		                      : number == 1 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_RGB555
 		                      : number == 3 && effects                     ? SPRITE_RGB565
 		                      : number == 9 && effects                     ? SPRITE_BLEND
 		                                                                   : SPRITE_PALETTE;
@@ -414,8 +453,9 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 			             format);
 			continue;
 		}
-		if (m->debug && (((ctrl & 0x80) && (w1 >> 10 & 63) != 32) || ((ctrl & 0x40) && w0 >> 26)) && debugOnce(m, 9))
-			fprintf(stderr, "gp: sprite %u rotate %u zoom %u (not drawn so)\n", n, w0 >> 26, w1 >> 10 & 63);
+		// Control bit 6 turns sprites and bit 7 zooms them (a zoom of 0 is taken as none: not known)
+		unsigned const turn = (ctrl & 0x40) ? w0 >> 26 : 0, zoomed = (ctrl & 0x80) ? w1 >> 10 & 63 : 32;
+		unsigned const zoom = zoomed ? zoomed : 32;
 		int x = (int) (w0 >> 16 & 0x3FF), y = (int) (w1 & 0x3FF);
 		x = x >= 0x200 ? x - 0x400 : x;
 		y = y >= 0x200 ? y - 0x400 : y;
@@ -423,13 +463,18 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 			x = (int) m->lineWidth / 2 + x - (int) w / 2;
 			y = middleLine(m) - 1 - y - (int) h / 2;
 		}
+		if (turn || zoom != 32) {
+			drawTurned(m, line, x + (int) w / 2, y + (int) h / 2, turn, zoom, at, w, h, bpp, bytesPerRow, attr, base, level,
+			           format);
+			continue;
+		}
 		unsigned const row = (line - (unsigned) y) & wrap;
 		if (row >= h) continue;
 		if (format) {
 			for (unsigned i = 0; i < w; i++) {
 				unsigned const sx = ((unsigned) x + i) & wrap;
 				unsigned const px = (attr & 4) ? w - 1 - i : i, py = (attr & 8) ? h - 1 - row : row;
-				if (sx < m->lineWidth) directPixel(m, &m->line[sx], gfxHalf(m, at + bytesPerRow * py + 2 * px), format, base);
+				if (sx < m->lineWidth) directPixel(m, &m->line[sx], gfxHalf(m, at + bytesPerRow * py + 2 * px), format, base, attr & 0x4000, level);
 			}
 			continue;
 		}

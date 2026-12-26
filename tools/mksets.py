@@ -774,7 +774,7 @@ CELLS = {"banpear"}
 # Those held upright with the picture turned the other way
 ON_THE_OTHER = {"banpear", "banaquap"}
 # Those held upright whose screen is mounted on its side
-ON_THEIR_SIDE = {"jpad", "jpaddp", "segdis16", "smatomo"}
+ON_THEIR_SIDE = {"anpncp17", "jpad", "jpaddp", "segdis16", "smatomo"}
 
 # Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
 # state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and
