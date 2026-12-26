@@ -134,6 +134,8 @@ struct GpArmState {
 	struct I2cMem eeprom;            // the NAND boards' settings chip, on port C
 	struct I2cMem clock;             // some boards' clock chip, on the same two pins
 	uint32_t clockPart;              // 2048ths into its second
+	struct I2cMem camera;            // the camera's registers, on the same two pins (camera.c)
+	uint32_t cameraPart;             // the screen's frames since it was switched on
 	struct GpArmPanel panel;
 	struct GpArmJpeg jpeg;
 	uint32_t rtcStatus, rtcPart, rtcBeats;   // the real-time clock's interrupts raised, and its 2048 Hz beat
@@ -164,6 +166,7 @@ struct GpArm {
 	bool framePulse;               // the panel tells of each frame on the first interrupt pin
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)
 	uint32_t busData, busClock;    // port C's pins for the settings and clock chips' bus
+	bool camera;                   // it has a camera
 	bool clockChip;                // it has a clock chip, and no 32768 Hz crystal for the clock inside
 	bool debug;
 	uint32_t warned;               // debug notes already given
@@ -178,7 +181,7 @@ struct GpArm {
 };
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, bool framePulse, const struct PlugPen* pen, const struct PlugPins* pins);
+               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, bool framePulse, bool camera, const struct PlugPen* pen, const struct PlugPins* pins);
 void gpArmFree(struct GpArm* m);
 void gpArmReset(struct GpArm* m);
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]);
@@ -197,6 +200,11 @@ void gpArmSoundLoaded(struct GpArm* m);
 // gparm.c, for the units: a peripheral register as stored, and an interrupt source's line
 uint32_t* gpArmReg(struct GpArm* m, uint32_t a);
 void gpArmIrq(struct GpArm* m, unsigned source, bool on);
+
+// camera.c
+void gpArmCameraReset(struct GpArm* m);
+void gpArmCameraLines(struct GpArm* m, bool scl, bool sda);
+bool gpArmCameraFrame(struct GpArm* m);
 
 // jpeg.c
 uint32_t gpArmJpegSize(struct GpArm* m, bool height);

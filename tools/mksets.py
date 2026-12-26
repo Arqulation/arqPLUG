@@ -776,6 +776,8 @@ CARDS = {"jpad", "jpaddp", "segdis16", "smatomo"}
 LOCKED = {"arcadege"}
 # Those whose panel tells of each frame on an interrupt pin
 FRAME_PULSES = {"kidizmp"}
+# Those with a camera (an OV2643)
+LENSES = {"kidizmp"}
 # Those that measure a rechargeable cell and switch off when it's empty
 CELLS = {"banpear"}
 # Those held upright with the picture turned the other way
@@ -963,7 +965,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
 				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
 				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0,

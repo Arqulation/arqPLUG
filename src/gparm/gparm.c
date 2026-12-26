@@ -608,8 +608,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		v = *regAt(m, a + 4);
 		if (a == 0xC0000040 && !m->s.sensor.out) v &= ~0x40u;   // the motion sensor holding its data line low
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
-		if (a == 0xC0000040 && m->nand && (!m->s.eeprom.out || !m->s.clock.out)) v &= ~m->busData;   // the settings or clock chip holding the data line low
-		else if (a == 0xC0000040 && m->nand && (m->s.eeprom.phase || m->s.clock.phase) && !(*regAt(m, 0xC0000048) & m->busData)) v |= m->busData;
+		if (a == 0xC0000040 && m->nand && (!m->s.eeprom.out || !m->s.clock.out || !m->s.camera.out)) v &= ~m->busData;   // the settings chip, clock chip or camera holding the data line low
+		else if (a == 0xC0000040 && m->nand && (m->s.eeprom.phase || m->s.clock.phase || m->s.camera.phase) && !(*regAt(m, 0xC0000048) & m->busData)) v |= m->busData;
 		if (m->nand && (m->s.powerKey || (m->buttons & PLUG_START))) {   // the power key, low when held, on some boards:
 			if (a == 0xC0000040) v &= ~0x400u;   // on port C
 			if (a == 0xC00000A0) v &= ~4u;       // on port F
@@ -878,6 +878,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		uint32_t const pins = *regAt(m, 0xC0000044) | ~*regAt(m, 0xC0000048);   // high unless driven low
 		i2cMemLines(&m->s.eeprom, pins & m->busClock, pins & m->busData);
 		if (m->clockChip) i2cChipLines(&m->s.clock, 0xA2, pins & m->busClock, pins & m->busData);
+		if (m->camera) gpArmCameraLines(m, pins & m->busClock, pins & m->busData);
 	}
 	if (a == 0xC0000044 || a == 0xC0000048) gpArmSensorPins(m, *regAt(m, 0xC0000044), *regAt(m, 0xC0000048));
 	if (a == 0xC0080008) {   // a byte out of the SPI port, its answer into the FIFO
@@ -1033,13 +1034,14 @@ static void nandEccFind(struct GpArm* m) {
 }
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, bool framePulse, const struct PlugPen* pen, const struct PlugPins* pins) {
+               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, bool framePulse, bool camera, const struct PlugPen* pen, const struct PlugPins* pins) {
 	memset(m, 0, sizeof *m);
 	m->clockChip = clockChip;
 	m->pen = pen;
 	m->pins = pins;
 	m->lockChip = lockChip;
 	m->framePulse = framePulse;
+	m->camera = camera;
 	if (card && !(m->card = calloc(1, sizeof *m->card))) return false;
 	m->turnLeft = turnLeft;
 	if ((onItsSide || turnLeft) && !(m->turned = malloc(PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT * sizeof *m->turned))) return false;
@@ -1094,6 +1096,7 @@ void gpArmReset(struct GpArm* m) {
 	i2cMemReset(&m->s.eeprom, 256);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // blank: no set has a dump of one
 	i2cMemReset(&m->s.clock, 256);
+	gpArmCameraReset(m);
 	m->s.clock.data[2] = 0x80;   // just powered: the first of January 2000, not to be trusted
 	m->s.clock.data[5] = m->s.clock.data[7] = 1;
 	m->s.clock.data[6] = 6;
@@ -1238,6 +1241,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 				// (each only with its output on: a program with both handlers would hand the other a buffer it keeps)
 				m->s.tvIrq |= (m->s.ppu[0xF0 / 4] & 1 ? 0x800 : 0) | (m->s.ppu[0x140 / 4] & 1 ? 0x2000 : 0)
 				            | (m->s.ppu[0x1FC / 4] & 0x80 ? 0 : 1);
+				if (m->camera && gpArmCameraFrame(m)) m->s.tvIrq |= 0x40;
 				tvIrqUpdate(m);
 				if (m->framePulse && (m->s.ppu[0x140 / 4] & 1)) {
 					*regAt(m, 0xD0100020) |= 0x40;
@@ -1296,6 +1300,7 @@ void gpArmLoaded(struct GpArm* m) {
 	s->mouse.bits &= 15;
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->clock);
+	i2cMemLoaded(&s->camera);
 	if (m->card) sdLoaded(m->card);
 	if (s->panel.shownX + s->panel.shownW > GPARM_PANEL || s->panel.shownY + s->panel.shownH > GPARM_PANEL) s->panel.shownW = 0;
 	gpArmSoundLoaded(m);
