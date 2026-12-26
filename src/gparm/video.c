@@ -146,10 +146,15 @@ static inline bool layer32(uint32_t attr) {
 	return (attr & 0xF03) == 0x502;
 }
 
-// A pixel of a 16-bit layer onto the line. The layer's colour mode 0 is 5 bits a channel, the top bit transparent; 3
-// is 5, 6 and 5, with one colour transparent if the register's bit 24 is set
+// With palette number 5 a layer without tiles has each row's address from the segment in its number array
+static inline bool layerRows(uint32_t attr) {
+	return layer32(attr) || (attr & 0xF03) == 0x501;
+}
+
+// A pixel of a 16-bit layer onto the line. The layer's colour mode 0 is 5 bits a channel, the top bit transparent; 3,
+// or 1 with palette number 5, is 5, 6 and 5, with one colour transparent if the register's bit 24 is set
 static inline void layerPixel(const struct GpArm* m, uint16_t* to, uint16_t c, uint32_t attr) {
-	if ((attr & 3) == 3) {
+	if ((attr & 3) == 3 || (attr & 0xF03) == 0x501) {
 		uint32_t const clear = reg(m, 0x1F4);
 		if (!(clear & 0x1000000) || c != (clear & 0xFFFF)) *to = (uint16_t) ((c >> 1 & 0x7FE0) | (c & 0x1F));
 	} else if (!(c & 0x8000)) {
@@ -158,7 +163,7 @@ static inline void layerPixel(const struct GpArm* m, uint16_t* to, uint16_t c, u
 }
 
 // A layer of 16-bit pixels (control bit 7): its map entries are 32 bits, each the byte offset of a tile
-// from the segment. The pixels are in the frame buffer's format, YUYV or else 5 bits a channel
+// from the segment, 0 for none. The pixels are in the frame buffer's format, YUYV or else 5 bits a channel
 static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32_t attr) {
 	uint32_t const xpos = reg(m, layerX[layer]), ypos = reg(m, layerX[layer] + 4);
 	uint32_t const numbers = reg(m, layerAttr[layer] + 8), segment = reg(m, layerSegment[layer]);
@@ -171,6 +176,7 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 		unsigned const px = (x + xpos) & (wide - 1);
 		uint32_t const entry = numbers + 4 * (px / tileW + across * (y / tileH));
 		uint32_t const tile = gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16;
+		if (!tile) continue;
 		if (layer32(attr)) {
 			alphaPixel32(m, &m->line[x], segment + tile + ((y % tileH) * tileW + px % tileW) * 4);
 			continue;
@@ -191,10 +197,14 @@ static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer, uint
 	uint32_t const xpos = reg(m, layerX[layer]), ypos = reg(m, layerX[layer] + 4);
 	uint32_t const y = (line + ypos) & 0x3FF;
 	if (y >= m->lineHeight) return;
-	if (layer32(attr)) {   // each row's address from the segment is in the number array
+	if (layerRows(attr)) {
 		uint32_t const entry = reg(m, layerAttr[layer] + 8) + 4 * y;
 		uint32_t const from = reg(m, layerSegment[layer]) + (gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16);
-		for (unsigned x = 0; x < m->lineWidth; x++) alphaPixel32(m, &m->line[x], from + ((x + xpos) & 0x1FF) * 4);
+		for (unsigned x = 0; x < m->lineWidth; x++) {
+			unsigned const px = (x + xpos) & 0x1FF;
+			if (layer32(attr)) alphaPixel32(m, &m->line[x], from + px * 4);
+			else layerPixel(m, &m->line[x], gfxHalf(m, from + px * 2), attr);
+		}
 		return;
 	}
 	uint32_t const row = reg(m, layerSegment[layer]) + y * m->lineWidth * 2;
