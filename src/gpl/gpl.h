@@ -144,6 +144,9 @@ void gplSpi(struct Gpl* m, const uint8_t* flash, uint32_t size, const uint16_t* 
 void gplFree(struct Gpl* m);
 void gplReset(struct Gpl* m);
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]);
+// Whether anything follows the stick: a tilt, a touch panel, a camera, a remote or a gun, whose sensor the
+// program turns on itself (in the state, so a loaded one tells the same)
+bool gplStickUsed(const struct Gpl* m);
 // Runs a frame into picture (width by height, as the frame left them) and gives the stereo frames of sound made
 size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soundMax);
 void gplLoaded(struct Gpl* m);

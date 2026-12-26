@@ -5,6 +5,7 @@
 #include "options.h"
 #include "gparm/gparm.h"
 #include "plug.h"
+#include "stickdpad.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -23,12 +24,16 @@ static struct Plug plug;
 static bool loaded;
 
 // Keys and values match saved configurations; labels are what the menu shows. The sections and their
-// order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator. None yet.
+// order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator.
 static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ "arq_plug_left_stick_dpad", "Left Stick as D-Pad", NULL,
+		"The left stick presses the D-pad too. Off: the game ignores the left stick.",
+		NULL, "input", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
 static struct retro_core_option_v2_category categories[] = {
+	{ "input", "Input", "Controllers." },
 	{ NULL, NULL, NULL },
 };
 
@@ -144,16 +149,27 @@ static const struct Button buttons[] = {
 
 enum { BUTTONS = sizeof buttons / sizeof *buttons };
 
+// What the left stick does: nothing, press the D-pad (Left Stick as D-Pad), or its own job on the board
+enum StickJob { STICK_IDLE, STICK_DPAD, STICK_OWN };
+static enum StickJob stickJob;
+
+static enum StickJob findStickJob(void) {
+	return plugStickUsed(&plug) ? STICK_OWN : optionIs(environ_cb, "arq_plug_left_stick_dpad", "Off") ? STICK_IDLE : STICK_DPAD;
+}
+
 static void describeButtons(void) {
 	struct retro_input_descriptor descriptors[BUTTONS + 3];
 	for (size_t i = 0; i < BUTTONS; i++) {
 		descriptors[i] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
 	}
-	descriptors[BUTTONS] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-		RETRO_DEVICE_ID_ANALOG_X, "Stick X" };
-	descriptors[BUTTONS + 1] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-		RETRO_DEVICE_ID_ANALOG_Y, "Stick Y" };
-	descriptors[BUTTONS + 2] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+	size_t n = BUTTONS;
+	if (stickJob != STICK_IDLE) {
+		descriptors[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+			RETRO_DEVICE_ID_ANALOG_X, stickJob == STICK_DPAD ? "Left / Right" : "Stick X" };
+		descriptors[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+			RETRO_DEVICE_ID_ANALOG_Y, stickJob == STICK_DPAD ? "Up / Down" : "Stick Y" };
+	}
+	descriptors[n] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
 }
 
@@ -161,9 +177,16 @@ static unsigned shownWidth, shownHeight;   // the picture's size as the frontend
 
 void retro_run(void) {
 	input_poll_cb();
+	optionsRefresh(environ_cb);
+	enum StickJob const job = findStickJob();
+	if (job != stickJob) {
+		stickJob = job;
+		describeButtons();
+	}
+	unsigned const stickHeld = job == STICK_DPAD ? stickDpadHeld(input_state_cb, 0) : 0;
 	uint16_t held = 0;
 	for (size_t i = 0; i < BUTTONS; i++) {
-		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
+		if ((stickHeld >> buttons[i].id & 1) || input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
 			held |= buttons[i].bit;
 		}
 	}
@@ -207,6 +230,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return false;
 	}
 	loaded = true;
+	stickJob = findStickJob();
 	describeButtons();
 	return true;
 }

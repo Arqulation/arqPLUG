@@ -383,6 +383,25 @@ void plugReset(struct Plug* p) {
 	}
 }
 
+bool plugStickUsed(const struct Plug* p) {
+	const struct PlugSet* const set = p->game.set;
+	if (p->spg) {
+		const struct PlugBoard* const b = &plugBoards[set->board];
+		return b->stickX || b->stickY || b->pedals || p->spg->pen ||
+			(p->spg->portChip & (PLUG_CHIP_MOUSE | PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA));
+	}
+	if (p->gpl) {
+		return gplStickUsed(p->gpl);
+	}
+	if (p->s29) {
+		return p->s29->i2cBytes; // the light-gun units' camera
+	}
+	if (p->gparm) {
+		return p->gparm->pen || (p->gparm->pins && p->gparm->pins->mouse);
+	}
+	return false;
+}
+
 void plugRunFrame(struct Plug* p) {
 	if (p->spg) {
 		spgButtons(p->spg, p->buttons, p->stick);

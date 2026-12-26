@@ -20,6 +20,11 @@ families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
 Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The
 plan is in docs/PLAN.md.
 
+## Controls
+
+The left stick presses the D-pad too (Left Stick as D-Pad, under Input, on by default). On a unit with a stick,
+wheel, pedal, light gun, mouse, touch panel, camera or tilt of its own, the left stick works that instead.
+
 ## Games
 
 arqPLUG plays MAME 0.289's sets: a set's .zip or .7z, split, merged or non-merged. A clone's archive

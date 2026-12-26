@@ -87,6 +87,9 @@ bool plugLoad(struct Plug* p, const char* path);
 void plugUnload(struct Plug* p);
 void plugReset(struct Plug* p);
 void plugRunFrame(struct Plug* p);
+// Whether anything on the board follows the stick: a stick, wheel, pedal, gun, mouse, touch panel, camera or tilt.
+// Otherwise the stick does nothing and is free to press the D-pad.
+bool plugStickUsed(const struct Plug* p);
 // One of the memories above, or NULL (and size 0) where the set has none
 void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size);
 

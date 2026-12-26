@@ -2223,6 +2223,11 @@ void gplReset(struct Gpl* m) {
 	}
 }
 
+bool gplStickUsed(const struct Gpl* m) {
+	const struct PlugPorts* const p = m->ports;
+	return p->tilt || p->across[0] || p->camera[0] || p->radio || p->remote || (m->s.video[V_TG_CTRL1] & 1);
+}
+
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	memcpy(m->aim, stick, sizeof m->aim);
