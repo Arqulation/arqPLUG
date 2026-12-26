@@ -737,11 +737,10 @@ SUMI = pins(3, 3, a="C10", b="C2", l="B11", r="B12")
 TABLET = pins(a="C5")   # (the pen on the panel)
 JAKKS = pins(a="A10", b="A11")
 PINS = {
-	"smatomo": pins(up="B8/G10", down="B9/G10", left="B10/G10", right="B11/G10", a="B12/G10", b="B13/G10",
-		x="B8/G14", y="B9/G14", l="B10/G14", r="B11/G14", start="B12/G14", select="B13/G14"),
+	"smatomo": pins(0, 6),
 	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I21", select="I15"), "spicanot": pins(0, 5),
 	"banpear": UPRIGHT, "banaquap": UPRIGHT,
-	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="F3", x="B15"), "pocketmp": pins(2, 2),
+	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="B11/G6"), "pocketmp": pins(2, 2, up="I1/I15", down="I3/I15", left="I0/I15", right="I4/I15"),
 	"displpc": KEYBOARD, "chiikpc": KEYBOARD, "doralpc": KEYBOARD, "saikyopc": KEYBOARD,
 	"sumikpc": SUMI, "sumikpcp": SUMI, "sumipc21": pins(4, 3, a="C10", l="C1", r="C2"), "dinopc": pins(3, 3, a="C10", b="C2"),
 	"froz2dct": pins(a="F8"), "dmnslayg": pins(a="F8"),

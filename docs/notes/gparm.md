@@ -60,6 +60,9 @@ the wirings in a table.
   start. Port C's pin 10 and the second interrupt pin (`0xD0100020` bits 1, 5 and 7) are low while it's touched, and the
   interrupt also comes for a reading: a program that never gets one takes the panel as missing.
   The last two values stay the same for one finger. A touch of more than about 15 frames is a hold, not a tap.
+- One unit's touch panel is part of its key grid: port G's pins 10, 14 and 15 are the thirds across the picture, driven
+  low in turn, and port B's 8 to 11 the quarters down it.
+- A key grid on the ports is driven high on some units and low on others; a held key joins its two pins.
 - One panel on the ADC has X on channel 1 and Y on channel 0, bottom to top.
 - The optical mouse takes a register's number in eight pulses, bit 7 set to write, then a byte. Registers: 0 the part
   (0x30), 2 bit 7 set once it has moved (one program wants the value 2 in the low bits), 3 and 4 how far. Most boards

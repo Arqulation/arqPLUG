@@ -640,10 +640,18 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 				uint32_t const bit = in & 1u << (pin & 15);
 				unsigned const across = m->pins->across[i] - 1u;
 				if (!m->pins->across[i]) v ^= bit;
-				else if (*regAt(m, 0xC0000008 + across / 16 * 32) & ~*regAt(m, 0xC0000004 + across / 16 * 32) & 1u << (across & 15)) v &= ~bit;   // driven low
+				else if (*regAt(m, 0xC0000008 + across / 16 * 32) >> (across & 15) & 1) {   // at the level of the one across, if it's driven
+					v = (*regAt(m, 0xC0000004 + across / 16 * 32) >> (across & 15) & 1) ? v | bit : v & ~bit;
+				}
 			}
 			if (m->pins->mouse) v = gpArmMouseRead(m, a >> 5 & 7, v, in);
-			if (m->pins->chip) v = gpArmKeyPinsRead(m, a >> 5 & 7, v, in);
+			if (m->pins->chip == 6) {   // a touch panel in the key grid: G10, G14 and G15 across it, B8 to B11 down it
+				static uint8_t const columns[] = { 10, 14, 15 };
+				uint32_t const column = 1u << columns[m->cell[0] / 2], row = 0x100u << m->cell[1] / 2;
+				if (a == 0xC0000020 && (m->buttons & PLUG_A) && (in & row) && (*regAt(m, 0xC00000C8) & ~*regAt(m, 0xC00000C4) & column)) v &= ~row;
+			} else if (m->pins->chip) {
+				v = gpArmKeyPinsRead(m, a >> 5 & 7, v, in);
+			}
 			if (m->pins->chip == 5) v = gpArmTouchRead(m, a >> 5 & 7, v);
 		}
 		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
@@ -887,7 +895,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		if (m->camera) gpArmCameraLines(m, pins & m->busClock, pins & m->busData);
 	}
 	if (m->pins && m->pins->mouse && a == 0xC0000024) gpArmMousePins(m);
-	if (m->pins && m->pins->chip >= 3 && a >= 0xC0000004 && a < 0xC0000100 && (a & 31) == 4) gpArmKeyPinsLines(m);
+	if (m->pins && m->pins->chip >= 3 && m->pins->chip < 6 && a >= 0xC0000004 && a < 0xC0000100 && (a & 31) == 4) gpArmKeyPinsLines(m);
 	if (m->pins && m->pins->chip == 5 && (a == 0xC0000024 || a == 0xC0000028)) {
 		uint32_t const pins = *regAt(m, 0xC0000024) | ~*regAt(m, 0xC0000028);   // high unless driven low
 		gpArmTouchLines(m, pins & 0x20, pins & 0x40);
