@@ -152,6 +152,62 @@ static bool run(struct GpArm* m, bool restarts, uint32_t piece, bool fifo) {
 	return true;
 }
 
+// The same colour picture as three planes and as the scaler's one: every pixel has to have the same Y, U and V
+static bool linked(struct GpArm* m, uint32_t mode, unsigned yh, unsigned yv, unsigned ch, unsigned cv) {
+	unsigned const wide = yh * 16, high = yv * 16;
+	memset(values, 0, sizeof values);
+	memset(&m->s.jpeg, 0, sizeof m->s.jpeg);
+	memset(m->sdram, 0, 0x40000);
+	memset(file, 0, sizeof file);
+	fileBits = lines = 0;
+	int last[3] = { 0 };
+	unsigned n = 0;
+	for (unsigned unit = 0; unit < 4; unit++) {
+		for (unsigned plane = 0; plane < 3; plane++) {
+			for (unsigned b = 0; b < (plane ? ch * cv : yh * yv); b++, n++) {
+				int const v = (int) (n * 53 % 200) - 100;
+				blockPut(v - last[plane], n % 3 == 1);
+				last[plane] = v;
+			}
+		}
+	}
+	while (fileBits & 7) bitsPut(1, 1);
+	memcpy(m->sdram + 0x100, file, fileBits / 8);
+	for (unsigned t = 0; t < 2; t++) {
+		for (unsigned i = 0; i < 64; i++) *gpArmReg(m, 0xD0700000 + t * 0x100 + i * 4) = i == 1 ? 160 : 8;
+		for (unsigned i = 0; i < 16; i++) *gpArmReg(m, 0xD0703040 + t * 0x100 + i * 4) = i > 3 ? 12 : 0;
+		for (unsigned i = 0; i < 12; i++) *gpArmReg(m, 0xD0703080 + t * 0x100 + i * 4) = i;
+		*gpArmReg(m, 0xD0703204 + t * 0x80) = 2;
+		for (unsigned i = 0; i < 16; i++) *gpArmReg(m, 0xD0703240 + t * 0x80 + i * 4) = i < 2 ? i : 162;
+		*gpArmReg(m, 0xD0704004 + t * 0x400) = 1;
+	}
+	*gpArmReg(m, 0xD07012C4) = wide;
+	*gpArmReg(m, 0xD07012CC) = high;
+	*gpArmReg(m, 0xD07023C4) = fileBits / 8;
+	*gpArmReg(m, 0xD07023CC) = 0x100;
+	for (unsigned k = 0; k < 2; k++) {   // (the scaler's gets no places for U and V)
+		*gpArmReg(m, 0xD0702380) = OUT + k * 0x10000;
+		*gpArmReg(m, 0xD0702384) = k ? 0 : OUT + 0x4000;
+		*gpArmReg(m, 0xD0702388) = k ? 0 : OUT + 0x8000;
+		put(m, 0xD07023C0, 0x1002 | mode | k * 0x2000);
+		for (unsigned i = 0; i < 100000 && !(*gpArmReg(m, 0xD07023E4) & 2); i++) gpArmJpegRun(m, 32);
+		if (!(*gpArmReg(m, 0xD07023E4) & 2)) return false;
+		put(m, 0xD07023E4, 2);
+	}
+	uint8_t const *const planes = m->sdram + OUT, *const one = planes + 0x10000;
+	bool varied = false;
+	for (unsigned y = 0; y < high; y++) {
+		for (unsigned x = 0; x < wide; x++) {
+			unsigned const at = y * cv / yv * (wide * ch / yh) + (x & ~1u) * ch / yh;
+			uint8_t const* const pair = one + (y * wide + (x & ~1u)) * 2;
+			if (pair[1 + (x & 1) * 2] != planes[y * wide + x] || pair[2] != planes[0x4000 + at] || pair[0] != planes[0x8000 + at]) return false;
+			varied |= pair[2] != one[2];
+		}
+	}
+	for (unsigned i = 0; i < 0x100; i++) if (m->sdram[i]) return false;
+	return varied;
+}
+
 int main(void) {
 	static struct GpArm m;
 	m.sdram = calloc(1, GPARM_SDRAM);
@@ -163,6 +219,13 @@ int main(void) {
 		for (uint32_t piece = 1; piece < 70; piece++) {
 			if (!run(&m, t, piece, piece & 1)) bad++, printf("pieces of %u, restarts %u: wrong\n", piece, t);
 		}
+	}
+	static uint16_t const modes[][5] = {
+		{ 0x000, 1, 1, 1, 1 }, { 0x010, 2, 1, 1, 1 }, { 0x020, 2, 2, 1, 1 }, { 0x030, 4, 1, 1, 1 }, { 0x050, 1, 2, 1, 1 },
+		{ 0x060, 1, 4, 1, 1 }, { 0x120, 2, 2, 2, 1 }, { 0x220, 2, 2, 1, 2 }, { 0x130, 4, 1, 2, 1 }, { 0x260, 1, 4, 1, 2 },
+	};
+	for (unsigned i = 0; i < sizeof modes / sizeof *modes; i++) {
+		if (!linked(&m, modes[i][0], modes[i][1], modes[i][2], modes[i][3], modes[i][4])) bad++, printf("for the scaler, mode %03x: wrong\n", modes[i][0]);
 	}
 	if (!stuffing) bad++, printf("no stuffed byte in the test's data\n");
 	printf("%u wrong\n", bad);

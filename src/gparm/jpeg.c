@@ -8,12 +8,14 @@
 
 // The chip's JPEG decoder (D0700000, interrupt 23) and picture scaler (D0600000, interrupt 22). The program
 // parses a file's header itself and gives the decoder the tables, in the form of the standard's annex F: for
-// each code length the lowest code and the place of its value. Out come Y, U and V in planes of their own. With
-// its line FIFO on, the decoder stops each time that many lines are written, going round a buffer of twice
-// as many, till the program lets it on, and the scaler takes them from there the same way.
+// each code length the lowest code and the place of its value. Out come Y, U and V in planes of
+// their own, or for the scaler a YUYV picture. With its line FIFO on, the decoder stops each time that many
+// lines are written, going round a buffer of twice as many, till the program lets it on, and the scaler takes
+// them from there the same way.
 //
 // The work is done when a step starts, and its interrupt comes after about the time the chip would take: a bus cycle a
-// pixel, not measured. Not here: encoding, progressive files, and the two units linked without a buffer.
+// pixel, not measured. Not here: encoding, progressive files, and the two units
+// going on by themselves when linked.
 
 enum {
 	J_QUANT = 0xD0700000, J_RESTART = 0xD0701220, J_WIDTH = 0xD07012C4, J_HEIGHT = 0xD07012CC,
@@ -23,6 +25,7 @@ enum {
 	S_CTRL = 0xD0600000, S_OUTSIDE = 0xD0600004, S_IRQ = 0xD060007C,
 };
 enum { IRQ_DONE = 2, IRQ_FIFO = 4, IRQ_EMPTY = 8 };
+enum { CTRL_SCALER = 0x2000 };   // its picture is for the scaler: YUYV in one piece, not three planes
 
 // The blocks of Y across and down in a unit of the scan, and of U and of V, by the control register's mode
 struct Sampling { uint16_t mode; uint8_t yh, yv, ch, cv; };
@@ -256,7 +259,19 @@ static void jpegRun(struct GpArm* m) {
 						if (x0 + x < clipX / nx || px >= outW / nx) continue;
 						unsigned sum = 0;
 						for (unsigned k = 0; k < 1u << (2 * shrink); k++) sum += block[((y << shrink) + (k >> shrink)) * 8 + (x << shrink) + (k & ((1u << shrink) - 1))];
-						put8(m, to + py * (outW / nx) + px, (sum + ((1u << (2 * shrink)) >> 1)) >> (2 * shrink));
+						unsigned const v = (sum + ((1u << (2 * shrink)) >> 1)) >> (2 * shrink);
+						if (!(ctrl & CTRL_SCALER)) {
+							put8(m, to + py * (outW / nx) + px, v);
+						} else if (!plane) {   // one picture, YUYV as the scaler takes it
+							uint32_t const pixel = *gpArmReg(m, J_Y) + (py * outW + px) * 2;
+							put8(m, pixel + 1, v);
+							if (!s->ch) put8(m, pixel, 128);
+						} else if (nx > 1 || !(px & 1)) {
+							for (unsigned k = 0; k < ny * (nx > 1 ? nx / 2 : 1); k++) {
+								uint32_t const ly = py * ny + k % ny, lx = nx > 1 ? px * nx + k / ny * 2 : px;
+								put8(m, *gpArmReg(m, J_Y) + (ly * outW + lx) * 2 + (plane == 1 ? 2 : 0), v);
+							}
+						}
 					}
 				}
 			}
