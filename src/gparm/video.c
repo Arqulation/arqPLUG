@@ -133,6 +133,19 @@ static uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, int fad
 	return (uint32_t) clip8(clip8(ch[0]) - fade) << 16 | (uint32_t) clip8(clip8(ch[1]) - fade) << 8 | clip8(clip8(ch[2]) - fade);
 }
 
+// A 32-bit pixel, a byte each of alpha, red, green and blue, over what's on the line
+static void alphaPixel32(const struct GpArm* m, uint16_t* to, uint32_t at) {
+	unsigned const level = (gfxByte(m, at) * 32 + 127) / 255;
+	if (!level) return;
+	uint16_t const rgb = (uint16_t) ((gfxByte(m, at + 1) >> 3) << 10 | (gfxByte(m, at + 2) >> 3) << 5 | gfxByte(m, at + 3) >> 3);
+	*to = level == 32 ? rgb : rgbMix((*to & 0x8000) ? 0 : *to, rgb, level);
+}
+
+// A 16-bit layer (control bit 7) with these attributes has 32-bit pixels instead
+static inline bool layer32(uint32_t attr) {
+	return (attr & 0xF03) == 0x502;
+}
+
 // A pixel of a 16-bit layer onto the line. The layer's colour mode 0 is 5 bits a channel, the top bit transparent; 3
 // is 5, 6 and 5, with one colour transparent if the register's bit 24 is set
 static inline void layerPixel(const struct GpArm* m, uint16_t* to, uint16_t c, uint32_t attr) {
@@ -158,6 +171,10 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 		unsigned const px = (x + xpos) & (wide - 1);
 		uint32_t const entry = numbers + 4 * (px / tileW + across * (y / tileH));
 		uint32_t const tile = gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16;
+		if (layer32(attr)) {
+			alphaPixel32(m, &m->line[x], segment + tile + ((y % tileH) * tileW + px % tileW) * 4);
+			continue;
+		}
 		uint32_t const row = segment + tile + (y % tileH) * tileW * 2;
 		if (yuv) {
 			uint32_t const c = readYuv(m, row, px % tileW, 0);
@@ -174,6 +191,12 @@ static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer, uint
 	uint32_t const xpos = reg(m, layerX[layer]), ypos = reg(m, layerX[layer] + 4);
 	uint32_t const y = (line + ypos) & 0x3FF;
 	if (y >= m->lineHeight) return;
+	if (layer32(attr)) {   // each row's address from the segment is in the number array
+		uint32_t const entry = reg(m, layerAttr[layer] + 8) + 4 * y;
+		uint32_t const from = reg(m, layerSegment[layer]) + (gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16);
+		for (unsigned x = 0; x < m->lineWidth; x++) alphaPixel32(m, &m->line[x], from + ((x + xpos) & 0x1FF) * 4);
+		return;
+	}
 	uint32_t const row = reg(m, layerSegment[layer]) + y * m->lineWidth * 2;
 	bool const yuv = yuvBuffer(m);
 	for (unsigned x = 0; x < m->lineWidth; x++) {
@@ -269,11 +292,17 @@ static void alphaPixel(uint16_t* to, uint16_t pixel) {
 	*to = a == 15 ? rgb : rgbMix((*to & 0x8000) ? 0 : *to, rgb, a * 32 / 15);
 }
 
-// The formats of 16-bit sprite pixels
-enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND, SPRITE_RGB555 };
+// The formats of 16-bit and 32-bit sprite pixels
+enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND, SPRITE_RGB555, SPRITE_ARGB32 };
 
-static void directPixel(struct GpArm* m, uint16_t* to, uint16_t pixel, unsigned format, unsigned base, bool blend,
-                        unsigned level) {
+// Pixel x of the row at the address onto the line
+static void directPixel(struct GpArm* m, uint16_t* to, uint32_t row, unsigned x, unsigned format, unsigned base,
+                        bool blend, unsigned level) {
+	if (format == SPRITE_ARGB32) {
+		alphaPixel32(m, to, row + 4 * x);
+		return;
+	}
+	uint16_t const pixel = gfxHalf(m, row + 2 * x);
 	if (format == SPRITE_RGBA) {
 		alphaPixel(to, pixel);
 	} else if (format == SPRITE_RGB555) {   // as the palette's colours, the top bit transparent
@@ -363,7 +392,7 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 			if (attr & 8) ty = h - 1 - ty;
 			uint32_t const row = at + bytesPerRow * ty;
 			if (format) {
-				directPixel(m, &m->line[x], gfxHalf(m, row + 2 * tx), format, base, attr & 0x4000, level);
+				directPixel(m, &m->line[x], row, tx, format, base, attr & 0x4000, level);
 				break;
 			}
 			uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, tx)) & 0x7FF);
@@ -402,7 +431,7 @@ static void drawTurned(struct GpArm* m, unsigned line, int cx, int cy, unsigned 
 		uint32_t const row = at + bytesPerRow * ty;
 		uint16_t* const to = &m->line[x];
 		if (format) {
-			directPixel(m, to, gfxHalf(m, row + 2 * tx), format, base, attr & 0x4000, level);
+			directPixel(m, to, row, tx, format, base, attr & 0x4000, level);
 			continue;
 		}
 		uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, tx)) & 0x7FF);
@@ -438,14 +467,15 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		unsigned const w = 8u << ((attr >> 4 & 3) + large), h = 8u << ((attr >> 6 & 3) + large);
 		unsigned const bpp = ((attr & 3) + 1) * 2;
 		// The last colour mode covers several formats, told apart by the palette number: 11 is 16 bits a
-		// pixel, on with MISC bit 3 (or 15), and so is 1
+		// pixel, on with MISC bit 3 (or 15), and so are 1 and, 32 bits a pixel, 5
 		unsigned const number = bpp == 8 ? attr >> 8 & 15 : 0;
 		unsigned const format = number == 11 && (reg(m, P_MISC) & 0x8008) ? SPRITE_RGBA
 		                      : number == 1 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_RGB555
+		                      : number == 5 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_ARGB32
 		                      : number == 3 && effects                     ? SPRITE_RGB565
 		                      : number == 9 && effects                     ? SPRITE_BLEND
 		                                                                   : SPRITE_PALETTE;
-		unsigned const bytesPerRow = format ? w * 2 : bpp * w / 8;
+		unsigned const bytesPerRow = format == SPRITE_ARGB32 ? w * 4 : format ? w * 2 : bpp * w / 8;
 		// Direct addressing (control bit 4): the character number is the picture's offset from the
 		// segment in halfwords (16-byte steps with control bit 18), not a count of whole pictures
 		uint32_t const unit = (ctrl & 0x40000) ? 16 : 2;
@@ -483,7 +513,7 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 			for (unsigned i = 0; i < w; i++) {
 				unsigned const sx = ((unsigned) x + i) & wrap;
 				unsigned const px = (attr & 4) ? w - 1 - i : i, py = (attr & 8) ? h - 1 - row : row;
-				if (sx < m->lineWidth) directPixel(m, &m->line[sx], gfxHalf(m, at + bytesPerRow * py + 2 * px), format, base, attr & 0x4000, level);
+				if (sx < m->lineWidth) directPixel(m, &m->line[sx], at + bytesPerRow * py, px, format, base, attr & 0x4000, level);
 			}
 			continue;
 		}
