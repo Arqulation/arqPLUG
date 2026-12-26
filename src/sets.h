@@ -209,6 +209,7 @@ enum PlugPortChip {
 	PLUG_CHIP_LOCK = 1 << 14, // GeneralPlus ARM: a lock chip the program wants four numbers from at its start
 	PLUG_CHIP_CELL = 1 << 15, // GeneralPlus ARM: a rechargeable cell, half its voltage on ADC channel 4 and 1.8 V on 5
 	PLUG_CHIP_OTHER_SIDE = 1 << 16, // GeneralPlus ARM: and to the left
+	PLUG_CHIP_FRAME_PULSE = 1 << 17, // GeneralPlus ARM: the panel tells of each frame on an interrupt pin
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

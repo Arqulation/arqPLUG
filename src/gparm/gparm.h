@@ -146,6 +146,7 @@ struct GpArm {
 	const struct PlugPen* pen;     // the touch panel, NULL without one
 	bool turnLeft;                 // the upright picture's quarter turn is to the left
 	bool lockChip;                 // a lock chip on ports C, F and G
+	bool framePulse;               // the panel tells of each frame on the first interrupt pin
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)
 	uint32_t busData, busClock;    // port C's pins for the settings and clock chips' bus
 	bool clockChip;                // it has a clock chip, and no 32768 Hz crystal for the clock inside
@@ -162,7 +163,7 @@ struct GpArm {
 };
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, const struct PlugPen* pen, const struct PlugPins* pins);
+               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, bool framePulse, const struct PlugPen* pen, const struct PlugPins* pins);
 void gpArmFree(struct GpArm* m);
 void gpArmReset(struct GpArm* m);
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]);

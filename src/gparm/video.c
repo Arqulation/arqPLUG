@@ -133,6 +133,17 @@ static uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, int fad
 	return (uint32_t) clip8(clip8(ch[0]) - fade) << 16 | (uint32_t) clip8(clip8(ch[1]) - fade) << 8 | clip8(clip8(ch[2]) - fade);
 }
 
+// A pixel of a 16-bit layer onto the line. The layer's colour mode 0 is 5 bits a channel, the top bit transparent; 3
+// is 5, 6 and 5, with one colour transparent if the register's bit 24 is set
+static inline void layerPixel(const struct GpArm* m, uint16_t* to, uint16_t c, uint32_t attr) {
+	if ((attr & 3) == 3) {
+		uint32_t const clear = reg(m, 0x1F4);
+		if (!(clear & 0x1000000) || c != (clear & 0xFFFF)) *to = (uint16_t) ((c >> 1 & 0x7FE0) | (c & 0x1F));
+	} else if (!(c & 0x8000)) {
+		*to = c;
+	}
+}
+
 // A layer of 16-bit pixels (control bit 7): its map entries are 32 bits, each the byte offset of a tile
 // from the segment. The pixels are in the frame buffer's format, YUYV or else 5 bits a channel
 static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32_t attr) {
@@ -152,15 +163,14 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 			uint32_t const c = readYuv(m, row, px % tileW, 0);
 			m->line[x] = (uint16_t) ((c >> 19 & 31) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31));
 		} else {
-			uint16_t const c = gfxHalf(m, row + 2 * (px % tileW));
-			if (!(c & 0x8000)) m->line[x] = c;
+			layerPixel(m, &m->line[x], gfxHalf(m, row + 2 * (px % tileW)), attr);
 		}
 	}
 }
 
 // A layer of 16-bit pixels without tiles (control bits 7 and 0): one picture from the segment, its rows as
 // wide as the screen
-static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer) {
+static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer, uint32_t attr) {
 	uint32_t const xpos = reg(m, layerX[layer]), ypos = reg(m, layerX[layer] + 4);
 	uint32_t const y = (line + ypos) & 0x3FF;
 	if (y >= m->lineHeight) return;
@@ -173,8 +183,7 @@ static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer) {
 			uint32_t const c = readYuv(m, row, px, 0);
 			m->line[x] = (uint16_t) ((c >> 19 & 31) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31));
 		} else {
-			uint16_t const c = gfxHalf(m, row + 2 * px);
-			if (!(c & 0x8000)) m->line[x] = c;
+			layerPixel(m, &m->line[x], gfxHalf(m, row + 2 * px), attr);
 		}
 	}
 }
@@ -188,7 +197,7 @@ static void drawLayer(struct GpArm* m, unsigned line, unsigned depth, unsigned l
 	unsigned const bpp = ((attr & 3) + 1) * 2;
 	unsigned const bank = (attr >> 22 & 3) * 512;
 	if ((ctrl & 0x81) == 0x81) {
-		drawBitmapLayer(m, line, layer);
+		drawBitmapLayer(m, line, layer, attr);
 		return;
 	}
 	if (ctrl & 1) {

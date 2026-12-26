@@ -38,6 +38,11 @@ static inline void tvIrqUpdate(struct GpArm* m) {
 	irqSet(m, 27, (m->s.tvIrq & m->s.tvIrqOn) != 0);
 }
 
+static void pinIrqUpdate(struct GpArm* m) {
+	uint32_t const c = *regAt(m, 0xD0100020);
+	irqSet(m, 6, (c & c >> 6 & 3) != 0);
+}
+
 // The sound unit's: its beat counter is FIQ source 2, its channels' FIQs source 4
 static void fiqUpdate(struct GpArm* m) {
 	m->s.fiqLines = (gpArmSoundBeat(m) ? 1u << 2 : 0) | (gpArmSoundFiq(m) ? 1u : 0);
@@ -596,7 +601,7 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 			// The lock chip's answers, three bits on port C from pin 1 and three on port F from pin 6. The program
 			// keeps the second, to its random question, but does nothing with it
 			static uint8_t const answers[] = { 21, 0, 42, 50, 1 };
-			unsigned const n = answers[m->s.lockStep % 5];
+			unsigned const n = answers[(m->s.lockStep + 4) % 5];
 			v = a == 0xC0000040 ? (v & ~0xEu) | (n & 7) << 1 : (v & ~0x1C0u) | n >> 3 << 6;
 		}
 		if (m->pins && a <= 0xC00000E0) {
@@ -769,6 +774,13 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		irqSet(m, 12, true);
 		return;
 	}
+	// The two pins' interrupts: bits 0 and 1 turn them on, 4 and 5 are the edge, 6 and 7 that it came (written 1 to
+	// clear)
+	if (a == 0xD0100020) {
+		*r = (v & ~0xC0u) | (*r & ~v & 0xC0);
+		pinIrqUpdate(m);
+		return;
+	}
 	if (a == 0xD080007C) {   // its interrupt status: written 1 to clear
 		*r &= ~v;
 		irqSet(m, 12, *r & 1);
@@ -824,7 +836,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		if (m->pins && m->pins->mouse) gpArmMousePins(m, v);
 		return;
 	}
-	if (m->lockChip && a == 0xC00000C4 && (*r & ~v & 0x8000) && (*regAt(m, 0xC0000048) & 0xE)) m->s.lockStep++;   // pin 15 of port G asks
+	if (m->lockChip && a == 0xC00000C4 && (*r & ~v & 0x8000)) m->s.lockStep++;   // pin 15 of port G asks
 	*r = v;
 	if (m->nand && (a == 0xC0000040 || a == 0xC0000044 || a == 0xC0000048)) {   // the settings chip's bus: pin 1 the data, pin 2 the clock, or turned round
 		uint32_t const pins = *regAt(m, 0xC0000044) | ~*regAt(m, 0xC0000048);   // high unless driven low
@@ -985,12 +997,13 @@ static void nandEccFind(struct GpArm* m) {
 }
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
-               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, const struct PlugPen* pen, const struct PlugPins* pins) {
+               bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, bool framePulse, const struct PlugPen* pen, const struct PlugPins* pins) {
 	memset(m, 0, sizeof *m);
 	m->clockChip = clockChip;
 	m->pen = pen;
 	m->pins = pins;
 	m->lockChip = lockChip;
+	m->framePulse = framePulse;
 	if (card && !(m->card = calloc(1, sizeof *m->card))) return false;
 	m->turnLeft = turnLeft;
 	if ((onItsSide || turnLeft) && !(m->turned = malloc(PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT * sizeof *m->turned))) return false;
@@ -1189,6 +1202,10 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 				m->s.tvIrq |= (m->s.ppu[0xF0 / 4] & 1 ? 0x800 : 0) | (m->s.ppu[0x140 / 4] & 1 ? 0x2000 : 0)
 				            | (m->s.ppu[0x1FC / 4] & 0x80 ? 0 : 1);
 				tvIrqUpdate(m);
+				if (m->framePulse && (m->s.ppu[0x140 / 4] & 1)) {
+					*regAt(m, 0xD0100020) |= 0x40;
+					pinIrqUpdate(m);
+				}
 			}
 		}
 	}
