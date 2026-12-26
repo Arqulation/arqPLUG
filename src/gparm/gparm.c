@@ -1175,6 +1175,7 @@ void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->touched[1] = (uint16_t) (572 + (stick[m->turned ? 0 : 1] + 32768) * 3163ll / 65536);
 	m->cell[0] = (uint8_t) ((stick[0] + 32768) * 6 / 65536);
 	m->cell[1] = (uint8_t) ((stick[1] + 32768) * 8 / 65536);
+	if (m->pins && m->pins->chip == 2) m->adc[3] = (buttons & PLUG_A) ? 0x5900 : 0xFFC0;   // the mouse's button (its wheel moves it a little too)
 	const struct PlugPen* const p = m->pen;
 	if (!p) return;
 	bool const down = buttons & PLUG_A;

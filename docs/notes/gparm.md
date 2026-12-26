@@ -63,6 +63,8 @@ the wirings in a table.
 - One unit's touch panel is part of its key grid: port G's pins 10, 14 and 15 are the thirds across the picture, driven
   low in turn, and port B's 8 to 11 the quarters down it.
 - A key grid on the ports is driven high on some units and low on others; a held key joins its two pins.
+- One laptop's mouse has its button and wheel on ADC channel 3: with the button up 3900 and more of 4095, down
+  between 1250 and 1700, and lower steps in each for where the wheel is. Three readings alike count.
 - One panel on the ADC has X on channel 1 and Y on channel 0, bottom to top.
 - The optical mouse takes a register's number in eight pulses, bit 7 set to write, then a byte. Registers: 0 the part
   (0x30), 2 bit 7 set once it has moved (one program wants the value 2 in the low bits), 3 and 4 how far. Most boards
