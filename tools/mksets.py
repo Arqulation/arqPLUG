@@ -725,7 +725,9 @@ PENS = {
 # The GeneralPlus ARM boards' keys, found by turning each pin round in turn: the button's letter and the pin
 def pins(mouse=0, **on):
 	order = ("up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "start", "select")
-	return tuple((ord(on[k][0]) - 65) * 16 + int(on[k][1:]) + 1 if k in on else 0 for k in order) + (mouse,)
+	number = lambda pin: (ord(pin[0]) - 65) * 16 + int(pin[1:]) + 1 if pin else 0
+	grid = [on.get(k, "").partition("/") for k in order]   # (in a key grid, the pin it reads on and the one across)
+	return tuple(number(g[0]) for g in grid) + tuple(number(g[2]) for g in grid) + (mouse,)
 
 UPRIGHT = pins(a="F10")
 LAPTOP = pins(1, a="F3")
@@ -740,6 +742,9 @@ PINS = {
 	"anpncp17": TABLET, "anpntb18": TABLET, "doraet17": TABLET, "tmydistb": TABLET,
 	"jak_dchp": JAKKS, "jak_ddhp": JAKKS, "jak_prhp": JAKKS, "jak_tmnthp": JAKKS, "jak_swbstrik": pins(a="A11", b="A12"),
 	"anpanm19": pins(a="A8", b="A9", x="A10", y="A11"), "anp2020t": pins(a="G5"),
+	"kidizmp": pins(up="A15/A8", down="A14/A8", left="A15/A10", right="A14/A10", a="A13/A8",
+		b="A12/A8", x="A12/A10", l="A12/A9", r="A13/A9", start="A14/A9", select="A15/A9"),
+	"arcadege": pins(x="E2", y="E3", select="H5"),   # (volume and menu; the rest are on the lock chip)
 	"zippity": pins(a="A6"), "zippityuk": pins(a="A6"),
 }
 PIN_ORDER = sorted(set(PINS.values()))
@@ -1071,9 +1076,10 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugPins plugPins[] = {")
-	out("\t{{0}, false},")
+	out("\t{{0}, {0}, false},")
 	for p in PIN_ORDER:
-		out("\t{{%s}, %s}," % (", ".join(map(str, p[:12])), "true" if p[12] else "false"))
+		across = ", ".join(map(str, p[12:24])) if any(p[12:24]) else "0"
+		out("\t{{%s}, {%s}, %s}," % (", ".join(map(str, p[:12])), across, "true" if p[24] else "false"))
 	out("};")
 	out()
 	out("const struct PlugPen plugPens[] = {")

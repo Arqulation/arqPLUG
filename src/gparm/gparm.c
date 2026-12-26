@@ -562,6 +562,21 @@ static void nandCommand(struct GpArm* m, uint8_t c) {
 	m->s.nandCmd = c;
 }
 
+// The key encoder's code for the buttons held: 0 for none, then its eight keys, the pairs that aren't in the same
+// row of the table below, and the threes and fours with a direction each way. Of what it has no code for, the most it has
+static unsigned keyCode(uint16_t held) {
+	static uint16_t const keys[8] = { PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT, PLUG_B, PLUG_R, PLUG_A, PLUG_L };
+	unsigned code = 0, found = 0;
+#define KEY_CODE(mask) do { unsigned const k = (mask); code++; if ((held & k) == k) found = code; } while (0)
+	for (unsigned i = 0; i < 8; i++) KEY_CODE(keys[i]);
+	for (unsigned i = 0; i < 8; i++)
+		for (unsigned j = (i | 1) + 1; j < 8; j++) KEY_CODE(keys[i] | keys[j]);
+	for (unsigned i = 0; i < 16; i++) KEY_CODE(keys[i >> 3] | keys[2 + (i >> 2 & 1)] | keys[4 + (i & 3)]);
+	for (unsigned i = 0; i < 4; i++) KEY_CODE(keys[i >> 1] | keys[2] | keys[4] | keys[6 + (i & 1)]);
+#undef KEY_CODE
+	return found;
+}
+
 static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	if ((a & 0xFFFFE000) == 0xD0400000) return gpArmSoundGet(m, a & 0x1FFF);
 	if ((a & 0xFFFF8000) == 0xD0500000) {
@@ -599,16 +614,21 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		}
 		if (m->lockChip && (a == 0xC0000040 || a == 0xC00000A0) && !(*regAt(m, 0xC0000048) & 0xE)) {
 			// The lock chip's answers, three bits on port C from pin 1 and three on port F from pin 6. The program
-			// keeps the second, to its random question, but does nothing with it
+			// keeps the second, to its random question, but does nothing with it. After them it's the key encoder
 			static uint8_t const answers[] = { 21, 0, 42, 50, 1 };
-			unsigned const n = answers[(m->s.lockStep + 4) % 5];
+			unsigned const asked = m->s.lockStep;
+			unsigned const n = asked && asked <= 5 ? answers[asked - 1] : keyCode(m->buttons);
 			v = a == 0xC0000040 ? (v & ~0xEu) | (n & 7) << 1 : (v & ~0x1C0u) | n >> 3 << 6;
 		}
 		if (m->pins && a <= 0xC00000E0) {
 			uint32_t const in = ~*regAt(m, a + 8);
 			for (unsigned i = 0; i < 12; i++) {
 				unsigned const pin = m->pins->pin[i] - 1u;
-				if (m->pins->pin[i] && pin / 16 == (a >> 5 & 7) && (m->buttons >> i & 1)) v ^= in & 1u << (pin & 15);
+				if (!m->pins->pin[i] || pin / 16 != (a >> 5 & 7) || !(m->buttons >> i & 1)) continue;
+				uint32_t const bit = in & 1u << (pin & 15);
+				unsigned const across = m->pins->across[i] - 1u;
+				if (!m->pins->across[i]) v ^= bit;
+				else if (*regAt(m, 0xC0000008 + across / 16 * 32) & ~*regAt(m, 0xC0000004 + across / 16 * 32) & 1u << (across & 15)) v &= ~bit;   // driven low
 			}
 			if (m->pins->mouse && a == 0xC00000A0 && (in & 0x100)) v = (v & ~0x100u) | (uint32_t) m->s.mouse.out << 8;
 		}

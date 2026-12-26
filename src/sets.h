@@ -238,9 +238,9 @@ struct PlugKeys {
 extern const struct PlugKeys plugKeys[];
 
 // The pins of a GeneralPlus ARM board's keys, in the order of the buttons: sixteen a port, plus one; 0 for none.
-// A press turns the pin round from its rest
+// A press turns the pin round from its rest, or in a key grid joins it to the pin across, numbered the same way
 struct PlugPins {
-	uint8_t pin[12];
+	uint8_t pin[12], across[12];
 	bool mouse;   // a mouse sensor on port F, moved with the stick
 };
 extern const struct PlugPins plugPins[];
