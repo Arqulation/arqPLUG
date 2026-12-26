@@ -45,11 +45,18 @@ the wirings in a table.
 
 - The pin expander has three ports of eight pins. A byte goes out first, bit 7 set to write a register, then the
   register's byte. Registers: 0-2 what the ports drive, 4-6 which pins are outputs, 8-10 which of the rest are pulled
-  up (the others are pulled down), 12-14 what the pins read. One program also sets bit 6 of the first byte.
+  up (the others are pulled down), 12-14 what the pins read. Numbers 16, 32 and 48 on from
+  the first twelve keep only the bits written, set them and turn them round. One program also sets bit 6 of the first byte.
 - Laptops drive one row high and read which columns follow it; the pads drive one low. On three laptops the click is a
   key too: pin 15 on row 4. One laptop is switched on by any key, held for about 200 frames.
 - The pads' touch panel is such a grid: pins 0 to 5 are six strips across the upright picture, 8 to 15 eight down it,
   and 16 a ninth whose use isn't known.
+- Two units have a resistive panel with a controller at `0x90` on port B, the clock on pin 5 and the data on pin 6.
+  Register 2 written (`0x64`, then 4) takes a reading, 16 reads 0 when it's done and 17 gives twelve bits each of X, Y,
+  Z1, Z2 and two more, in two bytes each. In a read the register's number follows the read address, with no second
+  start. Port C's pin 10 and the second interrupt pin (`0xD0100020` bits 1, 5 and 7) are low while it's touched, and the
+  interrupt also comes for a reading: a program that never gets one takes the panel as missing.
+  The last two values stay the same for one finger. A touch of more than about 15 frames is a hold, not a tap.
 - The optical mouse takes a register's number in eight pulses, bit 7 set to write, then a byte. Registers: 0 the part
   (0x30), 2 bit 7 set once it has moved (one program wants the value 2 in the low bits), 3 and 4 how far. Most boards
   have it turned half round. Some programs only ask it when port F's pin 5 is low, which is when it has moved.

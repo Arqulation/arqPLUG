@@ -42,6 +42,14 @@ struct GpArmMouse {
 };
 
 // The laptops' pin expander (keypins.c)
+// The touch panel's controller (touch.c)
+struct GpArmTouch {
+	bool down;                        // touched, as of the last frame
+	bool clock, level, low, active;   // the bus's lines as the program has them, the data pulled low here, addressed
+	uint8_t phase, bits, shift, address, reg, at;
+	uint8_t data[12];                 // the last reading
+};
+
 struct GpArmKeyPins {
 	uint8_t regs[16];
 	uint8_t command, shift;
@@ -140,6 +148,7 @@ struct GpArmState {
 	struct GpArmSensor sensor;
 	struct GpArmMouse mouse;
 	struct GpArmKeyPins keyPins;
+	struct GpArmTouch touch;
 	struct I2cMem eeprom;            // the NAND boards' settings chip, on port C
 	struct I2cMem clock;             // some boards' clock chip, on the same two pins
 	uint32_t clockPart;              // 2048ths into its second
@@ -170,6 +179,7 @@ struct GpArm {
 	struct SdCard* card;           // the SD card, NULL without one
 	const struct PlugPins* pins;   // the keys, NULL when they aren't known
 	const struct PlugPen* pen;     // the touch panel, NULL without one
+	uint16_t touched[2];           // where the stick points, as the touch panel's controller measures it
 	uint8_t cell[2];               // the touch cell A presses, across and down, on the units that have a grid of them
 	bool turnLeft;                 // the upright picture's quarter turn is to the left
 	bool lockChip;                 // a lock chip on ports C, F and G
@@ -225,6 +235,10 @@ void gpArmJpegRun(struct GpArm* m, uint32_t cycles);
 bool gpArmKeyPinsPicked(struct GpArm* m);
 uint8_t gpArmKeyPinsByte(struct GpArm* m, uint8_t out);
 void gpArmKeyPinsLines(struct GpArm* m);
+void gpArmTouchLines(struct GpArm* m, bool clock, bool data);
+void gpArmTouchFrame(struct GpArm* m);
+void gpArmPinIrqUpdate(struct GpArm* m);
+uint32_t gpArmTouchRead(const struct GpArm* m, unsigned port, uint32_t v);
 uint32_t gpArmKeyPinsRead(const struct GpArm* m, unsigned port, uint32_t v, uint32_t in);
 // mouse.c
 void gpArmMousePins(struct GpArm* m);

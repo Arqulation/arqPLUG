@@ -9,7 +9,7 @@
 #include "gparm.h"
 #include "plug.h"
 
-enum { NONE = 0xFF, TOUCH = 4 };   // (no pin, and the first of the wirings with a touch panel)
+enum { NONE = 0xFF, TOUCH = 4 };   // (no pin, and the wiring with a touch panel)
 
 // Port n's pins: a held key's is at the level of the driven one it's joined to, or turned round if it's on its own
 static uint8_t portGet(const struct GpArm* m, unsigned n) {
@@ -26,12 +26,23 @@ static uint8_t portGet(const struct GpArm* m, unsigned n) {
 		}
 	}
 	// The touch panel of the pads is a grid: pins 0 to 5 across it from the left and 8 to 15 down it
-	if (m->pins->chip >= TOUCH && n == 1 && (m->buttons & PLUG_A) && (s->regs[4] >> m->cell[0] & 1) && !(driven >> m->cell[1] & 1)) {
+	if (m->pins->chip == TOUCH && n == 1 && (m->buttons & PLUG_A) && (s->regs[4] >> m->cell[0] & 1) && !(driven >> m->cell[1] & 1)) {
 		uint8_t const bit = (uint8_t) (1u << m->cell[1]);
 		v = (uint8_t) ((s->regs[0] >> m->cell[0] & 1) ? v | bit : v & ~bit);
 	}
 	if (m->pins->chip == 2 && !n && m->s.powerKey) v |= 1;   // any key switches this one on: held as it starts
 	return v;
+}
+
+// Register numbers 10, 20 and 30 hex on from a register's keep only, set and turn round its bits
+static void regSet(struct GpArmKeyPins* s, uint8_t v) {
+	uint8_t* const r = &s->regs[s->command & 15];
+	switch (s->command >> 4 & 3) {
+	case 0: *r = v; break;
+	case 1: *r &= v; break;
+	case 2: *r |= v; break;
+	default: *r ^= v; break;
+	}
 }
 
 static uint8_t regGet(const struct GpArm* m, uint8_t reg) {
@@ -55,7 +66,7 @@ uint8_t gpArmKeyPinsByte(struct GpArm* m, uint8_t out) {
 	}
 	s->bits = 0;
 	if (!(s->command & 0x80)) return regGet(m, s->command);
-	s->regs[s->command & 15] = out;
+	regSet(s, out);
 	return 0xFF;
 }
 
@@ -94,7 +105,7 @@ void gpArmKeyPinsLines(struct GpArm* m) {
 		if (s->bits == 8 && !(s->command & 0x80)) s->shift = regGet(m, s->command);
 	} else if (s->command & 0x80) {
 		s->shift = (uint8_t) (s->shift << 1 | data);
-		if (s->bits == 16) s->regs[s->command & 15] = s->shift;
+		if (s->bits == 16) regSet(s, s->shift);
 	} else {
 		s->out = s->shift >> (16 - s->bits) & 1;
 	}

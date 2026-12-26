@@ -736,7 +736,7 @@ SUMI = pins(3, 3, a="C10", b="C2", l="B11", r="B12")
 TABLET = pins(a="C5")   # (the pen on the panel)
 JAKKS = pins(a="A10", b="A11")
 PINS = {
-	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I15", select="I21"), "spicanot": pins(0, 5),
+	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I21", select="I15"), "spicanot": pins(0, 5),
 	"banpear": UPRIGHT, "banaquap": UPRIGHT,
 	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="F3", x="B15"), "pocketmp": pins(2, 2),
 	"displpc": KEYBOARD, "chiikpc": KEYBOARD, "doralpc": KEYBOARD, "saikyopc": KEYBOARD,

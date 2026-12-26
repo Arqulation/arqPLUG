@@ -42,7 +42,7 @@ static inline void tvIrqUpdate(struct GpArm* m) {
 	irqSet(m, 27, (m->s.tvIrq & m->s.tvIrqOn) != 0);
 }
 
-static void pinIrqUpdate(struct GpArm* m) {
+void gpArmPinIrqUpdate(struct GpArm* m) {
 	uint32_t const c = *regAt(m, 0xD0100020);
 	irqSet(m, 6, (c & c >> 6 & 3) != 0);
 }
@@ -614,7 +614,7 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
 		if (a == 0xC0000040 && m->nand && (!m->s.eeprom.out || !m->s.clock.out || !m->s.camera.out)) v &= ~m->busData;   // the settings chip, clock chip or camera holding the data line low
 		else if (a == 0xC0000040 && m->nand && (m->s.eeprom.phase || m->s.clock.phase || m->s.camera.phase) && !(*regAt(m, 0xC0000048) & m->busData)) v |= m->busData;
-		if (m->nand && (m->s.powerKey || (m->buttons & PLUG_START))) {   // the power key, low when held, on some boards:
+		if (m->nand && (m->s.powerKey || ((m->buttons & PLUG_START) && !(m->pins && m->pins->pin[10])))) {   // the power key, low when held, on some boards:
 			if (a == 0xC0000040) v &= ~0x400u;   // on port C
 			if (a == 0xC00000A0) v &= ~4u;       // on port F
 		}
@@ -644,6 +644,7 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 			}
 			if (m->pins->mouse) v = gpArmMouseRead(m, a >> 5 & 7, v, in);
 			if (m->pins->chip) v = gpArmKeyPinsRead(m, a >> 5 & 7, v, in);
+			if (m->pins->chip == 5) v = gpArmTouchRead(m, a >> 5 & 7, v);
 		}
 		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
 			v |= 0x1700;
@@ -819,7 +820,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	// clear)
 	if (a == 0xD0100020) {
 		*r = (v & ~0xC0u) | (*r & ~v & 0xC0);
-		pinIrqUpdate(m);
+		gpArmPinIrqUpdate(m);
 		return;
 	}
 	if (a == 0xD080007C) {   // its interrupt status: written 1 to clear
@@ -887,6 +888,10 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	}
 	if (m->pins && m->pins->mouse && a == 0xC0000024) gpArmMousePins(m);
 	if (m->pins && m->pins->chip >= 3 && a >= 0xC0000004 && a < 0xC0000100 && (a & 31) == 4) gpArmKeyPinsLines(m);
+	if (m->pins && m->pins->chip == 5 && (a == 0xC0000024 || a == 0xC0000028)) {
+		uint32_t const pins = *regAt(m, 0xC0000024) | ~*regAt(m, 0xC0000028);   // high unless driven low
+		gpArmTouchLines(m, pins & 0x20, pins & 0x40);
+	}
 	if (m->pins && m->pins->chip && m->pins->chip < 3 && !gpArmKeyPinsPicked(m)) m->s.keyPins.bits = 0;
 	if (a == 0xC0000044 || a == 0xC0000048) gpArmSensorPins(m, *regAt(m, 0xC0000044), *regAt(m, 0xC0000048));
 	if (a == 0xC0080008) {   // a byte out of the SPI port, its answer into the FIFO
@@ -1155,7 +1160,11 @@ void gpArmReset(struct GpArm* m) {
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	m->s.keyPins.idle++;
+	if (m->pins && m->pins->chip == 5) gpArmTouchFrame(m);
 	if (m->pins && m->pins->mouse) gpArmMouseMove(m, stick);
+	// (one unit's own limits, X along the long side: down the picture where that's upright)
+	m->touched[0] = (uint16_t) (142 + (stick[m->turned ? 1 : 0] + 32768) * 3860ll / 65536);
+	m->touched[1] = (uint16_t) (572 + (stick[m->turned ? 0 : 1] + 32768) * 3163ll / 65536);
 	m->cell[0] = (uint8_t) ((stick[0] + 32768) * 6 / 65536);
 	m->cell[1] = (uint8_t) ((stick[1] + 32768) * 8 / 65536);
 	const struct PlugPen* const p = m->pen;
@@ -1256,7 +1265,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 				tvIrqUpdate(m);
 				if (m->framePulse && (m->s.ppu[0x140 / 4] & 1)) {
 					*regAt(m, 0xD0100020) |= 0x40;
-					pinIrqUpdate(m);
+					gpArmPinIrqUpdate(m);
 				}
 			}
 		}

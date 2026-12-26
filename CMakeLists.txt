@@ -39,7 +39,7 @@ set(CORE_SOURCES
 	src/gparm/camera.c
 	src/gparm/nandecc.c
 	src/gparm/jpeg.c
-	src/gparm/keypins.c
+	src/gparm/keypins.c src/gparm/touch.c
 	src/gparm/mouse.c
 	src/gparm/panel.c
 	src/gparm/sdcard.c
