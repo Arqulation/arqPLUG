@@ -5,7 +5,7 @@
 
 // The sound unit at D0400000 is the SPG2xx's block with 32 channels (the GPL16250's layout), each
 // register in a 32-bit word: the block's own registers at +0xE00 (channels 16-31's copies 0x20 on),
-// the channels' at +0x1000 (0x40 apart) and their phase registers at +0x1800 (0x20 apart). It reads
+// the channels' at +0x1000 (0x40 apart) and their phase registers at +0x1800 (0x40 apart too). It reads
 // the SDRAM; channel register 0x0F holds the address bits above the 22 the others hold. It mixes at
 // 70312.5 Hz, as the SPG2xx's does, and the DAC's channels are added to its mix.
 
@@ -41,7 +41,7 @@ static int soundIndex(uint32_t o) {
 	o &= 0x1FFC;
 	if (o >= 0xE00 && o < 0x1000) return 0x400 + (int) ((o - 0xE00) / 4);
 	if (o >= 0x1000 && o < 0x1800) return (int) ((o - 0x1000) / 0x40 * 16 + (o & 0x3F) / 4);
-	if (o >= 0x1800) return 0x200 + (int) ((o - 0x1800) / 0x20 * 16 + (o & 0x1F) / 4);
+	if (o >= 0x1800) return 0x200 + (int) ((o - 0x1800) / 0x40 * 16 + (o & 0x3F) / 4);
 	return -1;
 }
 
