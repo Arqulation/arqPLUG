@@ -162,17 +162,17 @@ static inline void layerPixel(const struct GpArm* m, uint16_t* to, uint16_t c, u
 	}
 }
 
-// A YUYV pixel of a 16-bit layer onto the line: the frame buffer's format, or colour mode 3, which has the same
-// transparent colour, compared as the pixel's own 16 bits
-static void layerYuv(const struct GpArm* m, uint16_t* to, uint32_t row, unsigned x, uint32_t attr) {
+// A YUYV pixel of a 16-bit layer onto the line: colour mode 3, which has the same transparent
+// colour, compared as the pixel's own 16 bits
+static void layerYuv(const struct GpArm* m, uint16_t* to, uint32_t row, unsigned x) {
 	uint32_t const clear = reg(m, 0x1F4);
-	if ((attr & 3) == 3 && (clear & 0x1000000) && gfxHalf(m, row + 2 * x) == (clear & 0xFFFF)) return;
+	if ((clear & 0x1000000) && gfxHalf(m, row + 2 * x) == (clear & 0xFFFF)) return;
 	uint32_t const c = readYuv(m, row, x, 0);
 	*to = (uint16_t) ((c >> 19 & 31) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31));
 }
 
 // A layer of 16-bit pixels (control bit 7): its map entries are 32 bits, each the byte offset of a tile
-// from the segment, 0 for none if enable bit 1 is set. The pixels are in the frame buffer's format, YUYV or else 5 bits a channel
+// from the segment, 0 for none if enable bit 1 is set. The pixels are YUYV in colour mode 3
 static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32_t attr) {
 	uint32_t const xpos = reg(m, layerX[layer]), ypos = reg(m, layerX[layer] + 4);
 	uint32_t const numbers = reg(m, layerAttr[layer] + 8), segment = reg(m, layerSegment[layer]);
@@ -180,7 +180,7 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 	unsigned const wide = 512u << (size / 2), high = 256u << ((size + 1) / 2);
 	unsigned const tileW = 8u << (attr >> 4 & 3), tileH = 8u << (attr >> 6 & 3), across = wide / tileW;
 	unsigned const y = (line + ypos) & (high - 1);
-	bool const yuv = yuvBuffer(m) || (attr & 3) == 3;
+	bool const yuv = (attr & 3) == 3;
 	for (unsigned x = 0; x < m->lineWidth; x++) {
 		unsigned const px = (x + xpos) & (wide - 1);
 		uint32_t const entry = numbers + 4 * (px / tileW + across * (y / tileH));
@@ -192,7 +192,7 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 		}
 		uint32_t const row = segment + tile + (y % tileH) * tileW * 2;
 		if (yuv) {
-			layerYuv(m, &m->line[x], row, px % tileW, attr);
+			layerYuv(m, &m->line[x], row, px % tileW);
 		} else {
 			layerPixel(m, &m->line[x], gfxHalf(m, row + 2 * (px % tileW)), attr);
 		}
@@ -216,12 +216,12 @@ static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer, uint
 		return;
 	}
 	uint32_t const row = reg(m, layerSegment[layer]) + y * m->lineWidth * 2;
-	bool const yuv = yuvBuffer(m) || (attr & 3) == 3;
+	bool const yuv = (attr & 3) == 3;
 	for (unsigned x = 0; x < m->lineWidth; x++) {
 		unsigned const px = (x + xpos) & 0x3FF;
 		if (px >= m->lineWidth) continue;
 		if (yuv) {
-			layerYuv(m, &m->line[x], row, px, attr);
+			layerYuv(m, &m->line[x], row, px);
 		} else {
 			layerPixel(m, &m->line[x], gfxHalf(m, row + 2 * px), attr);
 		}
