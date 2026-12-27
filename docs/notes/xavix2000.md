@@ -477,6 +477,8 @@ Everything else on the low bus is as on the original chip.
   - sprite mode 7 multiplies a 24-bit value by 8.
 - **Address bit 24 set**, on a board that has a second ROM: read the second ROM at
   `address & 0x7fffff`. Otherwise read normally, through the video read rules on the low 24 bits.
+- **The drawing board** has its ROM's upper half (file `0x400000`–`0x7fffff`, which its RAM hides in the
+  24-bit map) at pixel addresses `0x1800000`–`0x1bfffff`. Its title and notices are there, as tiles in mode `0x07`.
 - **Address bit 25 set:** MAME clears bits 25 and up, then XORs the address with `0x600000`
   before the bit-24 test. A fitness-mat board needs this for its title scroller. It is a
   pattern-fit hack; MAME guesses that ROM beyond 24 bits may appear in a shuffled order

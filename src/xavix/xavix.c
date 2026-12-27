@@ -895,6 +895,10 @@ uint8_t xavPixelRead(const struct Xavix* m, uint32_t address) {
 		if (address >> 25) {
 			address = (address & 0x1FFFFFF) ^ 0x600000;
 		}
+		// The drawing board's RAM hides its ROM's upper half; the pixel bus has that half at 0x1800000
+		if (m->flash && (address & 0x1C00000) == 0x1800000) {
+			return m->rom[(0x400000 | (address & 0x3FFFFF)) & m->romMask];
+		}
 		if ((address & 0x1000000) && m->extra) {
 			uint32_t const at = address & 0x7FFFFF;
 			return at < m->extraMask ? m->extra[at] : 0;

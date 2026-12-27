@@ -111,7 +111,7 @@ static void drawLayer(struct Xavix* m, uint32_t* row, unsigned which, unsigned l
 	unsigned const mapY = (line + r[5]) & 255;
 	unsigned const ty = mapY % th;
 	bool const header = (mode & 0x10) != 0;
-	bool const wide = mode == 0x04 || mode == 0x14;
+	bool const wide = mode == 0x04 || mode == 0x07 || mode == 0x14;
 	for (unsigned col = 0; col < cols; col++) {
 		unsigned const k = (mapY / th) * cols + col;
 		uint32_t tile = r[0] ? xavVideoRead(m, (uint16_t) ((r[0] << 8) + k)) : 0;
@@ -142,7 +142,7 @@ static void drawLayer(struct Xavix* m, uint32_t* row, unsigned which, unsigned l
 				b = xavVideoRead(m, address++ & 0xFFFFFF);
 			}
 		} else if (wide) {
-			address = tile;
+			address = mode == 0x07 ? tile * 8 : tile;
 		} else if (mode & 2) {
 			address = mode & 1 ? segment(m, tile >> 12 & 15) + (tile & 0xFFF) : segment(m, tile >> 13 & 7) + (tile & 0x1FFF) * 8;
 		} else if (mode == 0x0D && m->generation == 2) {

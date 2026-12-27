@@ -531,6 +531,7 @@ Size field (reg 3 bits 5-4). The map is always 256 × 256 pixels:
 | `0x02` | 16-bit | **8-byte steps**: segment = bits 15-13, address = segment + (bits 12-0) × 8 |
 | `0x03` | 16-bit | **Byte offset**: segment = bits 15-12, address = segment + bits 11-0. One program uses it, in one dialog box. |
 | `0x04` | 24-bit (reg 2 = high byte) | The tile number **is** the 24-bit address |
+| `0x07` | 24-bit (reg 2 = high byte) | Tile number × 8, as for the sprites. The drawing board's map steps by 20 for each 16×16 tile of 5 bits. |
 | `0x08` | 8-bit, plus an attribute byte | Tile-based |
 | `0x09` | 16-bit, plus an attribute byte | Tile-based |
 | `0x0a` | 16-bit, plus an attribute byte | 8-byte steps, as `0x02` |
