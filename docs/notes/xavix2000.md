@@ -770,6 +770,13 @@ Count check: 2 + 1 + 3 + 1 + 10 + 3 + 8 + 1 + 2 + 11 + 1 + 1 + 4 + 1 + 1 = 50.
 
 A second 2 MB ROM is dumped but not mapped ("banked or extended video bus?") **(uncertain)**.
 
+Found from its program, and how arqPLUG has it:
+
+- That second ROM is flash at `0xc00000`–`0xdfffff`, which the plotter writes. `0xe00000` up is the low half's mirror again:
+  the program fades its palette through the RAM at `0xe1fc00`.
+- Eight buttons, high when pressed: extra port 0 bits 4, 6 and 7 and extra port 1 bits 0 to 4.
+- The pen is a mouse on `0x7b10` and `0x7b11`, cleared by writing 0. A pixel is 16 steps, and the second axis counts upwards.
+
 **In arqPLUG:** every reader, the bitmap layer included, goes through the board's external bus,
 so it sees the external RAM and the ROM window. MAME's bitmap fetch still reads ROM directly even
 on these boards; the pictures come out the same. The mouse axes rest at `(0 ^ 0x7f) + 1 = 0x80`

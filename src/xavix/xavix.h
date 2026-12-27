@@ -98,6 +98,7 @@ struct XavState {
 	struct I2cMem clock35;    // a clock chip on extra port 1 (S-35390A)
 	uint32_t clockFrames;   // towards its next second
 	uint8_t flashStep, flashCommand; // the drawing board's flash: how far a command is in, and the one set up
+	int8_t penMoved[2];               // the drawing board's pen: how far it moved since the program last cleared the axes
 	uint8_t romBank;        // the PC-style boards: extra port 2 bit 2 turns 5-6 MB onto the ROM's 7-8 MB
 	uint8_t pltMode, pltHas, pltByte; // the plotter: pixels per write less one, and the byte it is filling
 	uint32_t pltAddress;    // the plotter's bit address

@@ -166,7 +166,7 @@ static inline void extWrite(struct Xavix* m, uint32_t a, uint8_t v) {
 // The whole 16 MB: banks from 0x80 are the same bus without the chip's own registers over it. The drawing board
 // has its flash at 12 MB
 static inline uint8_t busRead(const struct Xavix* m, uint32_t a) {
-	if (m->flash && (a & 0xC00000) == 0xC00000) {
+	if (m->flash && (a & 0xE00000) == 0xC00000) {
 		return m->flash[a & (XAV_FLASH - 1)];
 	}
 	return extRead(m, a & 0x7FFFFF);
@@ -189,7 +189,7 @@ static inline uint8_t bankRead(struct Xavix* m, uint8_t b, uint16_t a) {
 	if (b < 0x80 && a < 0x8000) {
 		return lowRead(m, a);
 	}
-	if (m->flash && b >= 0xC0) {
+	if (m->flash && b >= 0xC0 && b < 0xE0) {
 		return busRead(m, (uint32_t) b << 16 | a);
 	}
 	uint32_t const at = ((uint32_t) b << 16 | a) & 0x7FFFFF;
@@ -511,6 +511,15 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 			input |= (uint8_t) (m->s.clock35.out << 7);
 		}
 	}
+	if (m->drawing) {
+		static const uint16_t keys[3][8] = {
+			{ 0, 0, 0, 0, 0x10, 0, 0x80, 0x20 }, // A, Y, B
+			{ 0x40, 0x08, 0x01, 0x02, 0x04 },    // X, right, up, down, left
+		};
+		for (unsigned i = 0; i < 8; i++) {
+			input |= (uint8_t) ((m->buttons & keys[n][i] ? 1u : 0u) << i);
+		}
+	}
 	if (n == 1 && m->sensorExtraBits) {
 		input = (uint8_t) ((input & ~m->sensorExtraBits) | (sensorNoise(m) & m->sensorExtraBits));
 	}
@@ -744,7 +753,7 @@ static void palPortWrite(uint8_t* pal, unsigned n, unsigned field, uint8_t v) {
 // The drawing board's 16 Mbit flash, in words. The plotter writes it, a word's low byte first. It
 // takes AMD's commands, and the program polls bit 7 of what it reads for the end of an erase or write, which here is at once
 static bool flashAt(const struct Xavix* m, uint32_t bitAddress) {
-	return m->flash && (bitAddress >> 3 & 0xC00000) == 0xC00000;
+	return m->flash && (bitAddress >> 3 & 0xE00000) == 0xC00000;
 }
 
 static uint8_t plotRead(struct Xavix* m) {
@@ -977,7 +986,7 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	case 0x7A80: return s->eventEnable;
 	case 0x7A81: return s->eventStatus;
 	case 0x7B00: case 0x7B01: return m->mouseRest[a & 1];
-	case 0x7B10: case 0x7B11: return m->mouseRest[2 + (a & 1)];
+	case 0x7B10: case 0x7B11: return m->drawing ? (uint8_t) s->penMoved[a & 1] : m->mouseRest[2 + (a & 1)];
 	case 0x7B80: return s->adc;
 	// Conversions finish at once, so bit 7, which programs wait on after starting one, reads done
 	case 0x7B81: return (uint8_t) (s->adcControl | 0x80);
@@ -1088,6 +1097,7 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 	case 0x7A20: case 0x7A21: case 0x7A22: s->xioOut[a & 3] = v; xioLines(m); break;
 	case 0x7A80: s->eventEnable = v; updateIrq(m); break;
 	case 0x7A81: s->eventStatus &= (uint8_t) ~v; updateIrq(m); break;
+	case 0x7B10: case 0x7B11: s->penMoved[a & 1] = 0; break;
 	case 0x7B81:
 		s->adcControl = v;
 		// Nothing is wired to the channels yet but the battery, which reads full
@@ -1913,6 +1923,13 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 	if (m->clockChip && ++s->clockFrames >= 60) {
 		s->clockFrames = 0;
 		clockSecond(m);
+	}
+	if (m->drawing) {
+		// The stick is the pen, up to three pixels of 16 steps a frame; its second axis counts upwards
+		for (unsigned i = 0; i < 2; i++) {
+			int const step = m->stick[i] * 48 / 32767, at = s->penMoved[i] + (i ? -step : step);
+			s->penMoved[i] = (int8_t) (at < -127 ? -127 : at > 127 ? 127 : at);
+		}
 	}
 	uint32_t const lineCycles = (uint32_t) (clock / fps / XAV_LINES + 0.5);
 	for (unsigned line = 0; line < XAV_LINES; line++) {
