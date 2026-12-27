@@ -86,3 +86,11 @@ the wirings in a table.
 - The scaler's output FIFO and its RGB1555 output with a transparent colour.
 - The camera interface's cut region, blue screen and motion detection.
 - Saves of their own: progress is kept only in save states.
+
+## Maths unit (`0xF6004000`)
+
+- The programs use only its divider: `+0xA0` by `+0xA4`, the quotient at `+0xAC` and what is left at `+0xB0`.
+- `+0xA8` is the format: 4 for a signed quotient with 16 fraction bits, 6 and 7 for whole numbers. That 7 is the
+  unsigned one is a guess, and so is the largest number for a division by 0.
+- Menus and activities time their animations with it, so without it they wait for good.
+- The registers before it hold two matrices and two vectors. No program here uses them, so they do nothing.

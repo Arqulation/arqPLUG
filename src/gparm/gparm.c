@@ -589,7 +589,19 @@ static unsigned keyCode(uint16_t held) {
 	return found;
 }
 
+// The maths unit's divider: 0xF60040A0 by 0xF60040A4, the quotient at 0xF60040AC and what is left at 0xF60040B0. The
+// format at 0xF60040A8 is 4 for a signed quotient with 16 fraction bits, and 6 or 7 for whole numbers, signed or
+// not. Nothing says what dividing by 0 gives; the largest number lets the programs' clamps work
+static uint32_t divided(struct GpArm* m, bool rest) {
+	uint32_t const a = *regAt(m, 0xF60040A0), b = *regAt(m, 0xF60040A4), format = *regAt(m, 0xF60040A8);
+	bool const whole = format & 2, plain = format & 1;
+	int64_t const n = (plain ? (int64_t) a : (int32_t) a) * (whole ? 1 : 65536), d = plain ? (int64_t) b : (int32_t) b;
+	if (!d) return rest ? a : n < 0 ? 0x80000000u : 0x7FFFFFFFu;
+	return (uint32_t) (rest ? n % d : n / d);
+}
+
 static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
+	if (a == 0xF60040AC || a == 0xF60040B0) return divided(m, a == 0xF60040B0);
 	if ((a & 0xFFFFE000) == 0xD0400000) return gpArmSoundGet(m, a & 0x1FFF);
 	if ((a & 0xFFFF8000) == 0xD0500000) {
 		uint32_t const v = ppuRead(m, a) >> ((a & 3) * 8);
