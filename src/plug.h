@@ -60,6 +60,7 @@ struct Z80tv;
 struct Trk;
 struct GpArm;
 struct Monkey;
+struct Titan;
 
 struct Plug {
 	struct PlugGame game;
@@ -77,6 +78,7 @@ struct Plug {
 	struct Trk* trk;
 	struct GpArm* gparm;
 	struct Monkey* monkey;
+	struct Titan* titan;
 	uint8_t* bootRom; // a GPL16250 NAND board's boot ROM, from its own archive
 	// The buttons held, for the next frame (the bits above), and the left stick: -32768 to 32767,
 	// right and down positive

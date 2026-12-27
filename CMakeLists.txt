@@ -36,6 +36,7 @@ set(CORE_SOURCES
 	src/z80tv/z80tv.c
 	src/trkfldch/trkfldch.c
 	src/monkey/monkey.c
+	src/titan/titan.c
 	src/gparm/gparm.c
 	src/gparm/camera.c
 	src/gparm/nandecc.c

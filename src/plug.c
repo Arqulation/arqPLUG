@@ -14,6 +14,7 @@
 #include "z80tv/z80tv.h"
 #include "trkfldch/trkfldch.h"
 #include "monkey/monkey.h"
+#include "titan/titan.h"
 #include "gparm/gparm.h"
 
 #include <stdio.h>
@@ -287,6 +288,23 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = 60.0;
+	} else if (p->family == PLUG_FAMILY_OTHER && p->game.set->machine == plugNameCrc("titan_soc", 9)) {
+		struct PlugRegionData const* const serial = &p->game.region[PLUG_R_SERIAL];
+		struct PlugRegionData const* const rom = serial->size ? serial : &p->game.region[PLUG_R_FLASH];
+		if (rom->size < 0x10000) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		p->titan = malloc(sizeof *p->titan);
+		if (!p->titan || !titanInit(p->titan, rom->data, rom->size, serial->size ? 16 << 20 : 2 << 20)) {
+			free(p->titan);
+			p->titan = NULL;
+			return loadFail(p, "out of memory");
+		}
+		if (serial->size) {
+			titanNand(p->titan, p->game.region[PLUG_R_FLASH].data, p->game.region[PLUG_R_FLASH].size);
+		}
+		p->keyboard = true;
+		p->fps = 60.0;
 	} else if (p->family == PLUG_FAMILY_GPARM) {
 		struct PlugRegionData const* const spi = &p->game.region[PLUG_R_SPI];
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
@@ -356,6 +374,9 @@ void plugUnload(struct Plug* p) {
 	if (p->monkey) monkeyFree(p->monkey);
 	free(p->monkey);
 	p->monkey = NULL;
+	if (p->titan) titanFree(p->titan);
+	free(p->titan);
+	p->titan = NULL;
 	free(p->trk);
 	p->trk = NULL;
 	if (p->gparm) {
@@ -406,6 +427,11 @@ void plugReset(struct Plug* p) {
 		monkeyReset(p->monkey);
 		p->width = p->monkey->width;
 		p->height = p->monkey->height;
+	}
+	if (p->titan) {
+		titanReset(p->titan);
+		p->width = TITAN_WIDTH;
+		p->height = TITAN_HEIGHT;
 	}
 	if (p->ztv) {
 		z80tvReset(p->ztv);
@@ -504,6 +530,13 @@ void plugRunFrame(struct Plug* p) {
 		p->frame++;
 		return;
 	}
+	if (p->titan) {
+		p->titan->buttons = p->buttons;
+		p->titan->typed = p->typed;
+		p->soundFrames = titanRunFrame(p->titan, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->frame++;
+		return;
+	}
 	if (p->ztv) {
 		z80tvButtons(p->ztv, p->buttons);
 		p->soundFrames = z80tvRunFrame(p->ztv, p->picture, p->sound, PLUG_SOUND_FRAMES);
@@ -593,6 +626,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = p->monkey->sdramSize;
 		return p->monkey->sdram;
 	}
+	if (p->titan && which != PLUG_MEMORY_SAVE) {
+		*size = p->titan->sdramSize;
+		return p->titan->sdram;
+	}
 	if (p->trk && which != PLUG_MEMORY_SAVE) {
 		*size = sizeof p->trk->s.ram;
 		return p->trk->s.ram;
@@ -627,7 +664,8 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
-	       (p->trk ? sizeof p->trk->s : 0) + (p->monkey ? sizeof p->monkey->s + p->monkey->sdramSize + MONKEY_VRAM : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
+	       (p->trk ? sizeof p->trk->s : 0) + (p->monkey ? sizeof p->monkey->s + p->monkey->sdramSize + MONKEY_VRAM : 0) +
+	       (p->titan ? sizeof p->titan->s + p->titan->sdramSize : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
 	                                                                    + (p->gparm->card ? sizeof *p->gparm->card : 0) : 0);
 }
 
@@ -684,6 +722,10 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 		memcpy(data + STATE_SIZE, &p->monkey->s, sizeof p->monkey->s);
 		memcpy(data + STATE_SIZE + sizeof p->monkey->s, p->monkey->sdram, p->monkey->sdramSize);
 		memcpy(data + STATE_SIZE + sizeof p->monkey->s + p->monkey->sdramSize, p->monkey->vram, MONKEY_VRAM);
+	}
+	if (p->titan) {
+		memcpy(data + STATE_SIZE, &p->titan->s, sizeof p->titan->s);
+		memcpy(data + STATE_SIZE + sizeof p->titan->s, p->titan->sdram, p->titan->sdramSize);
 	}
 	if (p->trk) {
 		memcpy(data + STATE_SIZE, &p->trk->s, sizeof p->trk->s);
@@ -765,6 +807,11 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 		memcpy(p->monkey->sdram, data + STATE_SIZE + sizeof p->monkey->s, p->monkey->sdramSize);
 		memcpy(p->monkey->vram, data + STATE_SIZE + sizeof p->monkey->s + p->monkey->sdramSize, MONKEY_VRAM);
 		monkeyLoaded(p->monkey);
+	}
+	if (p->titan) {
+		memcpy(&p->titan->s, data + STATE_SIZE, sizeof p->titan->s);
+		memcpy(p->titan->sdram, data + STATE_SIZE + sizeof p->titan->s, p->titan->sdramSize);
+		titanLoaded(p->titan);
 	}
 	if (p->trk) {
 		memcpy(&p->trk->s, data + STATE_SIZE, sizeof p->trk->s);
