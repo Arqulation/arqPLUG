@@ -52,8 +52,8 @@ static uint8_t regGet(const struct GpArm* m, uint8_t reg) {
 
 bool gpArmKeyPinsPicked(struct GpArm* m) {
 	unsigned const chip = m->pins ? m->pins->chip : 0;
-	if (chip != 1 && chip != 2) return false;
-	uint32_t const port = chip == 1 ? 0xC0000020 : 0xC0000040, pin = chip == 1 ? 0x100 : 0x400;
+	if (chip != 1 && chip != 2 && chip != 7) return false;
+	uint32_t const port = chip == 1 ? 0xC0000020 : chip == 2 ? 0xC0000040 : 0xC00000A0, pin = chip == 1 ? 0x100 : chip == 2 ? 0x400 : 0x20;
 	return ~*gpArmReg(m, port + 4) & *gpArmReg(m, port + 8) & pin;   // driven low
 }
 
@@ -114,7 +114,7 @@ void gpArmKeyPinsLines(struct GpArm* m) {
 // What the pins of a port read, v being the rest of them and in those the port doesn't drive
 uint32_t gpArmKeyPinsRead(const struct GpArm* m, unsigned port, uint32_t v, uint32_t in) {
 	const struct GpArmKeyPins* const s = &m->s.keyPins;
-	if (m->pins->chip < 3 || s->bits <= 8 || (s->command & 0x80)) return v;
+	if (m->pins->chip < 3 || m->pins->chip > 5 || s->bits <= 8 || (s->command & 0x80)) return v;
 	unsigned const pin = wirings[m->pins->chip - 3].out;
 	return pin / 16 == port && (in >> pin % 16 & 1) ? (v & ~(1u << pin % 16)) | (uint32_t) s->out << pin % 16 : v;
 }

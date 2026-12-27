@@ -738,7 +738,8 @@ TABLET = pins(a="C5")   # (the pen on the panel)
 JAKKS = pins(a="A10", b="A11")
 PINS = {
 	"smatomo": pins(0, 6),
-	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I21", select="I15"), "spicanot": pins(0, 5),
+	"disbestf": pins(0, 7, a="I8/I0", b="I9/I0", x="I10/I0", y="I11/I0"),
+	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segcarsh": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I21", select="I15"), "spicanot": pins(0, 5),
 	"banpear": UPRIGHT, "banaquap": UPRIGHT,
 	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="B11/G6"), "pocketmp": pins(2, 2, up="I1/I15", down="I3/I15", left="I0/I15", right="I4/I15"),
 	"displpc": KEYBOARD, "chiikpc": KEYBOARD, "doralpc": KEYBOARD, "saikyopc": KEYBOARD,
@@ -776,7 +777,7 @@ TOUCH_CHIPS = {"jakks_tvtouch_state"}
 # if it never ran before that. One board has the bus's two lines the other way round (2048)
 CLOCK_CHIPS = {"pokepeac": 1024 + 2048, "rotom2": 1024}
 # Those that try an SD card for minutes before they start, and get a blank one
-CARDS = {"jpad", "jpaddp", "segdis16", "smatomo"}
+CARDS = {"jpad", "jpaddp", "segcarsh", "segdis16", "smatomo"}
 # Those whose program asks a lock chip at its start
 LOCKED = {"arcadege"}
 # Those whose panel tells of each frame on an interrupt pin
@@ -788,7 +789,7 @@ CELLS = {"banpear"}
 # Those held upright with the picture turned the other way
 ON_THE_OTHER = {"banpear", "banaquap"}
 # Those held upright whose screen is mounted on its side
-ON_THEIR_SIDE = {"anpncp17", "jpad", "jpaddp", "segdis16", "smatomo"}
+ON_THEIR_SIDE = {"anpncp17", "jpad", "jpaddp", "segcarsh", "segdis16", "smatomo"}
 
 # Boards where an edge on one pin starts square waves on others (docs/notes/pulse.md), by set or MAME
 # state class: the port (0-2), the starting pin, 1 if it starts on a falling edge, then each wave's pin and

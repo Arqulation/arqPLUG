@@ -900,7 +900,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		uint32_t const pins = *regAt(m, 0xC0000024) | ~*regAt(m, 0xC0000028);   // high unless driven low
 		gpArmTouchLines(m, pins & 0x20, pins & 0x40);
 	}
-	if (m->pins && m->pins->chip && m->pins->chip < 3 && !gpArmKeyPinsPicked(m)) m->s.keyPins.bits = 0;
+	if (m->pins && ((m->pins->chip && m->pins->chip < 3) || m->pins->chip == 7) && !gpArmKeyPinsPicked(m)) m->s.keyPins.bits = 0;
 	if (a == 0xC0000044 || a == 0xC0000048) gpArmSensorPins(m, *regAt(m, 0xC0000044), *regAt(m, 0xC0000048));
 	if (a == 0xC0080008) {   // a byte out of the SPI port, its answer into the FIFO
 		uint8_t const in = gpArmKeyPinsPicked(m) ? gpArmKeyPinsByte(m, (uint8_t) v) : spiByte(m, (uint8_t) v);
@@ -1140,6 +1140,15 @@ void gpArmReset(struct GpArm* m) {
 	} else if (m->spi && m->spiSize > 0x80) {
 		uint32_t const n = m->spiSize - 0x80 < GPARM_SDRAM ? m->spiSize - 0x80 : GPARM_SDRAM;
 		memcpy(m->sdram, m->spi + 0x80, n);
+		// The header sets the memory up: the SDRAM controller's registers from D0200040 on, two to a word from
+		// 0x1C (the first one's low three bits are the size, which a first stage reads back), then up to 11
+		// registers and their values, to an address of 0
+		if (!memcmp(m->spi, "PGps", 4)) {
+			uint32_t w[32];
+			for (unsigned i = 0; i < 32; i++) w[i] = m->spi[4 * i] | m->spi[4 * i + 1] << 8 | m->spi[4 * i + 2] << 16 | (uint32_t) m->spi[4 * i + 3] << 24;
+			for (unsigned i = 0; i < 5; i++) *regAt(m, 0xD0200040 + 4 * i) = i & 1 ? w[7 + i / 2] >> 16 : w[7 + i / 2] & 0xFFFF;
+			for (unsigned i = 10; i + 1 < 32 && (w[i] >> 28 == 0xC || w[i] >> 28 == 0xD); i += 2) *regAt(m, w[i]) = w[i + 1];
+		}
 	} else if (m->nand) {
 		// A NAND board: the first block of the first 64 to begin with the ARM vectors (ldr pc, [pc, #24]),
 		// the first stage, copied without its spare bytes to 0 as the boot ROM would; the stage reads the

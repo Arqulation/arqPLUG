@@ -46,6 +46,10 @@ code and from the register names in GeneralPlus's published driver headers. Each
 The programs work these chips' pins by hand, or through the SPI port; which pins differs by board, and both files have
 the wirings in a table.
 
+- An SPI flash that begins `PGps` has the memory's settings in its header, which the boot ROM puts in place: the SDRAM
+  controller's registers from `D0200040` on, two to a word from `0x1C` (the low three bits of the first are the size: 0 is
+  2 MB, 1 is 8, 2 is 16, 3 is 32), then from `0x28` up to 11 registers and their values, to an address of 0. One first
+  stage reads the size back to place its tables, and unpacks its program over them if it finds 2 MB.
 - The pin expander has three ports of eight pins. A byte goes out first, bit 7 set to write a register, then the
   register's byte. Registers: 0-2 what the ports drive, 4-6 which pins are outputs, 8-10 which of the rest are pulled
   up (the others are pulled down), 12-14 what the pins read. Numbers 16, 32 and 48 on from
