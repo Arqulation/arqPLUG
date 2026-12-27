@@ -610,7 +610,7 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 	if (p->vt) {
 		if (which == PLUG_MEMORY_SAVE) {
 			*size = p->vt->eeprom;
-			return p->vt->eeprom ? p->vt->s.eeprom.data : NULL;
+			return p->vt->eeprom > I2CMEM_MAX ? p->vt->s.eeprom64.data : p->vt->eeprom ? p->vt->s.eeprom.data : NULL;
 		}
 		*size = sizeof p->vt->s.ram;
 		return p->vt->s.ram;

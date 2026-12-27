@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../i2cmem.h"
+#include "../i2cmem64.h"
 #include "../sets.h"
 
 #include "../../arqulators/cpu/m6502/m6502.h"
@@ -52,6 +53,7 @@ struct VtState {
 	unsigned line;
 	uint64_t cycles, scycles; // each CPU's cycles since power on
 	struct I2cMem eeprom;
+	struct I2cMem64 eeprom64;   // the keyboard toys' 24C64, in place of the one above
 	uint8_t boardRam[0x20000];
 	uint32_t random;
 	double soundTick; // the sound CPU's cycle the next sample is taken at

@@ -63,9 +63,9 @@ static void board(struct Vt1682* m, uint32_t machine, uint32_t init) {
 	m->inputs = intec ? IN_MUX : sports ? IN_SERIAL : !strcmp(name, "mx10") ? IN_UIOB : IN_UIOA;
 	m->bankBoard = !strcmp(name, "intech_interact_bank") ? 1 : !strcmp(name, "mx10") ? 2 : 0;
 	m->boardRamOn = !strcmp(name, "gm235upc");
-	m->eeprom = !strcmp(name, "vt1682_24c02") ? 256 : 0; // the keyboard toys' 24C64 isn't modelled
+	m->eeprom = !strcmp(name, "vt1682_24c02") ? 256 : !strcmp(name, "anpncpc") ? I2CMEM64_MAX : 0;
 	m->eepromSda = 2;
-	m->eepromScl = 3;
+	m->eepromScl = m->eeprom > I2CMEM_MAX ? 1 : 3;
 	m->scpuStack = !strcmp(name, "anpncpc") ? 0xF3 : !strcmp(name, "mx10") ? 0xE7 : -1;
 	m->scpuP = !strcmp(name, "mx10") ? 0x06 : -1;
 	double const crystal = m->pal ? 26601712.0 : 21477272.0;
@@ -290,7 +290,7 @@ static uint8_t iofRead(struct Vt1682* m) {
 	uint8_t v = (uint8_t) ((m->s.iofOut & outputs) | (~outputs & 15));
 	if (m->eeprom) {
 		bool const sdaMaster = !(outputs >> m->eepromSda & 1) || (m->s.iofOut >> m->eepromSda & 1);
-		v = (uint8_t) ((v & ~(1 << m->eepromSda)) | ((sdaMaster && m->s.eeprom.out) << m->eepromSda));
+		v = (uint8_t) ((v & ~(1 << m->eepromSda)) | ((sdaMaster && (m->eeprom > I2CMEM_MAX ? m->s.eeprom64.out : m->s.eeprom.out)) << m->eepromSda));
 		v |= (uint8_t) (1 << m->eepromScl);
 	}
 	return v;
@@ -303,7 +303,13 @@ static void iofLines(struct Vt1682* m) {
 	uint8_t const outputs = m->s.sys[0x1E] & 15;
 	bool const sda = !(outputs >> m->eepromSda & 1) || (m->s.iofOut >> m->eepromSda & 1);
 	bool const scl = !(outputs >> m->eepromScl & 1) || (m->s.iofOut >> m->eepromScl & 1);
-	i2cMemLines(&m->s.eeprom, scl, sda);
+	if (m->eeprom > I2CMEM_MAX) {
+		// The chip holds the line low through its acknowledgement, where the program lets go of it and takes
+		// it back with the clock high
+		i2cMem64Lines(&m->s.eeprom64, scl, sda && m->s.eeprom64.out);
+	} else {
+		i2cMemLines(&m->s.eeprom, scl, sda);
+	}
 }
 
 static uint8_t uioARead(struct Vt1682* m) {
@@ -350,7 +356,7 @@ static uint8_t regRead(struct Vt1682* m, uint16_t a) {
 	case 0x13: return m->s.pb[7];
 	case 0x18: return (uint8_t) ((m->s.pb[10] & 15) | m->s.pb[11] << 4);
 	case 0x1D: return 0;
-	case 0x1E: return 0; // the ADC: nothing is wired to it
+	case 0x1E: return m->eeprom > I2CMEM_MAX ? 0xFF : 0; // the ADC: the keyboard toys' batteries, full; nothing is wired to it elsewhere
 	case 0x27: return 0; // DMA is never busy
 	case 0x29: return uioARead(m);
 	case 0x2A:
@@ -779,10 +785,12 @@ void vtButtons(struct Vt1682* m, uint16_t buttons) {
 
 void vtReset(struct Vt1682* m) {
 	struct I2cMem const eeprom = m->s.eeprom;
+	struct I2cMem64 const eeprom64 = m->s.eeprom64;
 	uint8_t boardRam[sizeof m->s.boardRam];
 	memcpy(boardRam, m->s.boardRam, sizeof boardRam);
 	memset(&m->s, 0, sizeof m->s);
 	m->s.eeprom = eeprom;
+	m->s.eeprom64 = eeprom64;
 	memcpy(m->s.boardRam, boardRam, sizeof boardRam);
 	m->s.pb[0] = 0x3F;
 	m->s.scpuReset = true;
@@ -796,6 +804,7 @@ void vtLoaded(struct Vt1682* m) {
 	vtMainLoaded(&m->s.cpu);
 	vtSoundLoaded(&m->s.scpu);
 	i2cMemLoaded(&m->s.eeprom);
+	i2cMem64Loaded(&m->s.eeprom64);
 	// The next sample is never far from the sound CPU's clock: a crafted state's is brought back to it
 	double const ahead = m->s.soundTick - (double) m->s.scycles;
 	if (!(ahead > -4 * m->soundStep && ahead < 4 * m->soundStep)) {
@@ -833,9 +842,13 @@ bool vtInit(struct Vt1682* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	}
 	m->rom = rom;
 	m->soundStep = m->soundClock / 48000.0;
-	i2cMemReset(&m->s.eeprom, m->eeprom ? m->eeprom : 256);
+	i2cMemReset(&m->s.eeprom, m->eeprom && m->eeprom <= I2CMEM_MAX ? m->eeprom : 256);
+	i2cMem64Reset(&m->s.eeprom64, I2CMEM64_MAX);
+	memset(m->s.eeprom64.data, 0xFF, sizeof m->s.eeprom64.data);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);
-	if (eeprom && eepromSize) {
+	if (m->eeprom > I2CMEM_MAX && eeprom) {
+		memcpy(m->s.eeprom64.data, eeprom, eepromSize < I2CMEM64_MAX ? eepromSize : I2CMEM64_MAX);
+	} else if (eeprom && eepromSize) {
 		memcpy(m->s.eeprom.data, eeprom, eepromSize < I2CMEM_MAX ? eepromSize : I2CMEM_MAX);
 	}
 	vtReset(m);
