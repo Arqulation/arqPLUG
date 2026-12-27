@@ -13,6 +13,7 @@
 #include "vt1682/vt1682.h"
 #include "z80tv/z80tv.h"
 #include "trkfldch/trkfldch.h"
+#include "monkey/monkey.h"
 #include "gparm/gparm.h"
 
 #include <stdio.h>
@@ -265,6 +266,27 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = 60.0;
+	} else if (p->family == PLUG_FAMILY_OTHER && (p->game.set->machine == plugNameCrc("myaatari", 8) ||
+	                                              p->game.set->machine == plugNameCrc("mk3b_soc", 8))) {
+		struct PlugRegionData const* const nor = &p->game.region[PLUG_R_NORFLASH];
+		struct PlugRegionData const* const rom = nor->size ? nor : &p->game.region[PLUG_R_MAINCPU];
+		if (rom->size < 0x10000) {
+			return loadFail(p, "the set has no program ROM");
+		}
+		static struct { char const* set; enum MonkeyPads pads; } const units[] = {
+			{ "kuniotv", MONKEY_PADS_SERIAL }, { "rs70_648", MONKEY_PADS_MEGA }, { "myaatari", MONKEY_PADS_WIRED }, { "afbp4", MONKEY_PADS_OWN },
+		};
+		enum MonkeyPads pads = MONKEY_PADS_SCANNED;
+		for (size_t i = 0; i < sizeof units / sizeof *units; i++) {
+			if (p->game.set->name == plugNameCrc(units[i].set, strlen(units[i].set))) pads = units[i].pads;
+		}
+		p->monkey = malloc(sizeof *p->monkey);
+		if (!p->monkey || !monkeyInit(p->monkey, rom->data, rom->size, pads)) {
+			free(p->monkey);
+			p->monkey = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = 60.0;
 	} else if (p->family == PLUG_FAMILY_GPARM) {
 		struct PlugRegionData const* const spi = &p->game.region[PLUG_R_SPI];
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
@@ -331,6 +353,9 @@ void plugUnload(struct Plug* p) {
 	p->s29 = NULL;
 	free(p->ztv);
 	p->ztv = NULL;
+	if (p->monkey) monkeyFree(p->monkey);
+	free(p->monkey);
+	p->monkey = NULL;
 	free(p->trk);
 	p->trk = NULL;
 	if (p->gparm) {
@@ -376,6 +401,11 @@ void plugReset(struct Plug* p) {
 	}
 	if (p->gparm) {
 		gpArmReset(p->gparm);
+	}
+	if (p->monkey) {
+		monkeyReset(p->monkey);
+		p->width = p->monkey->width;
+		p->height = p->monkey->height;
 	}
 	if (p->ztv) {
 		z80tvReset(p->ztv);
@@ -466,6 +496,14 @@ void plugRunFrame(struct Plug* p) {
 		p->frame++;
 		return;
 	}
+	if (p->monkey) {
+		p->monkey->buttons = p->buttons;
+		p->soundFrames = monkeyRunFrame(p->monkey, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->width = p->monkey->width;
+		p->height = p->monkey->height;
+		p->frame++;
+		return;
+	}
 	if (p->ztv) {
 		z80tvButtons(p->ztv, p->buttons);
 		p->soundFrames = z80tvRunFrame(p->ztv, p->picture, p->sound, PLUG_SOUND_FRAMES);
@@ -551,6 +589,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = p->s29->ramSize;
 		return p->s29->ram;
 	}
+	if (p->monkey && which != PLUG_MEMORY_SAVE) {
+		*size = p->monkey->sdramSize;
+		return p->monkey->sdram;
+	}
 	if (p->trk && which != PLUG_MEMORY_SAVE) {
 		*size = sizeof p->trk->s.ram;
 		return p->trk->s.ram;
@@ -585,7 +627,7 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
-	       (p->trk ? sizeof p->trk->s : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
+	       (p->trk ? sizeof p->trk->s : 0) + (p->monkey ? sizeof p->monkey->s + p->monkey->sdramSize + MONKEY_VRAM : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
 	                                                                    + (p->gparm->card ? sizeof *p->gparm->card : 0) : 0);
 }
 
@@ -637,6 +679,11 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	}
 	if (p->ztv) {
 		memcpy(data + STATE_SIZE, &p->ztv->s, sizeof p->ztv->s);
+	}
+	if (p->monkey) {
+		memcpy(data + STATE_SIZE, &p->monkey->s, sizeof p->monkey->s);
+		memcpy(data + STATE_SIZE + sizeof p->monkey->s, p->monkey->sdram, p->monkey->sdramSize);
+		memcpy(data + STATE_SIZE + sizeof p->monkey->s + p->monkey->sdramSize, p->monkey->vram, MONKEY_VRAM);
 	}
 	if (p->trk) {
 		memcpy(data + STATE_SIZE, &p->trk->s, sizeof p->trk->s);
@@ -712,6 +759,12 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	if (p->ztv) {
 		memcpy(&p->ztv->s, data + STATE_SIZE, sizeof p->ztv->s);
 		z80tvLoaded(p->ztv);
+	}
+	if (p->monkey) {
+		memcpy(&p->monkey->s, data + STATE_SIZE, sizeof p->monkey->s);
+		memcpy(p->monkey->sdram, data + STATE_SIZE + sizeof p->monkey->s, p->monkey->sdramSize);
+		memcpy(p->monkey->vram, data + STATE_SIZE + sizeof p->monkey->s + p->monkey->sdramSize, MONKEY_VRAM);
+		monkeyLoaded(p->monkey);
 	}
 	if (p->trk) {
 		memcpy(&p->trk->s, data + STATE_SIZE, sizeof p->trk->s);

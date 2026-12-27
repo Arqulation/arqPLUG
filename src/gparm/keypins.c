@@ -9,6 +9,7 @@
 #include "gparm.h"
 #include "plug.h"
 
+_Static_assert(PLUG_KEYS == sizeof plugTyping[0].pin, "a place for each key");
 enum { NONE = 0xFF, TOUCH = 4 };   // (no pin, and the wiring with a touch panel)
 
 // Port n's pins: a held key's is at the level of the driven one it's joined to, or turned round if it's on its own

@@ -22,8 +22,8 @@ struct PlugFamilyInfo {
 
 const struct PlugFamilyInfo* plugFamilyInfo(enum PlugFamily family);
 
-#define PLUG_MAX_WIDTH 640
-#define PLUG_MAX_HEIGHT 480
+#define PLUG_MAX_WIDTH 1280
+#define PLUG_MAX_HEIGHT 720
 #define PLUG_SOUND_FRAMES 2048 // the most one frame makes (SPG2xx's 70312.5 Hz / 60 is 1172)
 
 // The buttons, as bits of Plug.buttons: a pad as the RetroPad has it, which each board maps to its own
@@ -59,6 +59,7 @@ struct Vt1682;
 struct Z80tv;
 struct Trk;
 struct GpArm;
+struct Monkey;
 
 struct Plug {
 	struct PlugGame game;
@@ -75,6 +76,7 @@ struct Plug {
 	struct Z80tv* ztv;
 	struct Trk* trk;
 	struct GpArm* gparm;
+	struct Monkey* monkey;
 	uint8_t* bootRom; // a GPL16250 NAND board's boot ROM, from its own archive
 	// The buttons held, for the next frame (the bits above), and the left stick: -32768 to 32767,
 	// right and down positive
