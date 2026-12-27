@@ -79,6 +79,16 @@ static struct {
 	{ 6 * 16 + 6, 6 * 16 + 14, 7 * 16 + 7, 6 * 16 + 15 },
 };
 
+// The motion sensor one of the pads has on the same bus, picked by pin H6: a Bosch BMA25x read ten bits an axis (bit 0
+// of the low byte says there's a new reading), at the 2 g range it starts in. The stick tilts it while the pen is up
+enum { MOTION = 7 * 16 + 6, G = 256 };
+static uint8_t motionGet(const struct GpArm* m, uint8_t reg) {
+	if (reg < 2 || reg > 7) return reg ? 0 : 0xFA;
+	int const axis = (reg - 2) / 2;
+	int const v = axis == 2 ? G : m->tilt[axis] * (G * 3 / 2) / 32768;
+	return (uint8_t) (reg & 1 ? v >> 2 : (v & 3) << 6 | 1);
+}
+
 static bool pinOut(struct GpArm* m, unsigned pin) {
 	return gpArmPortOut(m, pin / 16) >> pin % 16 & 1;
 }
@@ -88,7 +98,10 @@ void gpArmKeyPinsLines(struct GpArm* m) {
 	struct GpArmKeyPins* const s = &m->s.keyPins;
 	unsigned const kind = m->pins->chip - 3u;
 	bool const clock = pinOut(m, wirings[kind].clock), data = pinOut(m, wirings[kind].in);
-	bool const selected = wirings[kind].select == NONE || !pinOut(m, wirings[kind].select);
+	bool const motion = kind == 1 && !pinOut(m, MOTION) && (*gpArmReg(m, 0xC00000E8) & 0x40) && pinOut(m, wirings[1].select);
+	bool const selected = motion || wirings[kind].select == NONE || !pinOut(m, wirings[kind].select);
+	if (motion != s->motion) s->bits = 0;
+	s->motion = motion;
 	if (!selected) s->bits = 0;
 	if (clock == s->clock) return;
 	s->clock = clock;
@@ -102,8 +115,9 @@ void gpArmKeyPinsLines(struct GpArm* m) {
 	s->bits++;
 	if (s->bits <= 8) {
 		s->command = (uint8_t) (s->command << 1 | data);
-		if (s->bits == 8 && !(s->command & 0x80)) s->shift = regGet(m, s->command);
-	} else if (s->command & 0x80) {
+		if (s->bits == 8 && motion) s->shift = motionGet(m, s->command & 0x7F);   // (its top bit is set to read)
+		else if (s->bits == 8 && !(s->command & 0x80)) s->shift = regGet(m, s->command);
+	} else if ((s->command & 0x80) && !motion) {
 		s->shift = (uint8_t) (s->shift << 1 | data);
 		if (s->bits == 16) regSet(s, s->shift);
 	} else {
@@ -114,7 +128,7 @@ void gpArmKeyPinsLines(struct GpArm* m) {
 // What the pins of a port read, v being the rest of them and in those the port doesn't drive
 uint32_t gpArmKeyPinsRead(const struct GpArm* m, unsigned port, uint32_t v, uint32_t in) {
 	const struct GpArmKeyPins* const s = &m->s.keyPins;
-	if (m->pins->chip < 3 || m->pins->chip > 5 || s->bits <= 8 || (s->command & 0x80)) return v;
+	if (m->pins->chip < 3 || m->pins->chip > 5 || s->bits <= 8 || ((s->command & 0x80) && !s->motion)) return v;
 	unsigned const pin = wirings[m->pins->chip - 3].out;
 	return pin / 16 == port && (in >> pin % 16 & 1) ? (v & ~(1u << pin % 16)) | (uint32_t) s->out << pin % 16 : v;
 }

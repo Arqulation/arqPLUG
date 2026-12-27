@@ -64,6 +64,10 @@ the wirings in a table.
   start. Port C's pin 10 and the second interrupt pin (`0xD0100020` bits 1, 5 and 7) are low while it's touched, and the
   interrupt also comes for a reading: a program that never gets one takes the panel as missing.
   The last two values stay the same for one finger. A touch of more than about 15 frames is a hold, not a tap.
+- One pad has a Bosch BMA25x motion sensor on the expander's clock and data pins, picked by H6. It's read a byte at a
+  time (bit 7 of the first byte set), ten bits an axis from registers 2 to 7, and never set up, so at 2 g. Its races are
+  driven by shaking the unit: here the stick, while A is up.
+- One laptop has the expander on the SPI port, picked by F5: rows 0 to 7 and 23 driven high, columns 8 to 15.
 - One unit's touch panel is part of its key grid: port G's pins 10, 14 and 15 are the thirds across the picture, driven
   low in turn, and port B's 8 to 11 the quarters down it.
 - A key grid on the ports is driven high on some units and low on others; a held key joins its two pins.

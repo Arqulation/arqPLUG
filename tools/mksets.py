@@ -738,7 +738,7 @@ TABLET = pins(a="C5")   # (the pen on the panel)
 JAKKS = pins(a="A10", b="A11")
 PINS = {
 	"smatomo": pins(0, 6),
-	"disbestf": pins(0, 7, a="I8/I0", b="I9/I0", x="I10/I0", y="I11/I0"),
+	"disbestf": pins(0, 7, up="I10/I23", down="I13/I23", left="I9/I23", right="I12/I23", a="I11/I23", l="I13/I7", r="I14/I7"),
 	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segcarsh": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I21", select="I15"), "spicanot": pins(0, 5),
 	"banpear": UPRIGHT, "banaquap": UPRIGHT,
 	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="B11/G6"), "pocketmp": pins(2, 2, up="I1/I15", down="I3/I15", left="I0/I15", right="I4/I15"),

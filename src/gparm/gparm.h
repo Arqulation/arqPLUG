@@ -55,6 +55,7 @@ struct GpArmKeyPins {
 	uint8_t command, shift;
 	uint32_t bits, idle;           // of the transfer, and the frames since its last clock
 	bool clock, out;
+	bool motion;                   // the transfer is the motion sensor's
 };
 
 struct GpArmSensor {
@@ -180,6 +181,7 @@ struct GpArm {
 	const struct PlugPins* pins;   // the keys, NULL when they aren't known
 	const struct PlugPen* pen;     // the touch panel, NULL without one
 	uint16_t touched[2];           // where the stick points, as the touch panel's controller measures it
+	int16_t tilt[2];               // the stick while the pen is up, for the units with a motion sensor on the expander's bus
 	uint8_t cell[2];               // the touch cell A presses, across and down, on the units that have a grid of them
 	bool turnLeft;                 // the upright picture's quarter turn is to the left
 	bool lockChip;                 // a lock chip on ports C, F and G

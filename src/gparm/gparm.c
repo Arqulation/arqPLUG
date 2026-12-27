@@ -1178,6 +1178,7 @@ void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	m->s.keyPins.idle++;
 	if (m->pins && m->pins->chip == 5) gpArmTouchFrame(m);
+	for (int i = 0; i < 2; i++) m->tilt[i] = (buttons & PLUG_A) ? 0 : stick[i];
 	if (m->pins && m->pins->mouse) gpArmMouseMove(m, stick);
 	// (one unit's own limits, X along the long side: down the picture where that's upright)
 	m->touched[0] = (uint16_t) (142 + (stick[m->turned ? 1 : 0] + 32768) * 3860ll / 65536);
