@@ -87,6 +87,15 @@ the wirings in a table.
 - The camera interface's cut region, blue screen and motion detection.
 - Saves of their own: progress is kept only in save states.
 
+## Toy laptop with a full keyboard (`TYPING` in `tools/mksets.py`)
+
+- Its keys are nine rows by eight columns on the pin expander: rows on pins I0 to I7 and I23, columns on I8 to I15.
+  The program has the position of every key in a table, which gives Space's.
+- The computer's keyboard types on it. Tab is the kana and romaji switch, and the left Ctrl is small letters. Shift is
+  katakana, and Space turns what was typed into katakana.
+- Home, on Start as well, wants holding for a second and a half.
+- Pin B12 is the switch between the keyboard and the touch screen.
+
 ## Maths unit (`0xF6004000`)
 
 - The programs use only its divider: `+0xA0` by `+0xA4`, the quotient at `+0xAC` and what is left at `+0xB0`.

@@ -246,6 +246,13 @@ struct PlugPins {
 	uint8_t chip;    // a pin expander for the keys, its pins numbered on from the ports' 128 (gparm/keypins.c): 1 on the
 	                 // SPI port, picked by pin B8, 2 by pin C10, 3 to 5 by hand, on that file's wirings; 6 is a touch panel in
 	                 // a key grid (gparm.c), and 7 on the SPI port, picked by pin F5
+	uint8_t typing;  // its keyboard in plugTyping, 0 for none
 };
 extern const struct PlugPins plugPins[];
+
+// Where a keyboard's keys are in the key grid, in the order of enum PlugKey (plug.h), numbered as in PlugPins
+struct PlugTyping {
+	uint8_t pin[53], across[53];
+};
+extern const struct PlugTyping plugTyping[];
 extern const size_t plugSetCount;

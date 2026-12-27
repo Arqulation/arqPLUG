@@ -124,6 +124,15 @@ int main(int argc, char** argv) {
 		unsigned long from;
 		unsigned buttons;
 		int x, y, used;
+		static const char* typed = (const char*) 1;   // PLUG_TYPE="frame:keys,...": Plug's typed keys (hex)
+		if (typed == (const char*) 1) typed = getenv("PLUG_TYPE");
+		unsigned long at;
+		unsigned long long keys;
+		int length;
+		while (typed && sscanf(typed, "%lu:%llx%n", &at, &keys, &length) == 2 && at <= f) {
+			plug.typed = keys;
+			typed = typed[length] ? typed + length + 1 : NULL;
+		}
 		while (input && sscanf(input, "%lu:%x:%d:%d%n", &from, &buttons, &x, &y, &used) == 4 && from <= f) {
 			plug.buttons = (uint16_t) buttons;
 			plug.stick[0] = (int16_t) x;

@@ -1072,6 +1072,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->clockChip = clockChip;
 	m->pen = pen;
 	m->pins = pins;
+	m->typing = pins && pins->typing ? &plugTyping[pins->typing] : NULL;
 	m->lockChip = lockChip;
 	m->framePulse = framePulse;
 	m->camera = camera;

@@ -36,6 +36,16 @@ enum {
 	PLUG_L2 = 1 << 13, PLUG_R2 = 1 << 14, // held, the twelve above are a unit's extra keys
 };
 
+// The keys of a unit's own keyboard, as bits of Plug.typed: the letters from bit 0, the digits from 26, then these, named
+// by what a Japanese computer's keyboard has there
+enum PlugKey {
+	PLUG_KEY_A = 0, PLUG_KEY_0 = 26,
+	PLUG_KEY_MINUS = 36, PLUG_KEY_CARET, PLUG_KEY_AT, PLUG_KEY_BRACKET, PLUG_KEY_SEMICOLON, PLUG_KEY_COLON, PLUG_KEY_COMMA,
+	PLUG_KEY_PERIOD, PLUG_KEY_SLASH, PLUG_KEY_RO, PLUG_KEY_SPACE, PLUG_KEY_SHIFT, PLUG_KEY_ERASE, PLUG_KEY_ENTER, PLUG_KEY_HOME,
+	PLUG_KEY_MODE, PLUG_KEY_SMALL,   // its kana or romaji switch, and its small letters
+	PLUG_KEYS
+};
+
 // The memories a frontend keeps or looks into
 enum PlugMemory {
 	PLUG_MEMORY_SAVE, // the board's EEPROM or its flash, where it keeps scores and progress
@@ -70,6 +80,8 @@ struct Plug {
 	// right and down positive
 	uint16_t buttons;
 	int16_t stick[2];
+	bool keyboard;  // the unit has a keyboard, whose held keys are the bits above in typed
+	uint64_t typed;
 	bool touch; // the board has a touch panel: the stick points at it and A presses there
 	// The last frame: width by height, 0RGB8888, a row each width pixels
 	uint32_t picture[PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT];

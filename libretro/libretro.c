@@ -173,6 +173,57 @@ static void describeButtons(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
 }
 
+// A unit with a keyboard of its own is typed on with the computer's, by where the keys are on a US one
+static const struct {
+	uint16_t key;
+	uint8_t bit;
+} typedKeys[] = {
+	{ RETROK_MINUS, PLUG_KEY_MINUS }, { RETROK_EQUALS, PLUG_KEY_CARET }, { RETROK_CARET, PLUG_KEY_CARET },
+	{ RETROK_LEFTBRACKET, PLUG_KEY_AT }, { RETROK_AT, PLUG_KEY_AT }, { RETROK_RIGHTBRACKET, PLUG_KEY_BRACKET },
+	{ RETROK_SEMICOLON, PLUG_KEY_SEMICOLON }, { RETROK_QUOTE, PLUG_KEY_COLON }, { RETROK_COLON, PLUG_KEY_COLON },
+	{ RETROK_COMMA, PLUG_KEY_COMMA }, { RETROK_PERIOD, PLUG_KEY_PERIOD }, { RETROK_SLASH, PLUG_KEY_SLASH },
+	{ RETROK_BACKSLASH, PLUG_KEY_RO }, { RETROK_UNDERSCORE, PLUG_KEY_RO }, { RETROK_SPACE, PLUG_KEY_SPACE },
+	{ RETROK_LSHIFT, PLUG_KEY_SHIFT }, { RETROK_RSHIFT, PLUG_KEY_SHIFT }, { RETROK_BACKSPACE, PLUG_KEY_ERASE },
+	{ RETROK_RETURN, PLUG_KEY_ENTER }, { RETROK_HOME, PLUG_KEY_HOME },
+	{ RETROK_TAB, PLUG_KEY_MODE }, { RETROK_LCTRL, PLUG_KEY_SMALL },
+};
+// and its keys that have a button
+static const struct {
+	uint16_t key, bit;
+} typedButtons[] = {
+	{ RETROK_UP, PLUG_UP }, { RETROK_DOWN, PLUG_DOWN }, { RETROK_LEFT, PLUG_LEFT }, { RETROK_RIGHT, PLUG_RIGHT },
+	{ RETROK_PAGEUP, PLUG_L }, { RETROK_PAGEDOWN, PLUG_R },
+};
+
+static bool keyHeld(unsigned key) {
+	return input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, key);
+}
+
+static void typeKeys(void) {
+	plug.typed = 0;
+	if (!plug.keyboard) return;
+	for (unsigned i = 0; i < 26; i++) {
+		if (keyHeld(RETROK_a + i)) plug.typed |= 1ull << (PLUG_KEY_A + i);
+	}
+	for (unsigned i = 0; i < 10; i++) {
+		if (keyHeld(RETROK_0 + i)) plug.typed |= 1ull << (PLUG_KEY_0 + i);
+	}
+	for (size_t i = 0; i < sizeof typedKeys / sizeof *typedKeys; i++) {
+		if (keyHeld(typedKeys[i].key)) plug.typed |= 1ull << typedKeys[i].bit;
+	}
+	for (size_t i = 0; i < sizeof typedButtons / sizeof *typedButtons; i++) {
+		if (keyHeld(typedButtons[i].key)) plug.buttons |= typedButtons[i].bit;
+	}
+}
+
+// The keys are read as they're held. Asking for this tells the app that its keyboard types here
+static void RETRO_CALLCONV keyEvent(bool down, unsigned key, uint32_t character, uint16_t modifiers) {
+	(void) down;
+	(void) key;
+	(void) character;
+	(void) modifiers;
+}
+
 static unsigned shownWidth, shownHeight;   // the picture's size as the frontend last heard it
 
 void retro_run(void) {
@@ -198,6 +249,7 @@ void retro_run(void) {
 		plug.stick[1] = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
 		plug.buttons |= PLUG_A | PLUG_POINT;
 	}
+	typeKeys();
 	plugRunFrame(&plug);
 	if (plug.soundFrames) {
 		audio_batch_cb(plug.sound, plug.soundFrames);
@@ -232,6 +284,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 	loaded = true;
 	stickJob = findStickJob();
 	describeButtons();
+	if (plug.keyboard) {
+		static struct retro_keyboard_callback keyboard = { keyEvent };
+		environ_cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &keyboard);
+	}
 	return true;
 }
 

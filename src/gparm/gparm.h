@@ -176,6 +176,8 @@ struct GpArm {
 	uint8_t eccPage[GPARM_NAND_STRIDE];
 	unsigned nandPage, nandSpare;   // the data and spare bytes of a page, from the dump's size
 	uint16_t buttons;
+	uint64_t typed;                // its keyboard's keys (enum PlugKey), and where they are in the grid
+	const struct PlugTyping* typing;
 	uint32_t* turned;              // the picture before it's turned upright, NULL for the units it needn't be
 	struct SdCard* card;           // the SD card, NULL without one
 	const struct PlugPins* pins;   // the keys, NULL when they aren't known

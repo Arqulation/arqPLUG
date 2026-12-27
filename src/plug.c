@@ -284,7 +284,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->gparm = NULL;
 			return loadFail(p, "out of memory");
 		}
-		p->touch = p->game.set->pen || (p->gparm->pins && p->gparm->pins->chip >= 4);
+		p->touch = p->game.set->pen || (p->gparm->pins && p->gparm->pins->chip >= 4 && p->gparm->pins->chip != 7);
+		p->keyboard = p->gparm->typing;
 		p->fps = 60.0;
 	}
 	plugReset(p);
@@ -451,6 +452,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->gparm) {
+		p->gparm->typed = p->typed;
 		gpArmButtons(p->gparm, p->buttons, p->stick);
 		p->soundFrames = gpArmRunFrame(p->gparm, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->gparm->width;

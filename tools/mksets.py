@@ -724,11 +724,17 @@ PENS = {
 }
 
 # The GeneralPlus ARM boards' keys, found by turning each pin round in turn: the button's letter and the pin
-def pins(mouse=0, chip=0, **on):
+def pins(mouse=0, chip=0, typing=0, **on):
 	order = ("up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "start", "select")
 	number = lambda pin: (ord(pin[0]) - 65) * 16 + int(pin[1:]) + 1 if pin else 0
 	grid = [on.get(k, "").partition("/") for k in order]   # (in a key grid, the pin it reads on and the one across)
-	return tuple(number(g[0]) for g in grid) + tuple(number(g[2]) for g in grid) + (mouse, chip)
+	return tuple(number(g[0]) for g in grid) + tuple(number(g[2]) for g in grid) + (mouse, chip, typing)
+
+# A laptop's keyboard, in plug.h's order of keys: the letters, the digits, - ^ @ ] ; : , . / ro, space, shift, erase, enter
+# and Home. The letters, digits and kana come from the tables in its program
+TYPING = [("I8/I4 I11/I7 I10/I6 I9/I5 I9/I3 I10/I5 I11/I4 I11/I5 I12/I2 I12/I5 I12/I4 I13/I4 I12/I6 I11/I6 I13/I2 I14/I3 I8/I3 I10/I3 "
+	"I9/I4 I10/I4 I12/I3 I10/I7 I9/I2 I9/I6 I11/I3 I8/I6 I14/I1 I8/I2 I8/I1 I9/I1 I10/I1 I10/I2 I11/I2 I11/I1 I12/I1 I13/I1 "
+	"I14/I2 I15/I2 I14/I4 I15/I5 I13/I3 I14/I5 I12/I7 I13/I5 I13/I6 I14/I6 I11/I23 I8/I23 I15/I3 I15/I4 I8/I0 I8/I5 I15/I6").split()]
 
 UPRIGHT = pins(a="F10")
 LAPTOP = pins(1, a="F3")
@@ -738,7 +744,7 @@ TABLET = pins(a="C5")   # (the pen on the panel)
 JAKKS = pins(a="A10", b="A11")
 PINS = {
 	"smatomo": pins(0, 6),
-	"disbestf": pins(0, 7, up="I10/I23", down="I13/I23", left="I9/I23", right="I12/I23", a="I11/I23", l="I13/I7", r="I14/I7"),
+	"disbestf": pins(0, 7, 1, up="I10/I23", down="I13/I23", left="I9/I23", right="I12/I23", a="I15/I4", b="I15/I3", l="I13/I7", r="I14/I7", start="I8/I0", select="I8/I5"),
 	"jpad": pins(0, 4), "jpaddp": pins(0, 4, start="G6"), "segcarsh": pins(0, 4, start="G6"), "segdis16": pins(0, 5, start="I21", select="I15"), "spicanot": pins(0, 5),
 	"banpear": UPRIGHT, "banaquap": UPRIGHT,
 	"bananlap": LAPTOP, "bananlapa": LAPTOP, "bandplap": LAPTOP, "bandslap": LAPTOP, "bandolap": pins(1, a="B11/G6"), "pocketmp": pins(2, 2, up="I1/I15", down="I3/I15", left="I0/I15", right="I4/I15"),
@@ -1084,10 +1090,18 @@ def main():
 	out("};")
 	out()
 	out("const struct PlugPins plugPins[] = {")
-	out("\t{{0}, {0}, 0, 0},")
+	out("\t{{0}, {0}, 0, 0, 0},")
 	for p in PIN_ORDER:
 		across = ", ".join(map(str, p[12:24])) if any(p[12:24]) else "0"
-		out("\t{{%s}, {%s}, %s}," % (", ".join(map(str, p[:12])), across, "%d, %d" % p[24:]))
+		out("\t{{%s}, {%s}, %s}," % (", ".join(map(str, p[:12])), across, "%d, %d, %d" % p[24:]))
+	out("};")
+	out()
+	out("const struct PlugTyping plugTyping[] = {")
+	out("\t{{0}, {0}},")
+	for keys in TYPING:
+		assert len(keys) == 53
+		places = [[(ord(p[0]) - 65) * 16 + int(p[1:]) + 1 for p in k.split("/")] if k != "-" else [0, 0] for k in keys]
+		out("\t{{%s}, {%s}}," % tuple(", ".join(str(p[i]) for p in places) for i in (0, 1)))
 	out("};")
 	out()
 	out("const struct PlugPen plugPens[] = {")

@@ -16,6 +16,12 @@ static uint8_t portGet(const struct GpArm* m, unsigned n) {
 	const struct GpArmKeyPins* const s = &m->s.keyPins;
 	uint8_t const driven = s->regs[4 + n];
 	uint8_t v = (uint8_t) ((s->regs[n] & driven) | (s->regs[8 + n] & ~driven));
+	for (unsigned i = 0; m->typing && i < PLUG_KEYS; i++) {
+		unsigned const pin = m->typing->pin[i] - 129u, across = m->typing->across[i] - 129u;
+		uint8_t const bit = (uint8_t) (1u << (pin & 7));
+		if (!(m->typed >> i & 1) || pin / 8 != n || across >= 24 || (driven & bit)) continue;
+		if (s->regs[4 + across / 8] >> (across & 7) & 1) v = (uint8_t) ((s->regs[across / 8] >> (across & 7) & 1) ? v | bit : v & ~bit);
+	}
 	for (unsigned i = 0; i < 12; i++) {
 		unsigned const pin = m->pins->pin[i] - 129u, across = m->pins->across[i] - 129u;
 		uint8_t const bit = (uint8_t) (1u << (pin & 7));
