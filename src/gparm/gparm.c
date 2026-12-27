@@ -454,12 +454,12 @@ static void ppuWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	}
 }
 
-// The NAND chip's ID, from the dump's size: 1 Gbit or 2 Gbit, 2048-byte pages
+// The NAND chip's ID, from the dump's size: 1, 2 or 4 Gbit with 2048-byte pages, or 4 Gbit with 4096-byte ones
 static uint8_t nandId(const struct GpArm* m, unsigned i) {
 	static const uint8_t small[6] = { 0x98, 0xF1, 0x80, 0x15, 0x72, 0x16 }, big[6] = { 0x01, 0xDA, 0x90, 0x95, 0x44, 0x00 };
-	static const uint8_t huge[6] = { 0xEC, 0xDC, 0x10, 0x95, 0x54, 0x00 };
+	static const uint8_t huge[6] = { 0xEC, 0xDC, 0x10, 0x95, 0x54, 0x00 }, wide[6] = { 0x98, 0xDC, 0x90, 0x26, 0x76, 0x16 };
 	uint64_t const pages = m->nandSize / (m->nandPage + m->nandSpare);
-	uint8_t const* const id = pages <= 65536 ? small : pages <= 131072 ? big : huge;
+	uint8_t const* const id = m->nandPage == 4096 ? wide : pages <= 65536 ? small : pages <= 131072 ? big : huge;
 	return i < 6 ? id[i] : 0;
 }
 
@@ -1049,7 +1049,7 @@ static void nandEccFind(struct GpArm* m) {
 	if (!m->ecc) return;
 	for (unsigned kind = 0; kind < NAND_ECC_KINDS; kind++) {
 		nandEccInit(m->ecc, (enum NandEccKind) kind);
-		if (stride < nandEccBytes(m->ecc)) continue;
+		if (stride < nandEccBytes(m->ecc) || m->nandPage != 2048) continue;
 		unsigned clean = 0, tried = 0;
 		for (uint32_t i = 0; i < 256; i++) {
 			uint8_t const* const page = m->nand + (size_t) (rows / 256 * i) * stride;
@@ -1092,6 +1092,11 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->nandPage = 2048;
 	m->nandSpare = 64;
 	if (nandSize % 2176 == 0 && !((nandSize / 2176) & (nandSize / 2176 - 1))) m->nandSpare = 128;
+	// or 4096 with 256: the boot header's seventh byte has a page's kilobytes
+	if (nand && nandSize % 4352 == 0 && !memcmp(nand, "NAND", 4) && nand[6] == 4) {
+		m->nandPage = 4096;
+		m->nandSpare = 256;
+	}
 	if (nand) {
 		m->nandPoolSize = GPARM_NAND_POOL * 64 * (m->nandPage + m->nandSpare);
 		m->nandPool = malloc(m->nandPoolSize);

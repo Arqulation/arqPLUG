@@ -28,7 +28,7 @@ struct GpArmCpu {
 };
 
 enum { GPARM_SDRAM = 32 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
-enum { GPARM_NAND_BLOCKS = 4096, GPARM_NAND_STRIDE = 2048 + 128, GPARM_NAND_POOL = 64 };
+enum { GPARM_NAND_BLOCKS = 4096, GPARM_NAND_STRIDE = 4096 + 256, GPARM_NAND_POOL = 64 };
 
 // The motion sensor (sensor.c): the bus's lines, where the transfer stands, and the registers written
 enum { SENSOR_IDLE, SENSOR_ADDRESS, SENSOR_INDEX, SENSOR_WRITE, SENSOR_READ };

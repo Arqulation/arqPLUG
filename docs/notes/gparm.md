@@ -94,3 +94,7 @@ the wirings in a table.
   unsigned one is a guess, and so is the largest number for a division by 0.
 - Menus and activities time their animations with it, so without it they wait for good.
 - The registers before it hold two matrices and two vectors. No program here uses them, so they do nothing.
+
+## NAND flash with 4096-byte pages
+
+- The boot header's seventh byte is a page's size in kilobytes. A dump with 4096-byte pages has 256 bytes after each.
