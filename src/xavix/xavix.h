@@ -20,6 +20,8 @@ enum { XAV_WIDTH = 256, XAV_HEIGHT = 224, XAV_FIRST_LINE = 16, XAV_LINES = 256 }
 
 // The CPU's registers: the 6502's, the two banks, and the hidden stack the far call and interrupts
 // keep the code bank on
+enum { XAV_FLASH = 0x200000 };
+
 struct XavCpu {
 	uint16_t pc;
 	uint8_t a, x, y, s, p;
@@ -93,6 +95,9 @@ struct XavState {
 	uint8_t crtc[0x28];
 	uint8_t bitmap[0x18];
 	uint8_t extBus[3];
+	struct I2cMem clock35;    // a clock chip on extra port 1 (S-35390A)
+	uint32_t clockFrames;   // towards its next second
+	uint8_t flashStep, flashCommand; // the drawing board's flash: how far a command is in, and the one set up
 	uint8_t romBank;        // the PC-style boards: extra port 2 bit 2 turns 5-6 MB onto the ROM's 7-8 MB
 	uint8_t pltMode, pltHas, pltByte; // the plotter: pixels per write less one, and the byte it is filling
 	uint32_t pltAddress;    // the plotter's bit address
@@ -117,6 +122,7 @@ struct Xavix {
 	uint32_t romMask;
 	unsigned eeprom;          // its EEPROM's bytes, 0 for none
 	uint8_t extraEeprom;      // its EEPROM on extra port 1, not port 1: 1 the one above, 2 a 24C64
+	bool clockChip;           // a clock chip on extra port 1's bits 7 (SDA) and 6 (SCL)
 	uint8_t region;           // what 0x6FF9 reads: its port list's PAL flag
 	uint8_t sensorBits, sensorExtraBits; // port 1's and extra port 1's bits a sensor nobody models drives
 	uint8_t sdaBit, sclBit;   // the port-1 pins it is on
@@ -138,7 +144,9 @@ struct Xavix {
 	// each window's bus address, length and offset into it
 	uint8_t* extRam;
 	uint32_t extRamSize;
+	uint8_t* flash;             // the drawing board's flash, the last XAV_FLASH bytes of extRam; NULL elsewhere
 	struct { uint32_t at, length, offset; } ramWindow[2];
+	bool drawing;               // the drawing board, whose flash the plotter reaches
 	bool romWindow;             // 5-6 MB is a window extra port 2 can move
 	uint8_t mouseRest[4];       // what 0x7B00, 0x7B01, 0x7B10 and 0x7B11 read with the mouse still
 	uint32_t* picture;

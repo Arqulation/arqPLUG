@@ -827,6 +827,9 @@ CART_EEPROMS = {"rom_24lc04": 512}
 # A list several consoles share picks each cartridge's host by its compatibility, matched to the filter
 # each console's machine configuration sets on the list. The EEPROMs a cartridge carries (bytes).
 XAVIX_CART_LISTS = ("ekara_cart", "evio", "gcslottv", "hikara", "takara_daigunder_dx_cart")
+# Sets whose programs show another wiring than their machine configuration: this one's EEPROM is on extra port 1
+OWN_MACHINES = {"ndpbj": "superxavix_i2c_jmat"}
+
 XAVIX_CART_EEPROMS = {"rom_24c08_epitch": 1024, "rom_24lc02": 256, "rom_24lc02_gc0010": 256, "rom_24lc04": 512,
 	"rom_24lc08_evio": 1024}
 
@@ -974,7 +977,7 @@ def main():
 			set_flags = (["PLUG_SET_NOT_WORKING"] if "MACHINE_NOT_WORKING" in flags else []) + (["PLUG_SET_DISK"] if disk else [])
 			first = len(all_steps)
 			all_steps += steps
-			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(machine), crc(ports), crc(init),
+			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(OWN_MACHINES.get(name, machine)), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
 				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES),

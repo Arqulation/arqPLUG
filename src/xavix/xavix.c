@@ -84,9 +84,13 @@ static void board(struct Xavix* m, uint32_t machine) {
 		if (!strcmp(name, "superxavix_i2c_jmat")) {
 			m->extraEeprom = 1;
 			m->eeprom = 1024;
-		} else if (!strcmp(name, "superxavix_i2c_jmat_24c64")) {
+		} else if (!strcmp(name, "superxavix_i2c_jmat_24c64")) {   // a clock chip beside the EEPROM
+			m->clockChip = true;
 			m->extraEeprom = 2;
 			m->eeprom = 0;
+		} else if (!strcmp(name, "superxavix_i2c_ndpmj")) {   // a 24C16 on port 1, a clock chip on extra port 1
+			m->eeprom = 2048;
+			m->clockChip = true;
 		}
 		m->width = m->generation == 2 ? 512 : XAV_WIDTH;
 		// External RAM: the PC-style boards' 512 KB at 6 MB, with the movable ROM window; the drawing
@@ -97,7 +101,8 @@ static void board(struct Xavix* m, uint32_t machine) {
 			m->ramWindow[0].length = 0x80000;
 			m->romWindow = true;
 		} else if (!strcmp(name, "superxavix_doradraw")) {
-			m->extRamSize = 0x200000;
+			m->extRamSize = 0x200000 + XAV_FLASH;
+			m->drawing = true;
 			m->ramWindow[0].at = 0x400000;
 			m->ramWindow[0].length = 0x100000;
 			m->ramWindow[1].at = 0x600000;
@@ -158,6 +163,15 @@ static inline void extWrite(struct Xavix* m, uint32_t a, uint8_t v) {
 	}
 }
 
+// The whole 16 MB: banks from 0x80 are the same bus without the chip's own registers over it. The drawing board
+// has its flash at 12 MB
+static inline uint8_t busRead(const struct Xavix* m, uint32_t a) {
+	if (m->flash && (a & 0xC00000) == 0xC00000) {
+		return m->flash[a & (XAV_FLASH - 1)];
+	}
+	return extRead(m, a & 0x7FFFFF);
+}
+
 static uint8_t lowRead(struct Xavix* m, uint16_t a);
 static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v);
 
@@ -168,12 +182,15 @@ static inline uint8_t fetch(struct Xavix* m, uint16_t a) {
 	if (b < 0x80 && a < 0x8000) {
 		return lowRead(m, a);
 	}
-	return extRead(m, ((uint32_t) b << 16 | a) & 0x7FFFFF);
+	return busRead(m, (uint32_t) b << 16 | a);
 }
 
 static inline uint8_t bankRead(struct Xavix* m, uint8_t b, uint16_t a) {
 	if (b < 0x80 && a < 0x8000) {
 		return lowRead(m, a);
+	}
+	if (m->flash && b >= 0xC0) {
+		return busRead(m, (uint32_t) b << 16 | a);
 	}
 	uint32_t const at = ((uint32_t) b << 16 | a) & 0x7FFFFF;
 	// A cartridge's EEPROM answers at the top of the cartridge's space while 0x7901 bit 3 is set
@@ -212,7 +229,7 @@ uint8_t xavVideoRead(const struct Xavix* m, uint32_t address) {
 	uint32_t const b = address >> 16 & 0xFF;
 	uint16_t const a = (uint16_t) address;
 	if (b >= 0x80 || a >= 0x8000) {
-		return extRead(m, address & 0x7FFFFF);
+		return busRead(m, address & 0xFFFFFF);
 	}
 	const struct XavState* const s = &m->s;
 	if (a < 0x4000) {
@@ -490,6 +507,9 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 	if (m->extraEeprom) {
 		bool const sda = m->extraEeprom == 2 ? m->s.eeprom64.out : m->s.eeprom.out;
 		input = n == 1 ? (uint8_t) (sda << 3) : 0;
+		if (n == 1 && m->clockChip) {
+			input |= (uint8_t) (m->s.clock35.out << 7);
+		}
 	}
 	if (n == 1 && m->sensorExtraBits) {
 		input = (uint8_t) ((input & ~m->sensorExtraBits) | (sensorNoise(m) & m->sensorExtraBits));
@@ -497,7 +517,95 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 	return (uint8_t) ((m->s.xioOut[n] & m->s.xioDir[n]) | (input & ~m->s.xioDir[n]));
 }
 
+// The S-35390A clock chip: a register for each of eight device bytes from 0x60, every byte least significant bit
+// first. Register 0 is the status (bit 7 resets, bit 6 asks for 24 hours, bit 0 says the power was lost), 2 is the
+// year, month, day, weekday, hour, minute and second, and 3 the last three of those, in BCD
+enum { CLOCK_DEVICE = 0x60 };
+
+static uint8_t turned(uint8_t v) {
+	v = (uint8_t) (v << 4 | v >> 4);
+	v = (uint8_t) ((v & 0x33) << 2 | (v >> 2 & 0x33));
+	return (uint8_t) ((v & 0x55) << 1 | (v >> 1 & 0x55));
+}
+
+static uint8_t* clockRegister(struct Xavix* m, unsigned n, bool read) {
+	return m->s.clock35.data + i2cUnitPage((uint8_t) (CLOCK_DEVICE + n * 2)) + (read ? 8 : 0);
+}
+
+static void clockReset(struct Xavix* m, bool lost) {
+	static const uint8_t first[7] = { 0x07, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00 };
+	for (unsigned n = 0; n < 8; n++) {
+		memset(clockRegister(m, n, false), 0, 16);
+		clockRegister(m, n, true)[7] = 1;   // it answers
+	}
+	for (unsigned i = 0; i < 7; i++) clockRegister(m, 2, true)[i] = turned(first[i]);
+	memcpy(clockRegister(m, 3, true), clockRegister(m, 2, true) + 4, 3);
+	clockRegister(m, 0, true)[0] = lost;
+}
+
+static void clockSecond(struct Xavix* m) {
+	uint8_t* const t = clockRegister(m, 2, true);
+	unsigned v[7];
+	for (unsigned i = 0; i < 7; i++) {
+		uint8_t const b = turned(t[i]);
+		v[i] = (b >> 4) * 10u + (b & 15u);
+	}
+	v[4] %= 40;   // the afternoon's flag is bit 6
+	static const uint8_t days[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	unsigned const month = v[1] >= 1 && v[1] <= 12 ? v[1] : 1, last = days[month - 1] + (month == 2 && !(v[0] & 3));
+	if (++v[6] > 59) {
+		v[6] = 0;
+		if (++v[5] > 59) {
+			v[5] = 0;
+			if (++v[4] > 23) {
+				v[4] = 0;
+				v[3] = (v[3] + 1) % 7;
+				if (++v[2] > last) {
+					v[2] = 1;
+					if (++v[1] > 12) {
+						v[1] = 1;
+						v[0] = (v[0] + 1) % 100;
+					}
+				}
+			}
+		}
+	}
+	for (unsigned i = 0; i < 7; i++) {
+		t[i] = turned((uint8_t) (v[i] / 10 << 4 | v[i] % 10 | (i == 4 && v[4] >= 12 ? 0x40 : 0)));
+	}
+	memcpy(clockRegister(m, 3, true), t + 4, 3);
+}
+
+static void clockLines(struct Xavix* m) {
+	uint8_t const dir = m->s.xioDir[1], out = m->s.xioOut[1];
+	struct I2cMem* const e = &m->s.clock35;
+	uint16_t const before = e->address;
+	i2cUnitLines(e, (dir & 0x40) ? (out >> 6 & 1) : true, (dir & 0x80) ? (out >> 7 & 1) : true);
+	if (e->address == before) return;
+	// A byte written goes to what is read
+	for (unsigned n = 0; n < 8; n++) {
+		uint32_t const at = i2cUnitPage((uint8_t) (CLOCK_DEVICE + n * 2));
+		if (before < at || before >= at + 7 || e->address != before + 1) continue;
+		uint8_t const v = e->data[before];
+		if (n) {
+			e->data[before + 8] = v;
+			if (n == 2 && before - at == 6) {
+				m->s.clockFrames = 0;
+				memcpy(clockRegister(m, 3, true), clockRegister(m, 2, true) + 4, 3);
+			}
+		} else if (v & 0x80) {
+			clockReset(m, false);
+			clockRegister(m, 0, true)[0] = v & 0x70;
+		} else {
+			e->data[before + 8] = v & 0x70;
+		}
+	}
+}
+
 static void xioLines(struct Xavix* m) {
+	if (m->clockChip) {
+		clockLines(m);
+	}
 	if (m->romWindow && (m->s.xioDir[2] & 4)) {
 		m->s.romBank = m->s.xioOut[2] >> 2 & 1;
 	}
@@ -597,7 +705,6 @@ static void shift(struct Xavix* m) {
 
 // ---- The low bus ----
 
-
 // ---- SuperXaviX's additions on the low bus (docs/notes/xavix2000.md, section 4) ----
 
 // A palette port's field, as its wide form: hue 6 bits, saturation 4, lightness 6, each a field of the
@@ -634,6 +741,19 @@ static void palPortWrite(uint8_t* pal, unsigned n, unsigned field, uint8_t v) {
 	pal[0x100 | n] = (uint8_t) (e >> 8);
 }
 
+// The drawing board's 16 Mbit flash, in words. The plotter writes it, a word's low byte first. It
+// takes AMD's commands, and the program polls bit 7 of what it reads for the end of an erase or write, which here is at once
+static bool flashAt(const struct Xavix* m, uint32_t bitAddress) {
+	return m->flash && (bitAddress >> 3 & 0xC00000) == 0xC00000;
+}
+
+static uint8_t plotRead(struct Xavix* m) {
+	uint32_t const at = m->s.pltAddress;
+	uint8_t const v = flashAt(m, at) ? m->flash[at >> 3 & (XAV_FLASH - 1)] : extRead(m, at >> 3 & 0x7FFFFF);
+	m->s.pltAddress += 8;
+	return v;
+}
+
 static bool superRead(struct Xavix* m, uint16_t a, uint8_t* v) {
 	struct XavState* const s = &m->s;
 	if (a >= 0x6A40 && a < 0x6A80) {
@@ -643,7 +763,7 @@ static bool superRead(struct Xavix* m, uint16_t a, uint8_t* v) {
 	} else if (a >= 0x6F64 && a < 0x6F68) {
 		*v = s->plot[a - 0x6F60];
 	} else if (a == 0x6F63) {
-		*v = 0;
+		*v = plotRead(m);
 	} else if (a >= 0x6F78 && a < 0x6F80) {
 		unsigned const which = a >= 0x6F7C, field = a & 3;
 		uint8_t const* const pal = which ? s->bitPal : s->palette;
@@ -660,7 +780,48 @@ static bool superRead(struct Xavix* m, uint16_t a, uint8_t* v) {
 
 // The plotter: each data write puts its low bits, one a pixel, at the bit address, read-modify-write a
 // byte at a time on the external bus
+
+static void flashWrite(struct Xavix* m, uint32_t at, uint16_t word) {
+	struct XavState* const s = &m->s;
+	at &= XAV_FLASH - 2;
+	unsigned const command = at >> 1 & 0x7FF;
+	uint8_t const v = (uint8_t) word;
+	if (s->flashCommand == 0xA0) {   // the word to write: bits only go from 1 to 0
+		m->flash[at] &= v;
+		m->flash[at + 1] &= (uint8_t) (word >> 8);
+		s->flashCommand = 0;
+		s->flashStep = 0;
+	} else if (!s->flashStep && command == 0x555 && v == 0xAA) {
+		s->flashStep = 1;
+	} else if (s->flashStep == 1 && command == 0x2AA && v == 0x55) {
+		s->flashStep = 2;
+	} else if (s->flashStep == 2) {
+		if (s->flashCommand == 0x80 && v == 0x30) {   // a sector: 64 KB, or the boot ones at the bottom
+			uint32_t const size = at >= 0x10000 ? 0x10000 : at >= 0x8000 ? 0x8000 : at >= 0x4000 ? 0x2000 : 0x4000;
+			memset(m->flash + (at & ~(size - 1)), 0xFF, size);
+			s->flashCommand = 0;
+		} else if (s->flashCommand == 0x80 && v == 0x10) {
+			memset(m->flash, 0xFF, XAV_FLASH);
+			s->flashCommand = 0;
+		} else {
+			s->flashCommand = command == 0x555 && (v == 0xA0 || v == 0x80) ? v : 0;
+		}
+		s->flashStep = 0;
+	} else {
+		s->flashStep = 0;
+		s->flashCommand = 0;
+	}
+}
+
 static void plot(struct Xavix* m, uint8_t v) {
+	if (flashAt(m, m->s.pltAddress)) {
+		if (m->s.pltAddress & 8) {
+			flashWrite(m, m->s.pltAddress >> 3, (uint16_t) (v << 8 | m->s.pltByte));
+		}
+		m->s.pltByte = v;
+		m->s.pltAddress += 8;
+		return;
+	}
 	struct XavState* const s = &m->s;
 	for (unsigned n = (unsigned) s->pltMode + 1; n; n--) {
 		uint32_t const byte = s->pltAddress >> 3 & 0x7FFFFF;
@@ -929,7 +1090,7 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 		s->adc = 0xFF;
 		break;
 	case 0x7C00:
-		if (v & 0x80) {
+		if ((v & 0x80) || !(v & 0x40)) {   // acknowledged, or its interrupt turned off
 			s->irqSources &= (uint8_t) ~0x10;
 		}
 		s->timer[0] = (uint8_t) ((s->timer[0] & 0x80 & ~(v & 0x80)) | (v & 0x7F));
@@ -1191,7 +1352,6 @@ static void branch(struct Xavix* m, unsigned* cyc, bool taken) {
 	}
 	*cyc += cycles;
 }
-
 
 // The XaviX 2000's and 2002's opcodes in the slots where they differ from the original chip
 // (docs/notes/xavix2000.md): J, K, L and M, the PA and PB pointers, and the rest
@@ -1631,6 +1791,10 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 			xavFree(m);
 			return false;
 		}
+		if (m->drawing) {
+			m->flash = m->extRam + m->extRamSize - XAV_FLASH;
+			memset(m->flash, 0xFF, XAV_FLASH);
+		}
 	}
 	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2
 	static const char* const sensors[] = { "duelmast", "epo_hamc", "ttv_lotr", "xavix_bowl", "xavix_box", "ban_ult" };
@@ -1689,6 +1853,8 @@ void xavReset(struct Xavix* m, bool power) {
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
 	i2cMemReset(&s->cartEeprom, m->cartEeprom ? m->cartEeprom : 256);
 	memcpy(s->cartEeprom.data, cartEeprom, sizeof cartEeprom);
+	i2cMemReset(&s->clock35, I2CMEM_MAX);
+	clockReset(m, true);
 	i2cMem64Reset(&s->eeprom64, 8192);
 	memcpy(s->eeprom64.data, eeprom64, sizeof eeprom64);
 	s->sound[6] = 0xFF;
@@ -1740,6 +1906,10 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 	m->soundMax = most;
 	double const fps = m->pal ? 50.0 : 60.0;
 	double const clock = XAV_CLOCK * (m->doubleClock ? 2 : 1);
+	if (m->clockChip && ++s->clockFrames >= 60) {
+		s->clockFrames = 0;
+		clockSecond(m);
+	}
 	uint32_t const lineCycles = (uint32_t) (clock / fps / XAV_LINES + 0.5);
 	for (unsigned line = 0; line < XAV_LINES; line++) {
 		s->line = (uint16_t) line;
@@ -1776,6 +1946,7 @@ void xavLoaded(struct Xavix* m) {
 	struct XavState* const s = &m->s;
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->cartEeprom);
+	i2cMemLoaded(&s->clock35);
 	i2cMem64Loaded(&s->eeprom64);
 	s->cpu.nmi = s->cpu.nmi != 0;
 	s->cpu.intNow = s->cpu.intNow != 0;

@@ -835,3 +835,20 @@ frame N, as with 1799 against 1800, to within the mouse pointer.
 16. **Working state.** Only 3 of the 18 XaviX 2000 sets and 1 of the 50 SuperXaviX sets are marked
     working. MAME's comment on one 2000 board suggests buggy 2000 opcodes as a cause, so the
     opcode table itself may still hold errors.
+
+## Found in arqPLUG by reading the sets' own programs
+
+- **Timer interrupt.** Writing `0x7c00` with bit 6 (interrupt enable) clear drops a pending timer
+  interrupt, as writing bit 7 does. Two fitness cartridges' handlers stop the timer by writing 0 and
+  return; with the interrupt left pending they never leave the handler.
+- **Clock chip.** A Seiko S-35390A on extra port 1, SDA on bit 7 and SCL on bit 6: the fitness-camera
+  board 2 and the two-chip fitness cartridges. Device bytes `0x60`-`0x6f`, each a register, every byte
+  least significant bit first. It starts at 1 January 2007 with its power-lost flag set, so a program
+  asks for the date as it would with a flat battery, and it runs on emulated time.
+- **Fitness-camera board 2's EEPROM** is a 24C16 on main port 1, bits 3 and 4. Bits 7 and 6 of extra
+  port 1, where MAME has it, are the clock's.
+- **Fitness-camera board 1's EEPROM** is on extra port 1, bits 3 and 4, not main port 1.
+- **The drawing board's flash** is 16 Mbit at `0xc00000`-`0xdfffff` of the external bus, for the CPU's
+  banks, DMA and the plotter alike. The plotter writes it as 16-bit words, low byte first, with AMD's
+  commands at words `0x555` and `0x2aa`, and `0x6f63` reads the byte at the plotter's address and
+  moves on by 8 bits. The program polls bit 7 there. Its drawings are kept in the last sectors.

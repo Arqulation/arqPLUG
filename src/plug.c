@@ -170,6 +170,10 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		struct PlugRegionData const* const extra = &p->game.region[PLUG_R_EXTRA];
 		xavExtra(p->xav, extra->data, extra->size);
+		struct PlugRegionData const* const drawings = &p->game.region[PLUG_R_DATA];
+		if (p->xav->flash && drawings->size) {
+			memcpy(p->xav->flash, drawings->data, drawings->size < XAV_FLASH ? drawings->size : XAV_FLASH);
+		}
 		// An EEPROM the set gives first contents for, as the board leaves the factory
 		struct PlugRegionData const* const i2c = &p->game.region[PLUG_R_I2CMEM];
 		if (i2c->size && p->xav->extraEeprom == 2) {
@@ -584,6 +588,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 			if (p->xav->cartEeprom) {
 				*size = p->xav->cartEeprom;
 				return p->xav->s.cartEeprom.data;
+			}
+			if (p->xav->flash) {
+				*size = XAV_FLASH;
+				return p->xav->flash;
 			}
 			if (p->xav->eeprom) {
 				*size = p->xav->eeprom;
