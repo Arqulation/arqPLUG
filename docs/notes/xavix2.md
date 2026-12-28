@@ -897,7 +897,10 @@ Where the core departs from MAME, and what running it showed:
 * **Writes to the ROM read back.** domfitad stores a palette's address into a record in the ROM (02170b) and
   fetches it at 021743. Without that its flags take the wrong colours. A cache would do it; ours keeps 16 bytes.
 * **Depth.** Both lists share one depth, so they're drawn together from the back. A list 0 entry's 12 bits cover distances up to 128, and a sprite's 7 or 8
-  are their top bits.
+  are their top bits. The XaviX logo's background has bits 30 and 31 of its last word set, and must lie behind the
+  logo at 4064, so we count them as higher bits of its depth.
+* **The lists take time.** dombikec starts both lists, then copies in the table of the pictures' addresses (E622),
+  done 3000 cycles later. Drawing at once used the last picture's table and scrambled its sprites.
 * **mfhr sets N and Z:** each set's angle code branches on a remainder right after fetching it.
 * **Textured entries.** First colour: bits 0-7 the second corner's weight, 10-14 the light. Second: the pixels'
   place, as a sprite's bank (10-15) and offset in 32 bytes (0-9). Third: bits 0-5 the size's number, 7-14 the
@@ -925,8 +928,17 @@ Where the core departs from MAME, and what running it showed:
   Bits 8 to 11 say what is plugged in (10 alone is the step mat; other values make the program talk to it over
   serial pins). Bits 12 to 15 are the mat's front pads from the left, 16 and 18 its back two (which is which is a
   guess), 17 and 19 nothing. dombikec opens a debug console on bit 4 at its first screen.
-* **dombikec's radio** to the bike is a serial link with an interrupt on pin 2: pin 12 its clock, 11 data out, 14
-  data in, 15 its select. Not modelled: the program says it can't find the bike and goes on without.
+* **dombikec's bike** answers over a serial link: pin 15 low selects its receiver, which interrupts on pin 2 when
+  ready; pin 12 is the clock, 11 data to it, 14 data from it, highest bit first. domfitad has the same code for
+  things other than the mat. A command and its answer are two selections:
+  * C1 00: who is there? 01 and a code from 1 to 7 (any will do). A first byte with bit 7 set lists several.
+  * 02 and settings: the resistance and more, unread by us. Two bytes back.
+  * 03 and a form (its low four bits): 0 the state, 1 a 16-bit number and the pulse, 2 all four bytes. Bit 7 of the
+    state turns over with the pedals, one whole cycle a turn: the program times it (3000 / pictures = turns a
+    minute). Bits 0 to 5 are buttons on the bike in the base's order. What the 16-bit number is isn't known.
+  * Bits 5 and 6 of the first byte count set bits; the program never checks ours.
+  * The race menu looks for the bike again every 128 pictures. Starting in the few pictures that takes leaves the
+    race without it, which looks like the program's own fault.
 
 ### The wireless controllers (epo_dtcj, epo_ssk2, epo_sskj)
 

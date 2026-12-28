@@ -169,6 +169,73 @@ static bool eepromOut(const struct X2* m) {
 
 enum { PAD_CLOCK = 11, PAD_DATA = 21 };
 
+// ---- The bike's receiver ----
+
+// It shares the fitness base's clock on pin 12 and data on pin 11, answers on pin 14 and is selected by pin 15 low.
+// Ready, it interrupts on pin 2; then the program sends a command, or takes the answer the next time it selects it
+enum { BIKE_IDLE, BIKE_COMMAND, BIKE_ANSWER };
+enum { BIKE_DATA = 11, BIKE_CLOCK = 12, BIKE_ANSWERS = 14, BIKE_SELECT = 15, BIKE_READY = 4000, BIKE_CODE = 1 };
+
+static void bikeAnswer(struct X2* m) {
+	struct X2State* const s = &m->s;
+	uint8_t const command = s->bikeData[0] & 7, form = s->bikeData[1] & 15;
+	uint8_t const state = s->crank & 0x8000 ? 0x80 : 0; // turns over once a turn; the low six are its own buttons
+	uint8_t* const d = s->bikeData;
+	d[0] = command;
+	s->bikeLength = 2;
+	if (command == 1) { // who is there
+		d[1] = BIKE_CODE;
+	} else if (command == 3) { // the state, or a number and the pulse, or all of them
+		unsigned n = 1;
+		if (form != 1) {
+			d[n++] = state;
+		}
+		if (form) {
+			d[n++] = 0;
+			d[n++] = 0;
+			d[n++] = 0;
+		}
+		s->bikeLength = (uint8_t) n;
+	} else {
+		d[1] = 0;
+	}
+}
+
+static void bikeLines(struct X2* m, uint32_t lines) {
+	struct X2State* const s = &m->s;
+	uint8_t const now = (uint8_t) (lines >> BIKE_DATA & 31), was = s->bikeLines;
+	enum { DATA = 1, CLOCK = 2, SELECT = 1 << (BIKE_SELECT - BIKE_DATA) };
+	s->bikeLines = now;
+	if ((now ^ was) & SELECT) {
+		if (!(now & SELECT)) {
+			if (s->bikePhase != BIKE_ANSWER) {
+				s->bikePhase = BIKE_COMMAND;
+			}
+			s->bikeBits = 0;
+			s->bikeAt = s->clock + BIKE_READY;
+		} else {
+			s->bikeAt = 0;
+			if (s->bikePhase == BIKE_COMMAND && s->bikeBits >= 16) {
+				bikeAnswer(m);
+				s->bikePhase = BIKE_ANSWER;
+			} else {
+				s->bikePhase = BIKE_IDLE;
+			}
+		}
+	} else if (!(now & SELECT) && (now ^ was) & CLOCK) {
+		unsigned const at = s->bikeBits >> 3, bit = 7 - (s->bikeBits & 7);
+		if (s->bikePhase == BIKE_ANSWER && !(now & CLOCK)) {
+			s->bikeOut = at < s->bikeLength && s->bikeData[at] >> bit & 1;
+			s->bikeBits += s->bikeBits < 255;
+		} else if (s->bikePhase == BIKE_COMMAND && now & CLOCK) {
+			if (at < sizeof s->bikeData) {
+				s->bikeData[at] = (uint8_t) ((s->bikeData[at] & ~(1 << bit)) | (now & DATA) << bit);
+			}
+			s->bikeBits += s->bikeBits < 255;
+		}
+	}
+}
+
 static void pioLines(struct X2* m) {
 	if (!m->board) {
 		return;
@@ -185,6 +252,9 @@ static void pioLines(struct X2* m) {
 			m->s.padAt += m->s.padAt < 32;
 		}
 		m->s.padLines = lines;
+		if (!m->mat) {
+			bikeLines(m, latch);
+		}
 		i2cMem64Lines(&m->s.eeprom64, scl, sda);
 	} else {
 		i2cMemLines(&m->s.eeprom, scl, sda);
@@ -304,6 +374,9 @@ static uint32_t inputs(const struct X2* m) {
 			unsigned const at = m->s.padAt;
 			bool const held = at < 20 && (b & base[at] || (m->mat && (at == 10 || b & mat[at])));
 			in |= (uint32_t) !held << PAD_DATA;
+			if (!m->mat) {
+				in = (in & ~(1u << BIKE_ANSWERS)) | (uint32_t) m->s.bikeOut << BIKE_ANSWERS;
+			}
 		}
 	}
 	return in;
@@ -677,7 +750,7 @@ static void drawTriangle(struct X2* m, struct View v, uint32_t i) {
 }
 
 // Both lists together, the farthest first, since a dot can let what's behind it through. A sprite's depth makes
-// the top bits of the triangles' twelve. At one depth a list's first entry ends on top, and sprites over triangles
+// the top bits of the triangles' twelve. The logo's background alone has bits 30 and 31 set, and lies behind all. At one depth a list's first entry ends on top, and sprites over triangles
 static void drawLists(struct X2* m, unsigned which) {
 	uint32_t const triangles = which & 1 ? io16(m, 0xFFFFE404u) : 0, sprites = which & 2 ? io16(m, 0xFFFFE410u) : 0;
 	uint32_t const at0 = io16(m, 0xFFFFE400u), at1 = io16(m, 0xFFFFE40Cu);
@@ -685,7 +758,8 @@ static void drawLists(struct X2* m, unsigned which) {
 	struct View const v = view(m);
 	uint32_t n = 0;
 	for (uint32_t i = 0; i < triangles; i++) {
-		m->order[n++] = (rd(m, at0 + 16 * i + 12, 4) >> 15 & 0xFFF) << 17 | 0x10000 | (0xFFFF - i);
+		uint32_t const last = rd(m, at0 + 16 * i + 12, 4);
+		m->order[n++] = (last >> 30) << 29 | (last >> 15 & 0xFFF) << 17 | 0x10000 | (0xFFFF - i);
 	}
 	for (uint32_t i = 0; i < sprites; i++) {
 		uint32_t const lo = rd(m, at1 + 8 * i, 4);
@@ -701,17 +775,17 @@ static void drawLists(struct X2* m, unsigned which) {
 	}
 }
 
-// The programs start both lists back to back, so the first waits for the second, or for the frame's end
+// Drawing takes the chip time: dombikec starts the lists and fills in the pictures' addresses 3000 cycles later. So
+// the lists wait a little, or for the frame's end, which also gives the programs time to start both
+enum { DRAW_WAIT = 4096 };
+
 static void listStarted(struct X2* m, unsigned which) {
 	if (m->lists & which) {
 		drawLists(m, m->lists);
 		m->lists = 0;
 	}
 	m->lists |= which;
-	if (m->lists == 3) {
-		drawLists(m, 3);
-		m->lists = 0;
-	}
+	m->s.drawAt = m->s.clock + DRAW_WAIT;
 }
 
 static void clearCanvas(struct X2* m) {
@@ -1072,7 +1146,7 @@ static void timersRun(struct X2* m) {
 // When the next timer or DMA is due, or the frame's end
 static uint64_t nextEvent(const struct X2State* s, uint64_t end) {
 	uint64_t at = end;
-	uint64_t const due[] = { s->dmaAt, s->sensorAt, s->timerAt[0], s->timerAt[1], s->gripAt };
+	uint64_t const due[] = { s->dmaAt, s->sensorAt, s->timerAt[0], s->timerAt[1], s->gripAt, s->bikeAt, s->drawAt };
 	for (unsigned i = 0; i < sizeof due / sizeof *due; i++) {
 		at = due[i] && due[i] < at ? due[i] : at;
 	}
@@ -1253,7 +1327,7 @@ static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 		pioLines(m);
 	}
 	// The receiver's edge is acknowledged at E26A; epo_ssk2 only turns the edge round
-	if ((touches(a, size, 0xFFFFE26Au) && (s->io[0x26A] & 8)) || touches(a, size, 0xFFFFE269u)) {
+	if ((touches(a, size, 0xFFFFE26Au) && (s->io[0x26A] & 12)) || touches(a, size, 0xFFFFE269u)) {
 		s->active &= (uint16_t) ~(1u << IRQ_EDGE);
 	}
 	if (touches(a, size, 0xFFFFE238u) && m->debug) {
@@ -1655,7 +1729,9 @@ void x2Reset(struct X2* m) {
 	s->io[0x60E] = s->io[0x60F] = 0;
 	memset(s->voice, 0, sizeof s->voice);
 	s->active = 0;
-	s->sensorAt = s->gripAt = 0;
+	s->sensorAt = s->gripAt = s->bikeAt = s->drawAt = 0;
+	s->bikeLines = 31;
+	s->bikePhase = BIKE_IDLE;
 	s->gripLine = 1;
 	s->handX = s->handY = 32 * 256;
 	s->handShown = s->swing = s->push = 0;
@@ -1693,6 +1769,10 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	if (x2Hands(m)) {
 		handsRun(m);
 	}
+	if (m->board == 2 && !m->mat) { // R pedals at 90 turns a minute, L at 60, both at 120: 3000 pictures a minute
+		uint16_t const held = m->buttons & (PLUG_L | PLUG_R);
+		s->crank += (uint16_t) ((held == (PLUG_L | PLUG_R) ? 120 : held & PLUG_R ? 90 : held ? 60 : 0) * 65536 / 3000);
+	}
 	if (m->keys && m->keys->grip && !s->gripAt) {
 		s->gripStep = 0;
 		s->gripAt = s->clock + GRIP_CELL; // once a picture: how often a real one repeats isn't known
@@ -1710,6 +1790,17 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 		}
 		if (s->sensorAt && s->clock >= s->sensorAt) {
 			sensorDone(m);
+		}
+		if (s->drawAt && s->clock >= s->drawAt) {
+			s->drawAt = 0;
+			drawLists(m, m->lists);
+			m->lists = 0;
+		}
+		if (s->bikeAt && s->clock >= s->bikeAt) {
+			s->bikeAt = 0;
+			if (s->io[0x268] & 4) {
+				irqRaise(m, IRQ_EDGE);
+			}
 		}
 		if (s->gripAt && s->clock >= s->gripAt) {
 			gripRun(m);
@@ -1735,6 +1826,7 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	if (m->lists) {
 		drawLists(m, m->lists);
 		m->lists = 0;
+		m->s.drawAt = 0;
 	}
 	// The vblank: show what was painted, clear the canvas to the background and tell the program
 	struct View const v = view(m);

@@ -59,6 +59,13 @@ struct X2State {
 	uint16_t gripCells;          // what it is sending, first level lowest
 	uint8_t gripStep, gripLine;  // how far it has got; the receiver's line, 1 at rest
 	uint8_t padAt, padLines;     // the fitness base's button register: the bit it gives, and its lines as last driven
+	uint64_t drawAt;             // when the lists started are drawn, 0 for none
+	uint64_t bikeAt;             // when the bike's receiver is ready, 0 for not waiting
+	uint8_t bikePhase;           // what it does while selected (enum in xavix2.c)
+	uint8_t bikeLines, bikeOut;  // its lines as last driven; the bit it gives
+	uint8_t bikeBits, bikeLength; // the bits passed in this message, and the answer's bytes
+	uint8_t bikeData[8];
+	uint16_t crank;              // the pedals' place in a turn
 	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
 	uint32_t frameRest;          // the part-cycles carried between frames, in parts of a second's frames
 	uint16_t active, enable, nmi; // the interrupt controller's levels
