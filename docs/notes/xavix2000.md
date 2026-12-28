@@ -469,7 +469,8 @@ Everything else on the low bus is as on the original chip.
      the real rule; some other mode value probably enables it **(uncertain)**.
 - What segments 1-15 are for is unknown in MAME. They add to the ordinary segments of the same number: two boards'
   layers in mode `0x02` take their tiles from segment 1, whose ordinary register is 0 and whose extended one has the
-  address. We add the pair in every mode but `0x0d`, and only the low 25 bits of the extended one: a program can
+  address. We add the pair in every mode but `0x0d` and `0x0e` (one board's mode `0x0e` layer
+  has its address in the ordinary register while the extended one still holds another screen's), and only the low 25 bits of the extended one: a program can
   leave others set above them.
 
 ### Extra ROM region above 24 bits

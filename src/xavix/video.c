@@ -59,10 +59,11 @@ static inline uint32_t extSegment(const struct Xavix* m, unsigned n) {
 	return (uint32_t) e[0] | (uint32_t) e[1] << 8 | (uint32_t) e[2] << 16 | (uint32_t) (e[3] & 1) << 24;
 }
 
-// Where a graphics segment starts: SuperXaviX adds its extended register to the first chip's
-static inline uint32_t segment(const struct Xavix* m, unsigned n) {
+// Where a graphics segment starts. SuperXaviX adds its extended register to the first chip's, but not in
+// the layers' mode 0x0E, which one program uses with another screen's address left in it.
+static inline uint32_t segment(const struct Xavix* m, unsigned mode, unsigned n) {
 	return ((uint32_t) m->s.segments[2 * n + 1] << 16 | (uint32_t) m->s.segments[2 * n] << 8) +
-	       (m->generation == 2 ? extSegment(m, n) : 0);
+	       (m->generation == 2 && mode != 0x0E ? extSegment(m, n) : 0);
 }
 
 // bpp bits from the bitstream at address, starting bit bits into it, low bit first
@@ -156,7 +157,7 @@ static void drawLayer(struct Xavix* m, uint32_t* row, unsigned which, unsigned l
 		}
 		uint32_t address;
 		if (header) {
-			address = mode == 0x14 ? tile : segment(m, tile >> 12 & 15) + (tile & 0xFFF);
+			address = mode == 0x14 ? tile : segment(m, mode, tile >> 12 & 15) + (tile & 0xFFF);
 			uint8_t b = xavVideoRead(m, address++ & 0xFFFFFF);
 			palette = b >> 4;
 			flipX = (b & 1) && (b & 4);
@@ -167,12 +168,12 @@ static void drawLayer(struct Xavix* m, uint32_t* row, unsigned which, unsigned l
 		} else if (wide) {
 			address = mode == 0x07 ? tile * 8 : tile;
 		} else if (mode & 2) {
-			address = mode & 1 ? segment(m, tile >> 12 & 15) + (tile & 0xFFF) : segment(m, tile >> 13 & 7) + (tile & 0x1FFF) * 8;
+			address = mode & 1 ? segment(m, mode, tile >> 12 & 15) + (tile & 0xFFF) : segment(m, mode, tile >> 13 & 7) + (tile & 0x1FFF) * 8;
 		} else if (mode == 0x0D && m->generation == 2) {
 			// SuperXaviX's tile mode from extended segment 0
 			address = extSegment(m, 0) + tile * (tw * th / 8) * bpp;
 		} else {
-			address = segment(m, 0) + tile * (tw * th / 8) * bpp;
+			address = segment(m, mode, 0) + tile * (tw * th / 8) * bpp;
 		}
 		int const x = (int) (col * tw + r[4]) & 255;
 		struct Look const how = look(m, flipX, flipY);
@@ -217,11 +218,11 @@ static void drawSprites(struct Xavix* m, uint32_t* row, unsigned line, int clipL
 		}
 		uint32_t address;
 		switch (mode) {
-		case 0x02: address = segment(m, tile >> 13 & 7) + (tile & 0x1FFF) * 8; break;
+		case 0x02: address = segment(m, mode, tile >> 13 & 7) + (tile & 0x1FFF) * 8; break;
 		case 0x04: address = tile; break;
 		case 0x07: address = tile * 8; break;
 		default:
-			address = segment(m, 0) + tile * (w * h / 8) * bpp;
+			address = segment(m, mode, 0) + tile * (w * h / 8) * bpp;
 			break;
 		}
 		unsigned const y = line - (unsigned) top;
