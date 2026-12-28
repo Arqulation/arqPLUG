@@ -52,6 +52,7 @@ struct X2 {
 	uint8_t* rom;    // 16 MB, the set's ROM from offset 0, zeros after it
 	uint8_t board;   // 0 plain, 1 the Bandai boards, 2 the fitness cartridges
 	uint8_t sdaPin, sclPin;
+	const struct X2Keys* keys; // the set's own buttons, NULL for the board's list
 	uint16_t buttons;
 	unsigned width, height;              // the picture's size, as last shown
 	uint32_t screen[X2_MAX_WIDTH * X2_MAX_HEIGHT]; // the visible part, cleared each vblank, so not kept
@@ -60,8 +61,8 @@ struct X2 {
 	bool debug;                          // print the debug port's text to stderr (XAVIX2_DEBUG set)
 };
 
-// Takes the set's ROM and its input ports' name CRC, which tells the board
-bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t portsName);
+// Takes the set's ROM, its name's CRC, which tells its buttons, and its input ports', which tells the board
+bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t name, uint32_t portsName);
 void x2Free(struct X2* m);
 void x2Reset(struct X2* m);
 void x2Buttons(struct X2* m, uint16_t buttons);

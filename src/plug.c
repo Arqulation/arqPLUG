@@ -230,7 +230,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "the set has no program ROM");
 		}
 		p->x2 = malloc(sizeof *p->x2);
-		if (!p->x2 || !x2Init(p->x2, rom->data, rom->size, p->game.set->ports)) {
+		if (!p->x2 || !x2Init(p->x2, rom->data, rom->size, p->game.set->name, p->game.set->ports)) {
 			free(p->x2);
 			p->x2 = NULL;
 			return loadFail(p, "out of memory");

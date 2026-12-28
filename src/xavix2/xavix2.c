@@ -150,11 +150,30 @@ static void pioLines(struct X2* m) {
 	}
 }
 
+// The sets whose buttons are known, each found by pressing its pins one by one at its menus
+struct X2Keys {
+	const char* set;
+	struct { uint16_t button; uint8_t pin; } key[8];
+};
+
+static const struct X2Keys setKeys[] = {
+	{"ban_db2j", {{PLUG_A, 19}, {PLUG_B, 16}}}, // S and the star
+	{"epo_dab2j", {{PLUG_A, 12}, {PLUG_B, 13}, {PLUG_X, 16}, {PLUG_START, 17}, {PLUG_Y, 18}, {PLUG_LEFT, 19}, {PLUG_RIGHT, 20}}},
+	{"epo_dabj", {{PLUG_A, 13}, {PLUG_B, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}}},
+	{"epo_dtcj", {{PLUG_A, 14}}},
+	{"epo_pabj", {{PLUG_A, 13}, {PLUG_START, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}, {PLUG_B, 17}, {PLUG_X, 18}}},
+	{"epo_sskj", {{PLUG_A, 14}, {PLUG_B, 15}}},
+};
+
 // What the input pins read: the pad's buttons where the board's port list puts them, active high
 static uint32_t inputs(const struct X2* m) {
 	uint16_t const b = m->buttons;
 	uint32_t in = 0;
-	if (m->board == 1) {
+	if (m->keys) {
+		for (unsigned i = 0; i < 8 && m->keys->key[i].button; i++) {
+			in |= (b & m->keys->key[i].button) ? 1u << m->keys->key[i].pin : 0;
+		}
+	} else if (m->board == 1) {
 		// Buttons 1 and 2 at 16 and 17, the stick's up and down at 18 and 19, buttons 3 up from 0
 		static const uint16_t pad[] = { PLUG_X, PLUG_Y, PLUG_L, PLUG_R, PLUG_START, PLUG_SELECT, PLUG_LEFT, PLUG_RIGHT };
 		for (unsigned i = 0; i < sizeof pad / sizeof *pad; i++) {
@@ -1068,7 +1087,7 @@ static unsigned step(struct X2* m) {
 
 // ---- The machine ----
 
-bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t portsName) {
+bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t name, uint32_t portsName) {
 	memset(m, 0, sizeof *m);
 	m->rom = calloc(1, X2_ROM_SIZE);
 	if (!m->rom) {
@@ -1083,6 +1102,11 @@ bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t portsName)
 		m->board = 2;
 		m->sdaPin = 16;
 		m->sclPin = 17;
+	}
+	for (unsigned i = 0; i < sizeof setKeys / sizeof *setKeys; i++) {
+		if (name == plugNameCrc(setKeys[i].set, strlen(setKeys[i].set))) {
+			m->keys = &setKeys[i];
+		}
 	}
 	m->debug = getenv("XAVIX2_DEBUG") != NULL;
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);

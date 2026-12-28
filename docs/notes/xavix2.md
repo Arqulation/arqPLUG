@@ -852,7 +852,7 @@ Where the core departs from MAME, and what running it showed:
 * **Sensor capture.** E241 = 2 starts it, E244 to E246 is the buffer, E24A the place reached, E232 the bit
   time. The packet is 1, 0, 1, six 6-bit numbers and 1. Timer 1 is the program's time limit for it.
 * **Maths unit** at E800-E864: a 3 x 4 matrix at E800-E82C (16.16), source E860, destinations E862 and E864,
-  count E85A, command E858, status E859 (bit 5 busy), result E85C. Not emulated yet.
+  count E85A, command E858, status E859 (bit 5 busy), result E85C.
 * **Sound.** EA0A takes 0xC0 | voice to start and 0x80 | voice to stop (bit 15 busy), EA10 up are the playing
   bits, and each voice has 64 bytes at 0xC0010000. Not emulated yet.
 * **The screen.** E656 and E658 are the canvas position of its corner, E650 the dot's width (8 gives 640 dots,
@@ -870,3 +870,20 @@ Where the core departs from MAME, and what running it showed:
 * **Maths unit commands used:** 10 matrix x matrix, C transforms points, F rotates and lights normals, B colours
   lit triangles, E lights textured ones, 4D projects into list 0 and leaves the number kept in E85C, 11 is a
   square root.
+* **Points** have eight bits of fraction, fewer by their low two bits (3 in epo_sskj). Normals don't scale. The
+  matrix for points is 8.8 with 16.16 moves.
+* **Projection.** E840 is the distance in dots, E848 and E84A the middle in half dots. C gives each point 8 bytes:
+  the depth in 16.16, then y and x in half dots. 1, 2 and 3 are C in three steps (transform, divide, add the
+  middle); 2's y and x count up and left. 7 is 1 without the matrix's moves.
+* **Light.** E84C is the light's strength, E856 what is there without it, E850-E854 its direction. 31 is a
+  colour's full brightness: this scale is a reading of the numbers, not checked against a real unit.
+* **Depth.** Both lists share one depth. A list 0 entry's 12 bits cover distances up to 128, and a sprite's 7 or 8
+  are their top bits.
+* **mfhr sets N and Z:** each set's angle code branches on a remainder right after fetching it.
+* **Textured entries.** First colour: bits 0-7 the second corner's weight, 10-14 the light. Second: the pixels'
+  place, as a sprite's bank (10-15) and offset in 32 bytes (0-9). Third: bits 0-5 the size's number, 7-14 the
+  third corner's weight. Weights have six bits of fraction and hold the perspective.
+* **Textures** are two triangles, each folded to half its height: the part past the middle line is turned round
+  beside the rest. A 64-bit word is a block of 8 x 4 dots at 2 bits. The blocks at other depths are inferred.
+* **Pins.** epo_dabj, epo_dab2j and epo_pabj have a letter pad on pins 0-12, a key joining two pins; the program
+  drives one at a time. The buttons found are in setKeys in src/xavix2/xavix2.c.
