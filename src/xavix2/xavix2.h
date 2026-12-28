@@ -76,6 +76,7 @@ struct X2 {
 	uint8_t* rom;    // 16 MB, the set's ROM from offset 0, zeros after it
 	uint8_t board;   // 0 plain, 1 the Bandai boards, 2 the fitness cartridges, 3 the Epoch sports sets
 	uint8_t sdaPin, sclPin;
+	bool mat; // the fitness base has the step mat plugged in
 	const struct X2Keys* keys; // the set's own buttons, NULL for the board's list
 	uint16_t buttons;
 	uint64_t typed;              // the letter pad's keys (enum PlugKey)

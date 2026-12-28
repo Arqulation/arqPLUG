@@ -297,9 +297,13 @@ static uint32_t inputs(const struct X2* m) {
 		in &= ~(1u << m->sdaPin | 1u << m->sclPin);
 		in |= (uint32_t) eepromOut(m) << m->sdaPin;
 		if (m->board == 2) { // low for a button held
-			// Yes, no, back and on, up and down; the last two aren't known
-			static const uint16_t pad[] = { PLUG_A, PLUG_B, PLUG_LEFT, PLUG_RIGHT, PLUG_UP, PLUG_DOWN, PLUG_X, PLUG_Y };
-			in |= (uint32_t) !(m->s.padAt < sizeof pad / sizeof *pad && b & pad[m->s.padAt]) << PAD_DATA;
+			// The base's yes, no, back, on, up and down, then what is plugged in, then the mat's pads: the front
+			// row from the left, and the back two. Bit 10 alone says a mat; 17 and 19 do nothing.
+			static const uint16_t base[20] = { PLUG_A, PLUG_B, PLUG_LEFT, PLUG_RIGHT, PLUG_UP, PLUG_DOWN };
+			static const uint16_t mat[20] = { [12] = PLUG_LEFT, PLUG_L, PLUG_R, PLUG_RIGHT, PLUG_Y, 0, PLUG_X };
+			unsigned const at = m->s.padAt;
+			bool const held = at < 20 && (b & base[at] || (m->mat && (at == 10 || b & mat[at])));
+			in |= (uint32_t) !held << PAD_DATA;
 		}
 	}
 	return in;
@@ -1611,6 +1615,7 @@ bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t name, uint
 		m->sclPin = 20;
 	} else if (portsName == plugNameCrc("domyos", 6)) {
 		m->board = 2;
+		m->mat = name == plugNameCrc("domfitad", 8);
 		m->sdaPin = 16;
 		m->sclPin = 17;
 	}

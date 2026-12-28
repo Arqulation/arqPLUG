@@ -196,7 +196,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
 18. **XaviX.** The dance mats' and motion sensors' inputs of the newest boards aren't done, and the drawing board's
     buttons aren't named.
 19. **XaviX 2.** All twelve sets draw and have controls. Still to do: dombikec's radio to the bike, a fight in
-    ban_db2j, and what the last two of the fitness base's buttons do.
+    ban_db2j, and domfitad's clock.
 
 ## Decided
 
