@@ -282,6 +282,60 @@ static void drawSprites(struct X2* m) {
 	}
 }
 
+// A texture is kept as two triangles, each folded into half its height: the part past the middle line is
+// turned round beside the rest. A 64-bit word is a block of dots, as wide as this for each depth
+struct Texture {
+	uint32_t data; // where its pixels start
+	unsigned w, h, bpp, bank;
+	unsigned blockW, blockH, columns, lines;
+};
+
+static struct Texture texture(struct X2* m, uint32_t at) {
+	static uint8_t const widths[8] = {8, 8, 7, 4, 4, 5, 3, 4};
+	uint32_t const where = rd(m, at + 10, 2), size = rd(m, at + 12, 2) & 0x3F;
+	uint32_t const desc = rd(m, io16(m, 0xFFFFE608u) + 4 * size, 4);
+	struct Texture t;
+	t.data = (rd(m, io16(m, 0xFFFFE622u) + 2 * (where >> 10), 2) << 14) + (where & 0x3FF) * 32;
+	t.w = (desc & 0xFF) + 1;
+	t.h = (desc >> 8 & 0xFF) + 1;
+	t.bpp = (desc >> 24 & 7) + 1;
+	t.bank = desc >> 27;
+	t.blockW = widths[t.bpp - 1];
+	t.blockH = 64 / t.bpp / t.blockW;
+	t.columns = (t.w + t.blockW - 1) / t.blockW;
+	t.lines = ((t.h + 2) / 2 + t.blockH - 1) / t.blockH * t.blockH;
+	return t;
+}
+
+static uint16_t texel(struct X2* m, const struct Texture* t, unsigned x, unsigned y) {
+	if (y >= t->lines) {
+		x = t->columns * t->blockW - 1 - x;
+		y = t->lines * 2 - 1 - y;
+	}
+	uint32_t const at = t->data + 8 * (y / t->blockH * t->columns + x / t->blockW);
+	unsigned const bit = (y % t->blockH * t->blockW + x % t->blockW) * t->bpp;
+	uint64_t const word = (uint64_t) rd(m, at, 4) | (uint64_t) rd(m, at + 4, 4) << 32;
+	unsigned const index = (t->bank << t->bpp | (unsigned) (word >> bit & ((1u << t->bpp) - 1))) & 0x1FF;
+	return (uint16_t) (m->s.cram[index * 4] | m->s.cram[index * 4 + 1] << 8);
+}
+
+// A textured entry has two weights in place of the first and third colours' low bits, with six bits of
+// fraction: how much the second and third corners count against the first, which is what makes a texture
+// shrink into the distance. The first colour's top five bits are the light
+static uint16_t textured(struct X2* m, const struct Texture* t, const int e[3], uint32_t w1, uint32_t w2,
+		unsigned lit) {
+	int64_t const a = (int64_t) e[1] * w1, b = (int64_t) e[2] * w2, sum = (int64_t) e[0] * 64 + a + b;
+	unsigned x = (unsigned) (a * t->w / sum), y = (unsigned) (b * t->h / sum);
+	x = x < t->w ? x : t->w - 1;
+	y = y < t->h ? y : t->h - 1;
+	uint16_t const c = texel(m, t, x, y);
+	uint16_t out = c & 0x8000;
+	for (unsigned s = 0; s < 15; s += 5) {
+		out |= (uint16_t) ((c >> s & 31) * lit / 31 << s);
+	}
+	return out;
+}
+
 // List 0: triangles, 16 bytes each. The first 64 bits are a flag and three corners, 10 bits of y then 11
 // of x; then a colour for each corner and the depth, from the third colour's top bit up
 static void drawTriangles(struct X2* m) {
@@ -301,9 +355,6 @@ static void drawTriangles(struct X2* m) {
 			px[n] = (int) (pos >> (11 + 21 * n) & 0x7FF) - v.x;
 			c[n] = (uint16_t) rd(m, at + 8 + 2 * n, 2);
 		}
-		if (!(pos & 1)) {
-			continue; // textured
-		}
 		int const area = (px[1] - px[0]) * (py[2] - py[0]) - (px[2] - px[0]) * (py[1] - py[0]);
 		if (!area) {
 			continue;
@@ -320,6 +371,10 @@ static void drawTriangles(struct X2* m) {
 		y0 = y0 < 0 ? 0 : y0;
 		x1 = x1 > v.w ? v.w : x1;
 		y1 = y1 > v.h ? v.h : y1;
+		struct Texture tex = {0};
+		if (!(pos & 1)) {
+			tex = texture(m, at);
+		}
 		bool const flat = ((c[0] ^ c[1]) & 0x7FFF) == 0 && ((c[0] ^ c[2]) & 0x7FFF) == 0;
 		for (int y = y0; y < y1; y++) {
 			for (int x = x0; x < x1; x++) {
@@ -332,7 +387,12 @@ static void drawTriangles(struct X2* m) {
 					continue;
 				}
 				uint16_t mix = c[0];
-				if (!flat) {
+				if (!(pos & 1)) {
+					mix = textured(m, &tex, e, c[0] & 0xFF, c[2] >> 7 & 0xFF, c[0] >> 10 & 31);
+					if (mix & 0x8000) {
+						continue;
+					}
+				} else if (!flat) {
 					mix = 0;
 					for (unsigned s = 0; s < 15; s += 5) {
 						int64_t sum = 0;
@@ -358,11 +418,13 @@ static void clearCanvas(struct X2* m) {
 
 // ---- The maths unit: models' points into the triangles' list ----
 
-// A point or normal is three signed 10-bit numbers from bit 2 up: z, y, x
-static void unpack(uint32_t v, int32_t p[3]) {
-	p[2] = (int32_t) sext(v >> 2 & 0x3FF, 10);
-	p[1] = (int32_t) sext(v >> 12 & 0x3FF, 10);
-	p[0] = (int32_t) sext(v >> 22, 10);
+// A point or normal is three signed 10-bit numbers from bit 2 up: z, y, x. A point's have eight bits of
+// fraction, and the low two bits say how many fewer
+static void unpack(uint32_t v, bool point, int32_t p[3]) {
+	int32_t const scale = point ? 1 << (v & 3) : 1;
+	p[2] = (int32_t) sext(v >> 2 & 0x3FF, 10) * scale;
+	p[1] = (int32_t) sext(v >> 12 & 0x3FF, 10) * scale;
+	p[0] = (int32_t) sext(v >> 22, 10) * scale;
 }
 
 // 10: the matrix at the source times the one in the registers, both three rows of three 16.16 numbers and
@@ -394,7 +456,7 @@ static void transform(struct X2* m, const int32_t p[3], bool move, int64_t v[3])
 		for (unsigned k = 0; k < 3; k++) {
 			sum += (int64_t) (int16_t) io16(m, 0xFFFFE800u + 16 * row + 4 * k) * p[k];
 		}
-		v[row] = sum * 256 + (move ? (int32_t) io32(m, 0xFFFFE80Cu + 16 * row) : 0);
+		v[row] = sum + (move ? (int32_t) io32(m, 0xFFFFE80Cu + 16 * row) : 0);
 	}
 }
 
@@ -413,7 +475,7 @@ static void projectPoints(struct X2* m, uint32_t src, uint32_t dst, uint32_t cou
 	for (uint32_t i = 0; i < count; i++) {
 		int32_t p[3];
 		int64_t v[3];
-		unpack(rd(m, src + 4 * i, 4), p);
+		unpack(rd(m, src + 4 * i, 4), true, p);
 		transform(m, p, true, v);
 		wr(m, dst + 8 * i, 4, (uint32_t) (int32_t) v[2]);
 		wr(m, dst + 8 * i + 4, 2, placed(m, onScreen(m, v[1], v[2]), 0xFFFFE84Au, CANVAS_H));
@@ -425,7 +487,7 @@ static void projectPoints(struct X2* m, uint32_t src, uint32_t dst, uint32_t cou
 static uint8_t light(struct X2* m, uint32_t packed) {
 	int32_t n[3];
 	int64_t dot = 0;
-	unpack(packed, n);
+	unpack(packed, false, n);
 	for (unsigned row = 0; row < 3; row++) {
 		int64_t sum = 0;
 		for (unsigned k = 0; k < 3; k++) {
@@ -445,12 +507,14 @@ static void placeTriangles(struct X2* m, uint32_t points, uint32_t list, uint32_
 		uint32_t const flags = rd(m, from, 2);
 		int64_t depth = 0;
 		int x[3], y[3];
+		int32_t zs[3];
 		bool seen = true;
 		for (unsigned n = 0; n < 3; n++) {
 			uint32_t const p = points + 8 * rd(m, from + 2 + 2 * n, 2);
 			int32_t const z = (int32_t) rd(m, p, 4);
 			y[n] = (int) rd(m, p + 4, 2);
 			x[n] = (int) rd(m, p + 6, 2);
+			zs[n] = z;
 			depth += z;
 			seen &= z > 0 && x[n] != 0xFFFF && y[n] != 0xFFFF;
 		}
@@ -462,8 +526,14 @@ static void placeTriangles(struct X2* m, uint32_t points, uint32_t list, uint32_
 		for (unsigned n = 0; n < 3; n++) {
 			pos |= (uint64_t) (y[n] >> 1) << (1 + 21 * n) | (uint64_t) (x[n] >> 1) << (11 + 21 * n);
 		}
-		depth = depth / 3 >> 19;
-		uint32_t const colours = rd(m, from + 8, 4), rest = rd(m, from + 12, 4);
+		depth = depth / 3 >> 11; // 128 is as far as it goes
+		uint32_t colours = rd(m, from + 8, 4), rest = rd(m, from + 12, 4);
+		if (!(flags & 1)) { // the texture's weights go with how near the corners are
+			uint64_t const w1 = (uint64_t) (colours & 0xFF) * (uint32_t) zs[0] / (uint32_t) zs[1];
+			uint64_t const w2 = (uint64_t) (rest >> 7 & 0xFF) * (uint32_t) zs[0] / (uint32_t) zs[2];
+			colours = (colours & ~0xFFu) | (uint32_t) (w1 > 255 ? 255 : w1);
+			rest = (rest & ~0x7F80u) | (uint32_t) (w2 > 255 ? 255 : w2) << 7;
+		}
 		wr(m, to, 4, (uint32_t) pos);
 		wr(m, to + 4, 4, (uint32_t) (pos >> 32));
 		wr(m, to + 8, 4, colours);
@@ -488,13 +558,13 @@ static void maths(struct X2* m, uint8_t command) {
 	uint32_t const src = io16(m, 0xFFFFE860u), count = io16(m, 0xFFFFE85Au) + 1u;
 	uint32_t const dst = io16(m, 0xFFFFE862u), list = io16(m, 0xFFFFE864u);
 	switch (command & 0x3F) {
-	// 0C in its three steps. 1 leaves z, y and x in 16.16; 2 the depth, then y and x from the middle; 3
-	// adds the middle
+	// 0C in its three steps. 1 leaves z, y and x in 16.16; 2 the depth, then how far up and left of the
+	// middle; 3 takes those from the middle
 	case 0x01: case 0x07: // 7 without the matrix's moves
 		for (uint32_t i = 0; i < count; i++) {
 			int32_t p[3];
 			int64_t v[3];
-			unpack(rd(m, src + 4 * i, 4), p);
+			unpack(rd(m, src + 4 * i, 4), true, p);
 			transform(m, p, command == 1, v);
 			for (unsigned k = 0; k < 3; k++) {
 				wr(m, dst + 12 * i + 4 * k, 4, (uint32_t) (int32_t) v[2 - k]);
@@ -504,8 +574,8 @@ static void maths(struct X2* m, uint8_t command) {
 	case 0x02:
 		for (uint32_t i = 0; i < count; i++) {
 			int32_t const z = (int32_t) rd(m, src + 12 * i, 4);
-			int64_t const y = onScreen(m, (int32_t) rd(m, src + 12 * i + 4, 4), z);
-			int64_t const x = onScreen(m, (int32_t) rd(m, src + 12 * i + 8, 4), z);
+			int64_t const y = -onScreen(m, (int32_t) rd(m, src + 12 * i + 4, 4), z);
+			int64_t const x = -onScreen(m, (int32_t) rd(m, src + 12 * i + 8, 4), z);
 			wr(m, dst + 8 * i, 4, (uint32_t) z);
 			wr(m, dst + 8 * i + 4, 2, (uint32_t) (y > 0x7FFF ? 0x7FFF : y < -0x8000 ? -0x8000 : y));
 			wr(m, dst + 8 * i + 6, 2, (uint32_t) (x > 0x7FFF ? 0x7FFF : x < -0x8000 ? -0x8000 : x));
@@ -515,8 +585,8 @@ static void maths(struct X2* m, uint8_t command) {
 		for (uint32_t i = 0; i < count; i++) {
 			int16_t const y = (int16_t) rd(m, src + 8 * i + 4, 2), x = (int16_t) rd(m, src + 8 * i + 6, 2);
 			wr(m, dst + 8 * i, 4, rd(m, src + 8 * i, 4));
-			wr(m, dst + 8 * i + 4, 2, placed(m, y, 0xFFFFE84Au, CANVAS_H));
-			wr(m, dst + 8 * i + 6, 2, placed(m, x, 0xFFFFE848u, CANVAS_W));
+			wr(m, dst + 8 * i + 4, 2, placed(m, -y, 0xFFFFE84Au, CANVAS_H));
+			wr(m, dst + 8 * i + 6, 2, placed(m, -x, 0xFFFFE848u, CANVAS_W));
 		}
 		break;
 	case 0x0B: // the lit triangles' colours, by their corners' light
