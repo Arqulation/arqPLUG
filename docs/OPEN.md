@@ -159,7 +159,10 @@ evidence (Arqulators' docs/STRUCTURE.md).
       accepts, not a datasheet.
     - `0x78a3` (P_INT_Status3) isn't in the guide. It reads bit 2 for the sound block, the bit that sends
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
-    - One gun game with its own RAM never shows a picture; MAME marks it not working.
+    - One gun game's gun is on the serial port and aims through the light pen registers. Two of its buttons (bits 2
+      and 4 of its report) aren't identified.
+    - The cartridge handheld's touch screen and keyboard work; its other buttons and its sound aren't checked. The
+      cartridge dump of 2 MB, where the others have 8, is probably short.
     - Turned layers (control bits 5 and 6) come from one game, which sets both pairs of points the same. Which pair is
       the layer's and which the screen's, and which way it turns, are guesses.
     - The wireless remote answers half a millisecond after it is asked. Its ID and resting tilt are made up, only the
@@ -183,6 +186,15 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The touch panel's strengths (docs/notes/touch-panel.md) are made up to suit the games' own thresholds.
     - The drawing studios' pens work (docs/notes/pen-panel.md). What each key on the one with two grids is
       called isn't known.
+
+16. **SPG29x.** A handheld with a camera shows its picture on its own LCD, from the picture unit and past the TV
+    encoder's fade. Its camera view is black here: no camera picture is given to it, and its photo games aren't checked.
+17. **VT1682** (docs/notes/vt1682.md).
+    - The organiser's second controller isn't dumped. Its handshake and clock follow what the program sends and waits
+      for. The commands for pictures from a computer are answered but not checked, and the diary isn't kept yet.
+    - The keyboard toys' space, Enter, erase, arrow and function keys aren't placed.
+18. **XaviX.** The dance mats' and motion sensors' inputs of the newest boards aren't done, and the drawing board's
+    buttons aren't named.
 
 ## Decided
 

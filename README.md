@@ -2,7 +2,7 @@
 
 A libretro core, with its own standalone app, for plug-and-play TV games on ARM and x86 handhelds. It
 starts with Jakks Pacific's games on Sunplus's SPG2xx chips and goes on to the other plug-and-play chip
-families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
+families: SPG110, GeneralPlus GPL16250, XaviX, Elan, VT1682, SPG29x and GeneralPlus's ARM chips.
 
 ## What runs
 
@@ -15,7 +15,11 @@ families: SPG110, GeneralPlus GPL16250, XaviX, Elan and VT1682.
   Boards that boot from SPI flash load, and most reach a title screen or menu. Touch panels work with a
   mouse, a touch screen or the left stick and A. Some buttons may be in odd places. Some NAND boards stop
   before their title screen.
-- **XaviX, Elan and VT1682**: not yet.
+- **XaviX, Elan and VT1682**: most sets run. A few with dance mats or motion sensors start but can't be played yet.
+  The units with a keyboard take the computer's.
+- **SPG29x and GeneralPlus's ARM chips**: most of the sets with a complete dump run.
+- **The cartridge handheld on the GPL16250**: its cartridges run with their touch screen and keyboard.
+- **Smaller families**: a 68000 board, a few Z80 boards and some one-off chips.
 
 Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The
 plan is in docs/PLAN.md.
