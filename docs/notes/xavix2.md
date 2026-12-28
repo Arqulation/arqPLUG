@@ -903,8 +903,10 @@ Where the core departs from MAME, and what running it showed:
   place, as a sprite's bank (10-15) and offset in 32 bytes (0-9). Third: bits 0-5 the size's number, 7-14 the
   third corner's weight. Weights have six bits of fraction and hold the perspective.
 * **Textures** are two triangles, each folded to half its height: the part past the middle line is turned round
-  beside the rest. With the entry's bit 125 set, a 64-bit word is a block of 8 x 4 dots at 2 bits; the blocks at
-  other depths are inferred. With it clear, as in epo_ssk2, the lines are plain and 1, 2, 4, 8... bytes long.
+  beside the rest. With E60A bit 2 clear, as in epo_dtcj, a 64-bit word is a block of 8 x 4 dots at 2 bits; the
+  blocks at other depths are inferred. With it set, as in epo_ssk2, the lines are plain and 1, 2, 4, 8... bytes
+  long. The entry's bit 125 isn't what picks it: epo_dtcj's clouds have it clear and its sea set. Its use isn't
+  known.
 * **E859 bit 5** must read 0 when the unit is done: epo_ssk2 waits for it after writing 20 there.
 * **epo_ssk2, epo_sskj and epo_dtcj** have the 24C08 on pins 16 (data) and 17 (clock).
 * **Pins.** epo_dabj, epo_dab2j and epo_pabj have a letter pad on pins 0-12, a key joining two pins; the program

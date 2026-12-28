@@ -495,7 +495,7 @@ static struct Texture texture(struct X2* m, uint32_t at) {
 	t.columns = (t.w + t.blockW - 1) / t.blockW;
 	t.lines = ((t.h + 1) / 2 + t.blockH - 1) / t.blockH * t.blockH;
 	t.lineDots = t.columns * t.blockW;
-	t.blocks = rd(m, at + 14, 2) & 0x2000;
+	t.blocks = !(m->s.io[0x60A] & 4);
 	if (!t.blocks) {
 		t.lines = (t.h + 1) / 2;
 		for (t.lineBytes = 1; ; t.lineBytes *= 2) {
