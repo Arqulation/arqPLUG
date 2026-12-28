@@ -195,7 +195,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The keyboard toys' section keys, signs and shift lock aren't placed; the mouse reaches every section.
 18. **XaviX.** The dance mats' and motion sensors' inputs of the newest boards aren't done, and the drawing board's
     buttons aren't named.
-19. **XaviX 2.** All twelve sets draw, 3D included, and seven have buttons (setKeys). Still to do: sound, the motion and
+19. **XaviX 2.** All twelve sets draw, 3D included, and seven have buttons (setKeys). Still to do: the motion and
     heart sensors, epo_dab2j's drums, the letter pads, the battery sense (some show a low battery), and buttons
     for the other five.
 

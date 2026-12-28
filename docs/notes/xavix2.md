@@ -853,8 +853,17 @@ Where the core departs from MAME, and what running it showed:
   time. The packet is 1, 0, 1, six 6-bit numbers and 1. Timer 1 is the program's time limit for it.
 * **Maths unit** at E800-E864: a 3 x 4 matrix at E800-E82C (16.16), source E860, destinations E862 and E864,
   count E85A, command E858, status E859 (bit 5 busy), result E85C.
-* **Sound.** EA0A takes 0xC0 | voice to start and 0x80 | voice to stop (bit 15 busy), EA10 up are the playing
-  bits, and each voice has 64 bytes at 0xC0010000. Not emulated yet.
+* **Sound.** Read out of epo_ssk2's code at 0f5300-0f63fd; the others have the same.
+  * The mixer ticks at clock / ((EA05 + 1) * (EA00 + 1)), EA05 being the voices less one. The clock is 98437488 on
+    an NTSC board (the PAL code uses 97539613). EA04 is the volume.
+  * EA0A: 40 | voice starts it, 80 | voice stops it, C0 | voice changes it as it plays: EA18 pitch, EA1B flags (bit 0
+    lets the note go), EA1C and EA1D left and right. Bit 15 reads as busy. EA10-EA13 are the playing bits.
+  * A voice has 64 bytes at C0010000: 02 and 06 the sample's address, 0E and 12 the loop's (0 for none), 16 the pitch
+    (65536ths of a sample each tick), 1E and 22 the envelope's address, 32 and 33 left and right, 36 the release.
+  * Samples are signed bytes, ended by 80. Envelopes are pairs of steps and change, ended by no steps; the level is
+    16 bits.
+  * Inferred: 480 envelope steps a second (EA02's 15360 Hz over 32, which makes the lengths those of instruments);
+    the release as 256ths kept each step (key-off scales it so that more is slower); the overall loudness.
 * **The screen.** E656 and E658 are the canvas position of its corner, E650 the dot's width (8 gives 640 dots,
   10 gives 512, 16 gives 320; 0 goes with 320), E644 = 2 an interlaced picture of twice the lines.
 * **Display control E60A,** readable. Bits 8 and 9 turn list 0 and list 1 on: the vblank code tests them before

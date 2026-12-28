@@ -45,6 +45,7 @@ static void irqRaise(struct X2* m, unsigned level) {
 
 static uint8_t ioRead(struct X2* m, uint32_t a);
 static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v);
+static void soundNow(struct X2* m);
 
 // A byte written to the ROM reads back for a while: the fitness sets put a palette's address in a record in
 // the ROM and fetch it a few instructions later. A cache in the chip is the likely reason; its size is a guess
@@ -750,6 +751,15 @@ static uint8_t ioRead(struct X2* m, uint32_t a) {
 		return (uint8_t) (v >> 8 * (a & 3));
 	}
 	case 0xFFFFE238u: return 0;
+	case 0xFFFFEA0Bu: return 0; // the sound takes a command at once
+	case 0xFFFFEA10u: case 0xFFFFEA11u: case 0xFFFFEA12u: case 0xFFFFEA13u: {
+		uint8_t playing = 0;
+		soundNow(m);
+		for (unsigned i = 0; i < 8; i++) {
+			playing |= (uint8_t) (m->s.voice[(a & 3) * 8 + i].on << i);
+		}
+		return playing;
+	}
 	case 0xFFFFE859u: return m->s.io[0x859] & ~0x20; // the maths unit is never busy: it's done at once
 	case 0xFFFFE239u: return 2; // ready to send, nothing received
 	// The display's control: bit 8 turns the triangles' list on and bit 9 the sprites', which the
@@ -836,6 +846,163 @@ static uint64_t nextEvent(const struct X2State* s, uint64_t end) {
 	return at;
 }
 
+// ---- Sound ----
+
+// A voice's 64 bytes are 16 words with their top halves in use
+enum {
+	V_START_HIGH = 2, V_START = 6, V_LOOP_HIGH = 14, V_LOOP = 18, V_PITCH = 22, V_FLAGS = 27, V_ENV_HIGH = 30,
+	V_ENV = 34, V_LEFT = 50, V_RIGHT = 51, V_RELEASE = 54,
+	ENV_RATE = 480, // steps a second. Inferred: EA02's time base is 15360 Hz on both boards, and a 32nd of it
+	                // makes the envelopes' lengths those of instruments
+};
+
+static uint8_t* voiceTable(struct X2* m, unsigned v) {
+	return m->s.cram + 0x10000 + 64 * v;
+}
+
+static uint32_t half(const uint8_t* p) {
+	return (uint32_t) (p[0] | p[1] << 8);
+}
+
+// An envelope is pairs of steps and change; a pair with no steps ends it, and the level stays
+static void envelopePair(struct X2* m, struct X2Voice* o) {
+	const uint8_t* const p = m->rom + (o->env & (X2_ROM_SIZE - 4));
+	o->left = (uint16_t) half(p);
+	o->change = (int16_t) half(p + 2);
+	if (o->left) {
+		o->env += 4;
+	}
+}
+
+static void voiceStart(struct X2* m, unsigned v) {
+	const uint8_t* const t = voiceTable(m, v);
+	struct X2Voice* const o = &m->s.voice[v];
+	*o = (struct X2Voice) { .at = half(t + V_START_HIGH) << 16 | half(t + V_START),
+	                        .env = half(t + V_ENV_HIGH) << 16 | half(t + V_ENV), .on = true };
+	envelopePair(m, o);
+}
+
+static void envelopeSteps(struct X2* m) {
+	for (unsigned v = 0; v < 32; v++) {
+		struct X2Voice* const o = &m->s.voice[v];
+		if (!o->on) {
+			continue;
+		}
+		const uint8_t* const t = voiceTable(m, v);
+		if (t[V_FLAGS] & 1) { // let go: the level falls to this many 256ths each step
+			o->level = (uint16_t) ((uint32_t) o->level * t[V_RELEASE] >> 8);
+			o->on = o->level >= 0x40;
+		} else if (o->left) {
+			int32_t const level = o->level + o->change;
+			o->level = (uint16_t) (level < 0 ? 0 : level > 0xFFFF ? 0xFFFF : level);
+			if (!--o->left) {
+				envelopePair(m, o);
+			}
+		}
+	}
+}
+
+// One voice into a stretch of the frame. Every tick of the mixer moves the address by the pitch's 65536ths;
+// a sample ends at 0x80, and goes on at its loop's address if it has one
+static void voiceMix(struct X2* m, unsigned v, const uint8_t* ticks, int32_t (*mix)[2], unsigned count) {
+	const uint8_t* const t = voiceTable(m, v);
+	struct X2Voice* const o = &m->s.voice[v];
+	uint32_t const pitch = half(t + V_PITCH), loop = half(t + V_LOOP_HIGH) << 16 | half(t + V_LOOP);
+	int32_t const left = t[V_LEFT], right = t[V_RIGHT], level = o->level;
+	uint32_t part = o->part, at = o->at & (X2_ROM_SIZE - 1);
+	int32_t now = (int8_t) m->rom[at];
+	for (unsigned i = 0; i < count; i++) {
+		int32_t sum = 0;
+		for (unsigned k = 0; k < ticks[i]; k++) {
+			if (now == -128) {
+				at = loop & (X2_ROM_SIZE - 1);
+				now = (int8_t) m->rom[at];
+				if (!loop || now == -128) {
+					o->on = false;
+					return;
+				}
+			}
+			sum += now;
+			part += pitch;
+			if (part >> 16) {
+				part &= 0xFFFF;
+				at = (at + 1) & (X2_ROM_SIZE - 1);
+				now = (int8_t) m->rom[at];
+			}
+		}
+		if (ticks[i]) {
+			int32_t const one = (sum * 16 / ticks[i]) * level >> 16;
+			mix[i][0] += one * left;
+			mix[i][1] += one * right;
+		}
+	}
+	o->part = (uint16_t) part;
+	o->at = at;
+}
+
+// Makes the frame's sound up to now
+static void soundUpTo(struct X2* m, uint32_t frames) {
+	struct X2State* const s = &m->s;
+	uint32_t const ticksRate = X2_CLOCK / ((s->io[0xA05] + 1u) * (s->io[0xA00] + 1u));
+	while (m->soundDone < frames) {
+		unsigned count = X2_SOUND_RATE / ENV_RATE - s->envRest;
+		count = count > frames - m->soundDone ? frames - m->soundDone : count;
+		int32_t mix[X2_SOUND_RATE / ENV_RATE][2] = {{0}};
+		uint8_t ticks[X2_SOUND_RATE / ENV_RATE];
+		for (unsigned i = 0; i < count; i++) {
+			s->soundRest += ticksRate;
+			uint32_t const n = s->soundRest / X2_SOUND_RATE;
+			s->soundRest %= X2_SOUND_RATE;
+			ticks[i] = (uint8_t) (n > 16 ? 16 : n);
+		}
+		for (unsigned v = 0; v < 32; v++) {
+			if (s->voice[v].on) {
+				voiceMix(m, v, ticks, mix, count);
+			}
+		}
+		int16_t* const out = m->sound + 2 * m->soundDone;
+		for (unsigned i = 0; i < 2 * count; i++) {
+			// The programs' own volume in EA04, then room for several voices at once
+			int32_t const sum = mix[i / 2][i & 1] / 16 * s->io[0xA04] / 128;
+			out[i] = (int16_t) (sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum);
+		}
+		m->soundDone += count;
+		s->envRest = (uint8_t) (s->envRest + count);
+		if (s->envRest == X2_SOUND_RATE / ENV_RATE) {
+			s->envRest = 0;
+			envelopeSteps(m);
+		}
+	}
+}
+
+static void soundNow(struct X2* m) {
+	if (m->sound) {
+		uint64_t const at = (m->s.clock - m->soundFrom) * m->soundFrames / (X2_CLOCK / x2Rate(m));
+		soundUpTo(m, at < m->soundFrames ? (uint32_t) at : m->soundFrames);
+	}
+}
+
+// EA0A: 40 and a voice starts it, 80 stops it, C0 gives it EA18's pitch, EA1B's flags and EA1C's volumes
+static void soundCommand(struct X2* m, uint8_t command) {
+	unsigned const v = command & 31;
+	soundNow(m);
+	switch (command & 0xE0) {
+	case 0x40:
+		voiceStart(m, v);
+		break;
+	case 0x80:
+		m->s.voice[v].on = false;
+		break;
+	case 0xC0: {
+		uint8_t* const t = voiceTable(m, v);
+		memcpy(t + V_PITCH, m->s.io + 0xA18, 2);
+		memcpy(t + V_FLAGS - 1, m->s.io + 0xA1A, 2);
+		memcpy(t + V_LEFT, m->s.io + 0xA1C, 2);
+		break;
+	}
+	}
+}
+
 static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 	struct X2State* const s = &m->s;
 	if (touches(a, size, 0xFFFFE00Cu)) {
@@ -857,6 +1024,9 @@ static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 		if (c && c != '\r') {
 			fputc(c, stderr);
 		}
+	}
+	if (touches(a, size, 0xFFFFEA0Au)) {
+		soundCommand(m, s->io[0xA0A]);
 	}
 	if (touches(a, size, 0xFFFFE858u)) {
 		maths(m, s->io[0x858]);
@@ -1219,6 +1389,7 @@ void x2Reset(struct X2* m) {
 	// The DMA's registers, the pending levels and the background colour clear; the CPU starts at the ROM
 	memset(s->io, 0, 0x14);
 	s->io[0x60E] = s->io[0x60F] = 0;
+	memset(s->voice, 0, sizeof s->voice);
 	s->active = 0;
 	s->dmaAt = s->timerAt[0] = s->timerAt[1] = 0;
 	s->cpu.pc = 0x40000000u;
@@ -1244,6 +1415,10 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	uint32_t const total = X2_CLOCK + s->frameRest, rate = x2Rate(m);
 	uint64_t const end = s->clock + total / rate;
 	s->frameRest = total % rate;
+	m->sound = sound;
+	m->soundDone = 0;
+	m->soundFrames = X2_SOUND_RATE / rate < max ? X2_SOUND_RATE / rate : (uint32_t) max;
+	m->soundFrom = s->clock;
 	while (s->clock < end) {
 		if (s->dmaAt && s->clock >= s->dmaAt) {
 			s->dmaAt = 0;
@@ -1280,10 +1455,9 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	memcpy(picture, m->screen, m->width * m->height * sizeof *picture);
 	clearCanvas(m);
 	irqRaise(m, IRQ_VBLANK);
-	// No sound: nothing is known of its hardware
-	size_t const frames = X2_SOUND_RATE / rate < max ? X2_SOUND_RATE / rate : max;
-	memset(sound, 0, frames * 2 * sizeof *sound);
-	return frames;
+	soundUpTo(m, m->soundFrames);
+	m->sound = NULL;
+	return m->soundFrames;
 }
 
 void x2Loaded(struct X2* m) {

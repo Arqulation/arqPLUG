@@ -33,6 +33,17 @@ struct X2Cpu {
 	bool wait;       // in wait, until an interrupt
 };
 
+// What a voice keeps to itself; the rest is in its 64 bytes at 0xC0010000
+struct X2Voice {
+	uint32_t at;     // the sample's address
+	uint32_t env;    // the envelope's next pair
+	uint16_t part;   // the address's fraction
+	uint16_t level;  // the envelope's
+	uint16_t left;   // steps left of this pair, 0 to stay as it is
+	int16_t change;  // the level's change each step
+	bool on;
+};
+
 struct X2State {
 	struct X2Cpu cpu;
 	uint8_t ram[X2_RAM_SIZE];
@@ -43,6 +54,9 @@ struct X2State {
 	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
 	uint32_t frameRest;          // the part-cycles carried between frames, in parts of a second's frames
 	uint16_t active, enable, nmi; // the interrupt controller's levels
+	struct X2Voice voice[32];
+	uint32_t soundRest;          // the part-ticks carried between dots of sound
+	uint8_t envRest;             // samples since the envelopes' last step
 	uint32_t romAt[16];          // where the last bytes written to the ROM went, 0 for none
 	uint8_t romByte[16], romNext;
 	struct I2cMem eeprom;        // the Bandai boards' 24C08, and the Epoch sports sets'
@@ -59,6 +73,9 @@ struct X2 {
 	unsigned width, height;              // the picture's size, as last shown
 	uint32_t screen[X2_MAX_WIDTH * X2_MAX_HEIGHT]; // the visible part, cleared each vblank, so not kept
 	uint32_t order[0x20000];             // the draw lists' sort keys
+	int16_t* sound;                      // this frame's, while it runs
+	uint32_t soundDone, soundFrames;     // how much of it is made, and its length
+	uint64_t soundFrom;                  // the clock at its start
 	uint8_t lists;                       // which lists wait to be drawn, none between frames
 	bool debug;                          // print the debug port's text to stderr (XAVIX2_DEBUG set)
 };
