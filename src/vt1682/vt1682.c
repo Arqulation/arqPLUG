@@ -40,7 +40,6 @@ static const struct Layout layouts[] = {
 	{ "lxts3", { A_, B_, X_, ST, UP, DN, LT, RT } },
 	{ "icb", { 0, 0, B_, A_, UP, DN, LT, RT } },
 	{ "njp60in1", { UP, DN, LT, RT, X_, ST, A_, B_ } },
-	{ "gm235upc", { UP, DN, LT, RT, X_, B_, A_, Y_ } },
 	{ "anpncpc", { 0 } },
 	{ "mx10", { RT, LT, DN, UP, 0, X_ | SE, B_, A_ } },
 	// The serial pads send the same eight
@@ -64,6 +63,7 @@ static void board(struct Vt1682* m, uint32_t machine, uint32_t init) {
 	m->inputs = intec ? IN_MUX : sports ? IN_SERIAL : !strcmp(name, "mx10") ? IN_UIOB : IN_UIOA;
 	m->bankBoard = !strcmp(name, "intech_interact_bank") ? 1 : !strcmp(name, "mx10") ? 2 : 0;
 	m->boardRamOn = !strcmp(name, "gm235upc");
+	m->link = !strcmp(name, "gm235upc");
 	m->eeprom = !strcmp(name, "vt1682_24c02") ? 256 : !strcmp(name, "anpncpc") ? I2CMEM64_MAX : 0;
 	m->eepromSda = 2;
 	m->eepromScl = m->eeprom > I2CMEM_MAX ? 1 : 3;
@@ -313,7 +313,32 @@ static void iofLines(struct Vt1682* m) {
 	}
 }
 
+// The unit with a second controller has its keys in four rows, picked by port F's lines low, of eight on port A and
+// three on port B: by PlugKey, 1 + 11 * the row + the line, 0 for none; then by button
+static uint8_t const unitKeys[PLUG_KEYS] = {
+	24, 39, 37, 26, 14, 27, 28, 29, 19, 30, 31, 32, 41, // A to M
+	40, 20, 21, 12, 15, 25, 16, 18, 38, 13, 36, 17, 35, // N to Z
+	[PLUG_KEY_PERIOD] = 42, [PLUG_KEY_SPACE] = 34, [PLUG_KEY_SHIFT] = 23, [PLUG_KEY_ERASE] = 44, [PLUG_KEY_ENTER] = 43,
+	[PLUG_KEY_HOME] = 5, [PLUG_KEY_MODE] = 33, [PLUG_KEY_SMALL] = 22,
+};
+static uint8_t const unitButtons[12] = { 1, 2, 3, 4, 9, 10, 7, 8, 6, 11, 43, 5 };
+
+static uint8_t unitKeysRead(const struct Vt1682* m, unsigned line, unsigned lines) {
+	uint8_t v = 0xFF;
+	for (unsigned i = 0; i < PLUG_KEYS + 12; i++) {
+		bool const held = i < PLUG_KEYS ? m->typed >> i & 1 : m->buttons >> (i - PLUG_KEYS) & 1;
+		unsigned const key = i < PLUG_KEYS ? unitKeys[i] : unitButtons[i - PLUG_KEYS];
+		if (held && key && !(m->s.iofOut >> (key - 1) / 11 & 1) && (key - 1) % 11 - line < lines) {
+			v &= (uint8_t) ~(1u << ((key - 1) % 11 - line));
+		}
+	}
+	return v;
+}
+
 static uint8_t uioARead(struct Vt1682* m) {
+	if (m->link) {
+		return unitKeysRead(m, 0, 8);
+	}
 	if (m->inputs == IN_UIOA) {
 		return layoutRead(m->layout, m->buttons);
 	}
@@ -403,6 +428,9 @@ static uint8_t regRead(struct Vt1682* m, uint16_t a) {
 		return (uint8_t) m->s.random;
 	case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: return m->s.alu[0][r - 0x30];
 	case 0x49:
+		if (m->link) {
+			return unitKeysRead(m, 8, 3);
+		}
 		if (m->inputs == IN_SERIAL) {
 			uint8_t const pos = m->s.serialPos;
 			uint8_t const p1 = pos < 8 ? m->s.serialLatch[0] >> pos & 1 : 1;
@@ -633,7 +661,92 @@ static uint8_t mousePhases(const struct Vt1682* m) {
 	return v;
 }
 
+// A second controller beside the sound CPU, with the clock and a computer's cable, whose program isn't dumped. Port
+// 0x2140's bits 0, 2 and 6 are the console's lines (sending, a byte's strobe, a packet's end) and 1, 3 and 7 the
+// controller's, with the bytes on 0x2144. A packet is a command or its answer, its bytes and their sum.
+enum { LINK_SENDING = 0x01, LINK_ANSWERING = 0x02, LINK_STROBE = 0x04, LINK_READY = 0x08, LINK_END = 0x40, LINK_DONE = 0x80 };
+
+static void linkAnswer(struct VtState* s) {
+	// By command: the answer and how many bytes it has
+	static uint8_t const answers[10][2] = {
+		[1] = { 0x81, 8 }, [2] = { 0x88, 0 }, [4] = { 0x83, 1 }, [5] = { 0x84, 0 }, [6] = { 0x88, 0 },
+		[7] = { 0x88, 0 }, [8] = { 0x8A, 8 }, [9] = { 0x89, 4 },
+	};
+	uint8_t const asked = s->linkPacket[0];
+	if (asked == 2 && s->linkCount == 10) {
+		memcpy(s->linkClock, &s->linkPacket[1], sizeof s->linkClock);
+	}
+	s->linkCount = 0;
+	if (asked >= 10 || !answers[asked][0]) {
+		return;
+	}
+	unsigned const bytes = answers[asked][1];
+	memset(s->linkPacket, 0, sizeof s->linkPacket);
+	s->linkPacket[0] = answers[asked][0];
+	if (asked == 1) {
+		memcpy(&s->linkPacket[1], s->linkClock, sizeof s->linkClock);
+	}
+	uint8_t sum = 0;
+	for (unsigned i = 0; i <= bytes; i++) {
+		sum = (uint8_t) (sum + s->linkPacket[i]);
+	}
+	s->linkPacket[bytes + 1] = sum;
+	s->linkCount = (uint8_t) (bytes + 2);
+	s->linkLines = LINK_ANSWERING | LINK_READY;
+}
+
+static void linkWrite(struct Vt1682* m, uint8_t v) {
+	struct VtState* const s = &m->s;
+	uint8_t const rose = (uint8_t) (v & ~s->linkOut), fell = (uint8_t) (s->linkOut & ~v);
+	s->linkOut = v;
+	bool const answering = s->linkLines & LINK_ANSWERING;
+	if (rose & LINK_SENDING) {
+		s->linkCount = s->linkAt = 0;
+		s->linkLines = 0;
+	}
+	if (rose & LINK_STROBE) {
+		if (answering) {
+			s->linkLines &= (uint8_t) ~LINK_READY;
+		} else {
+			if (s->linkCount < sizeof s->linkPacket) {
+				s->linkPacket[s->linkCount] = s->linkByte;
+			}
+			s->linkCount++;
+			s->linkLines |= LINK_READY;
+		}
+	}
+	if (fell & LINK_STROBE) {
+		if (!answering) {
+			s->linkLines &= (uint8_t) ~LINK_READY;
+		} else if (++s->linkAt < s->linkCount) {
+			s->linkLines |= LINK_READY;
+		} else {
+			s->linkLines = 0; // the console says so when it has checked it
+		}
+	}
+	if ((fell & LINK_SENDING) && s->linkCount) {
+		s->linkLines = LINK_DONE;
+	}
+	bool const answered = s->linkAt; // an answer has gone, whose end the console starts
+	if (rose & LINK_END) {
+		s->linkLines = answered ? LINK_DONE : 0;
+	}
+	if (fell & LINK_END) {
+		s->linkLines = 0;
+		if (!answered && s->linkCount) {
+			linkAnswer(s);
+		}
+		s->linkAt = 0;
+	}
+}
+
 static uint8_t soundRead(struct Vt1682* m, uint16_t a) {
+	if (m->link && a == 0x2140) {
+		return m->s.linkLines;
+	}
+	if (m->link && a == 0x2144) {
+		return m->s.linkPacket[m->s.linkAt & 15];
+	}
 	if (m->eeprom > I2CMEM_MAX && a == 0x2140) {
 		return mousePhases(m);
 	}
@@ -663,6 +776,14 @@ static uint8_t soundRead(struct Vt1682* m, uint16_t a) {
 static void soundWrite(struct Vt1682* m, uint16_t a, uint8_t v) {
 	if (a < 0x2000 || a >= 0xF000) {
 		m->s.shared[a & 0xFFF] = v;
+		return;
+	}
+	if (m->link && a == 0x2140) {
+		linkWrite(m, v);
+		return;
+	}
+	if (m->link && a == 0x2144) {
+		m->s.linkByte = v;
 		return;
 	}
 	if (a >= 0x2130 && a < 0x2138) {
@@ -848,6 +969,8 @@ void vtReset(struct Vt1682* m) {
 	uint8_t boardRam[sizeof m->s.boardRam];
 	memcpy(boardRam, m->s.boardRam, sizeof boardRam);
 	memset(&m->s, 0, sizeof m->s);
+	static uint8_t const newYear[8] = { 20, 8, 1, 1, 2, 12, 0, 0 };
+	memcpy(m->s.linkClock, newYear, sizeof m->s.linkClock);
 	m->s.eeprom = eeprom;
 	m->s.eeprom64 = eeprom64;
 	memcpy(m->s.boardRam, boardRam, sizeof boardRam);

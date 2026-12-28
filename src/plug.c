@@ -205,7 +205,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->vt = NULL;
 			return loadFail(p, "out of memory");
 		}
-		p->keyboard = p->vt->eeprom > I2CMEM_MAX;
+		p->keyboard = p->vt->eeprom > I2CMEM_MAX || p->vt->link;
 		p->fps = p->vt->pal ? 50.007 : 60.0;
 	} else if (p->family == PLUG_FAMILY_ELAN) {
 		// The program ROM, or the quiz console's built-in one, which it runs with no cartridge in

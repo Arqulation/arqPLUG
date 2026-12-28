@@ -56,6 +56,9 @@ struct VtState {
 	struct I2cMem64 eeprom64;   // the keyboard toys' 24C64, in place of the one above
 	uint8_t boardRam[0x20000];
 	uint32_t random;
+	uint8_t linkOut, linkLines, linkByte, linkCount, linkAt; // the second controller's lines, its byte on the bus, and its packet
+	uint8_t linkPacket[16];
+	uint8_t linkClock[8]; // century, year, month, day, weekday, hour, minute, second
 	uint8_t keyRegister, keyAnswer; // the key chip's register being written, 0 for none, and the byte it last sent
 	double soundTick; // the sound CPU's cycle the next sample is taken at
 };
@@ -82,6 +85,7 @@ struct Vt1682 {
 	// Set before a step: its first read is an opcode fetch, or an IRQ's entry is under way
 	bool opFetch, irqEntry, sirqEntry;
 	uint16_t buttons;
+	bool link;            // a second controller on the sound CPU's ports (docs/notes/vt1682.md)
 	uint64_t typed;       // the keyboard toys' keys
 	int16_t aim[2];       // the left stick, which moves the keyboard toys' mouse
 	uint64_t mouseStart;  // the sound CPU's clock as the frame began
