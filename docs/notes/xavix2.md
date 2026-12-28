@@ -921,7 +921,7 @@ Where the core departs from MAME, and what running it showed:
 * **EC48** is the battery gauge: bits 0 and 1 set a level, bit 2 says the batteries give more. The programs step the
   level to find the edge, and show an empty battery when bit 2 never comes. We always give it.
 * **The fitness base's buttons** (domfitad, dombikec) are a 32-bit register: pin 12 low takes them in, pin 21 gives
-  one, low for held, and pin 11 rising moves on. Bit 0 is yes, 1 no, 2 and 4 go back, 3 and 5 go on.
+  one, low for held, and pin 11 rising moves on. Bit 0 is yes, 1 no, 2 up, 3 down, 4 left, 5 right.
   Bits 8 to 11 say what is plugged in (10 alone is the step mat; other values make the program talk to it over
   serial pins). Bits 12 to 15 are the mat's front pads from the left, 16 and 18 its back two (which is which is a
   guess), 17 and 19 nothing. dombikec opens a debug console on bit 4 at its first screen.
