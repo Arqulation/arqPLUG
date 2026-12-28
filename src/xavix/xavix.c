@@ -91,6 +91,7 @@ static void board(struct Xavix* m, uint32_t machine) {
 		} else if (!strcmp(name, "superxavix_i2c_ndpmj")) {   // a 24C16 on port 1, a clock chip on extra port 1
 			m->eeprom = 2048;
 			m->clockChip = true;
+			m->fourKeys = true;
 		}
 		m->width = m->generation == 2 ? 512 : XAV_WIDTH;
 		// External RAM: the PC-style boards' 512 KB at 6 MB, with the movable ROM window; the drawing
@@ -518,6 +519,12 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 		};
 		for (unsigned i = 0; i < 8; i++) {
 			input |= (uint8_t) ((m->buttons & keys[n][i] ? 1u : 0u) << i);
+		}
+	}
+	if (n == 0 && m->fourKeys) {
+		static const uint16_t keys[4] = { 0x20, 0x04, 0x08, 0x10 }; // B, left, right, A
+		for (unsigned i = 0; i < 4; i++) {
+			input |= (uint8_t) ((m->buttons & keys[i] ? 1u : 0u) << i);
 		}
 	}
 	if (n == 1 && m->sensorExtraBits) {

@@ -684,6 +684,7 @@ Board wiring (MAME):
 | Two-chip fitness / music cartridges, and the boxing cartridges | **I2C EEPROM on extra port 1:** SDA = bit 3, SCL = bit 4. An output pin drives the line; an input pin releases SDA high and lets SCL fall low. SDA reads back on port 1 bit 3 when that bit is an input. Ports 0 and 2 read 0. |
 | Fitness-camera board 2 | Extra port 1: SDA bit 7, SCL bit 6, open-drain (high unless driven low). SDA reads back on bit 7. MAME says this hookup doesn't work and may really be the RTC **(uncertain)**. |
 | Mat dance board | Ports 0-2 read the mat buttons. |
+| Step board with a 24C16 and a clock chip | Port 0 bits 0-3 are its four keys in a row, high when pressed: back, left, right and confirm in menus. |
 | PC-style boards | Inputs read 0 (the piano board needs 0 to get past loading). Port 2 bit 2 (when an output) selects a ROM bank (section 5). |
 | Several camera boards | One input bit on port 1 or 2 is random: an unemulated sensor **(uncertain)**. |
 
