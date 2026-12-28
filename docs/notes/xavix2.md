@@ -286,12 +286,12 @@ tests:
 | E4-EF | — | undefined, no-op |
 | F0 | | clear C |
 | F1 | | set C |
-| F2 | | clear Z |
-| F3 | | set Z |
-| F4 | | clear N |
-| F5 | | set N |
-| F6 | | clear V |
-| F7 | | set V |
+| F2 | | clear V (not proven) |
+| F3 | | set V (not proven) |
+| F4 | | clear N (not proven) |
+| F5 | | set N (not proven) |
+| F6 | | clear Z |
+| F7 | | set Z |
 | F8 | di | clear I, effective at once |
 | F9 | ei | set I; interrupts are held off for one more instruction (1.7) |
 | FA, FB | — | undefined |
@@ -302,7 +302,10 @@ tests:
 
 **F0-F7 naming conflict:** the disassembler labels the even opcode of each pair "set" (stc, stz, stn, stv)
 and the odd one "clear". The executing core does the reverse: even clears, odd sets. MAME runs the core's
-version, as in the table above, and nothing says which is right. Check both against real code.
+version. Real code settles two pairs: even clears and odd sets, and **F6/F7 are Z, where MAME has V**.
+ban_naru's hit test (042485, 042489) returns "inside" with F7 and "outside" with F6, and its callers skip on
+`bne`; 26 calls in two sets do the same. F0/F1 are C, tested with `bgeu` and `bltu`. F2-F5 are then V and N, in an
+order nothing seen proves.
 
 Undefined opcodes: the core still fetches all their bytes (with the length from the top three bits),
 charges the cycles and does nothing else. No illegal-instruction trap exists.
@@ -612,8 +615,8 @@ address lies below 0x40000000: in practice the low ROM mirror (0x00010000 and up
 
 1. For every entry i (0 to count−1) build a sort key: depth in the high part, i in the low 16 bits.
 2. Sort the keys in **descending** order and paint in that order. The **highest depth is painted first**,
-   so the **lowest depth ends on top**. For equal depth the higher index is painted first, so **entry 0
-   ends on top** of later entries.
+   so the **lowest depth ends on top**. MAME paints the higher index first at equal depth. The chip does the
+   opposite: **later entries end on top**. ban_naru lists its backdrop first and its buttons after it, all at 250.
 3. For each object:
    * width w, height h, bpp b and bank from its descriptor; X, Y, scales sx and sy and data address from
      the entry.
@@ -883,7 +886,9 @@ Where the core departs from MAME, and what running it showed:
   matrix for points is 8.8 with 16.16 moves.
 * **Projection.** E840 is the distance in dots, E848 and E84A the middle in half dots. C gives each point 8 bytes:
   the depth in 16.16, then y and x in half dots. 1, 2 and 3 are C in three steps (transform, divide, add the
-  middle); 2's y and x count up and left. 7 is 1 without the matrix's moves.
+  middle); 2's y and x count up and left. 7 turns directions (signed 10-bit z, y, x) by
+  the nine-number matrix 0F uses and leaves z, y and x as three 1.15 numbers, six bytes each: ban_dbz copies them
+  straight to E854, E852 and E850.
 * **Light.** E84C is the light's strength, E856 what is there without it, E850-E854 its direction. 31 is a
   colour's full brightness: this scale is a reading of the numbers, not checked against a real unit.
 * **See-through colours.** Bit 15 lets what's behind through. The lowest bits of blue (4), green (2) and red (1) say
@@ -904,3 +909,13 @@ Where the core departs from MAME, and what running it showed:
 * **epo_ssk2, epo_sskj and epo_dtcj** have the 24C08 on pins 16 (data) and 17 (clock).
 * **Pins.** epo_dabj, epo_dab2j and epo_pabj have a letter pad on pins 0-12, a key joining two pins; the program
   drives one at a time. The buttons found are in setKeys in src/xavix2/xavix2.c.
+
+### The hands' sensor (ban_naru, ban_bldj, ban_dbz, ban_db2j)
+
+Each picture the program sets E235 bit 2, writes 2 to E241 and pulses pins 6 and 16. The chip records the sensor's
+line into memory from E244 to E246 (16 bytes) and raises level 8, with E24A back at E244; timer 1 is the time-out.
+The sets take about two samples a bit, first sample in the low bit: 1, 0, 1, six 6-bit numbers lowest bit first (x, y
+and size of one hand, then of the other; size 0 is no hand; x grows to the right and y upwards), then 1, 0, 1. It is
+the packet of the older chip's foot sensors.
+
+On the pad the stick or the arrows move a hand, X, Y, L and R swing it, A pushes it forward and B brings up the other.

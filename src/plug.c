@@ -468,6 +468,9 @@ bool plugStickUsed(const struct Plug* p) {
 	if (p->xav) {
 		return p->xav->camera || p->xav->feet || p->xav->drawing;
 	}
+	if (p->x2) {
+		return x2Hands(p->x2);
+	}
 	if (p->s29) {
 		return p->s29->i2cBytes; // the light-gun units' camera
 	}
@@ -517,7 +520,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->x2) {
-		x2Buttons(p->x2, p->buttons);
+		x2Buttons(p->x2, p->buttons, p->stick);
 		p->soundFrames = x2RunFrame(p->x2, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->x2->width;
 		p->height = p->x2->height;

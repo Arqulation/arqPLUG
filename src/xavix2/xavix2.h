@@ -51,6 +51,10 @@ struct X2State {
 	uint8_t io[0x2000];          // 0xFFFFE000 up, as last written
 	uint64_t clock;              // CPU cycles since power-on
 	uint64_t dmaAt;              // when the DMA's interrupt is due, 0 for none
+	uint64_t sensorAt;           // when the sensor's capture ends, 0 for none
+	int16_t handX, handY;        // the pad's hand, in 256ths of the sensor's dots
+	uint8_t handShown, swing, swingWay, push; // pictures left in view; how far a swing or a push has gone
+	uint16_t handKeys;           // the buttons at the last picture
 	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
 	uint32_t frameRest;          // the part-cycles carried between frames, in parts of a second's frames
 	uint16_t active, enable, nmi; // the interrupt controller's levels
@@ -70,6 +74,8 @@ struct X2 {
 	uint8_t sdaPin, sclPin;
 	const struct X2Keys* keys; // the set's own buttons, NULL for the board's list
 	uint16_t buttons;
+	int16_t stick[2];
+	uint8_t hand[2][3];                  // where the sensor sees each hand, 0 to 63, and how large: 0 for none
 	unsigned width, height;              // the picture's size, as last shown
 	uint32_t screen[X2_MAX_WIDTH * X2_MAX_HEIGHT]; // the visible part, cleared each vblank, so not kept
 	uint32_t order[0x20000];             // the draw lists' sort keys
@@ -84,7 +90,9 @@ struct X2 {
 bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t name, uint32_t portsName);
 void x2Free(struct X2* m);
 void x2Reset(struct X2* m);
-void x2Buttons(struct X2* m, uint16_t buttons);
+void x2Buttons(struct X2* m, uint16_t buttons, const int16_t stick[2]);
+// Whether the set watches the player's hands, so the stick moves them
+bool x2Hands(const struct X2* m);
 unsigned x2Rate(const struct X2* m); // frames a second
 size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max);
 void x2Loaded(struct X2* m);

@@ -14,10 +14,13 @@
 enum { F_Z = 1, F_N = 2, F_C = 4, F_V = 8, F_I = 16 };
 
 // The interrupt levels the board raises
-enum { IRQ_TIMER2 = 5, IRQ_MATHS = 6, IRQ_VBLANK = 7, IRQ_TIMER = 10, IRQ_DMA = 12 };
+enum { IRQ_TIMER2 = 5, IRQ_MATHS = 6, IRQ_VBLANK = 7, IRQ_SENSOR = 8, IRQ_TIMER = 10, IRQ_DMA = 12 };
 
 // The two timers: periods at 0xFFFFE210 and E218, controls at E220 and E221, whose bit 0 runs the timer,
 // bit 1 acknowledges it, bit 2 lets it interrupt and bit 3 makes the interrupt acknowledge itself
+// The capture's 128 samples at E232's 42 cycles by eight, just inside the 50000 the sets wait
+enum { SENSOR_TIME = 128 * 42 * 8 };
+
 static const uint8_t timerLevel[2] = { IRQ_TIMER, IRQ_TIMER2 };
 
 // The canvas's window that reaches the screen: its centre
@@ -182,17 +185,21 @@ static void pioLines(struct X2* m) {
 struct X2Keys {
 	const char* set;
 	bool eeprom; // it has the Bandai boards' EEPROM, on pins 16 and 17
+	bool hands;  // the sensor watches the player's hands
 	struct { uint16_t button; uint8_t pin; } key[8];
 };
 
 static const struct X2Keys setKeys[] = {
-	{"ban_db2j", false, {{PLUG_A, 19}, {PLUG_B, 16}}}, // S and the star
-	{"epo_dab2j", false, {{PLUG_A, 12}, {PLUG_B, 13}, {PLUG_X, 16}, {PLUG_START, 17}, {PLUG_Y, 18}, {PLUG_LEFT, 19}, {PLUG_RIGHT, 20}}},
-	{"epo_dabj", false, {{PLUG_A, 13}, {PLUG_B, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}}},
-	{"epo_dtcj", true, {{PLUG_A, 14}}},
-	{"epo_pabj", false, {{PLUG_A, 13}, {PLUG_START, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}, {PLUG_B, 17}, {PLUG_X, 18}}},
-	{"epo_ssk2", true, {{PLUG_A, 14}, {PLUG_B, 15}}},
-	{"epo_sskj", true, {{PLUG_A, 14}, {PLUG_B, 15}}},
+	{"ban_bldj", false, true, {{0, 0}}},
+	{"ban_db2j", false, true, {{PLUG_A, 19}, {PLUG_B, 16}}}, // S and the star
+	{"ban_dbz", false, true, {{0, 0}}},
+	{"ban_naru", false, true, {{0, 0}}},
+	{"epo_dab2j", false, false, {{PLUG_A, 12}, {PLUG_B, 13}, {PLUG_X, 16}, {PLUG_START, 17}, {PLUG_Y, 18}, {PLUG_LEFT, 19}, {PLUG_RIGHT, 20}}},
+	{"epo_dabj", false, false, {{PLUG_A, 13}, {PLUG_B, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}}},
+	{"epo_dtcj", true, false, {{PLUG_A, 14}}},
+	{"epo_pabj", false, false, {{PLUG_A, 13}, {PLUG_START, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}, {PLUG_B, 17}, {PLUG_X, 18}}},
+	{"epo_ssk2", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}},
+	{"epo_sskj", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}},
 };
 
 // What the input pins read: the pad's buttons where the board's port list puts them, active high
@@ -225,6 +232,78 @@ static uint32_t inputs(const struct X2* m) {
 		in |= (uint32_t) eepromOut(m) << m->sdaPin;
 	}
 	return in;
+}
+
+// ---- The hands' sensor ----
+
+// E241 = 2 records the sensor's line, 128 samples into the memory from E244 to E246. The sets take two samples as
+// a bit: 1, 0, 1, six numbers of six bits, lowest first (each hand's x, y and size), then 1, 0, 1
+static void sensorDone(struct X2* m) {
+	uint64_t bits = 5;
+	for (unsigned i = 0; i < 6; i++) {
+		bits |= (uint64_t) (m->hand[i / 3][i % 3] & 63) << (3 + 6 * i);
+	}
+	bits |= (uint64_t) 5 << 39;
+	uint32_t const to = io16(m, 0xFFFFE244u);
+	for (unsigned i = 0; i < 16; i++) {
+		uint8_t v = 0;
+		for (unsigned k = 0; k < 4; k++) {
+			unsigned const n = 4 * i + k;
+			v |= (uint8_t) ((bits >> n & 1) * 3 << 2 * k);
+		}
+		wr8(m, to + i, v);
+	}
+	m->s.sensorAt = 0;
+	irqRaise(m, IRQ_SENSOR);
+}
+
+bool x2Hands(const struct X2* m) {
+	return m->keys && m->keys->hands;
+}
+
+// The pad's hands, once a picture. The stick or the arrows move a hand, which stays in view for four seconds; X, Y, L
+// and R swing it across, down, back across and up, A pushes it forward and B brings the other hand up beside it.
+// Where the set has buttons of its own on A and B, Start and Select do those two
+static void handsRun(struct X2* m) {
+	enum { SWING = 12, SHOWN = 240, NEAR = 40, FAR = 14 };
+	struct X2State* const s = &m->s;
+	bool const own = m->keys->key[0].button;
+	uint16_t const b = m->buttons, pressed = b & ~s->handKeys, pushKey = own ? PLUG_START : PLUG_A, bothKey = own ? PLUG_SELECT : PLUG_B;
+	static const uint16_t swings[4] = { PLUG_X, PLUG_Y, PLUG_L, PLUG_R };
+	s->handKeys = b;
+	int const dx = b & PLUG_LEFT ? -256 : b & PLUG_RIGHT ? 256 : m->stick[0] / 100;
+	int const dy = b & PLUG_DOWN ? -256 : b & PLUG_UP ? 256 : -m->stick[1] / 100;
+	if (dx > 24 || dx < -24 || dy > 24 || dy < -24) {
+		int const x = s->handX + dx, y = s->handY + dy;
+		s->handX = (int16_t) (x < 0 ? 0 : x > 63 * 256 ? 63 * 256 : x);
+		s->handY = (int16_t) (y < 0 ? 0 : y > 63 * 256 ? 63 * 256 : y);
+		s->handShown = SHOWN;
+	}
+	for (unsigned n = 0; n < 4; n++) {
+		if (pressed & swings[n]) {
+			s->swing = 1;
+			s->swingWay = (uint8_t) n;
+		}
+	}
+	if (b & (pushKey | bothKey)) {
+		s->handShown = SHOWN;
+	}
+	s->push = b & pushKey ? (uint8_t) (s->push < SWING ? s->push + 1 : SWING) : 0;
+	int x = s->handX >> 8, y = s->handY >> 8;
+	if (s->swing) {
+		int const go = 6 + (s->swing - 1) * 51 / (SWING - 1);
+		x = s->swingWay == 0 ? go : s->swingWay == 2 ? 63 - go : 32;
+		y = s->swingWay == 1 ? 63 - go : s->swingWay == 3 ? go : 32;
+		s->swing = s->swing < SWING ? s->swing + 1 : 0;
+	}
+	bool const shown = s->swing || s->handShown;
+	s->handShown -= s->handShown != 0;
+	m->hand[0][0] = (uint8_t) x;
+	m->hand[0][1] = (uint8_t) y;
+	m->hand[0][2] = shown ? (uint8_t) (FAR + s->push * (NEAR - FAR) / SWING) : 0;
+	m->hand[1][0] = (uint8_t) (63 - x);
+	m->hand[1][1] = (uint8_t) y;
+	m->hand[1][2] = b & bothKey ? m->hand[0][2] : 0;
 }
 
 // ---- Video: the draw lists ----
@@ -481,18 +560,18 @@ static void drawLists(struct X2* m, unsigned which) {
 	struct View const v = view(m);
 	uint32_t n = 0;
 	for (uint32_t i = 0; i < triangles; i++) {
-		m->order[n++] = (rd(m, at0 + 16 * i + 12, 4) >> 15 & 0xFFF) << 17 | 0x10000 | i;
+		m->order[n++] = (rd(m, at0 + 16 * i + 12, 4) >> 15 & 0xFFF) << 17 | 0x10000 | (0xFFFF - i);
 	}
 	for (uint32_t i = 0; i < sprites; i++) {
 		uint32_t const lo = rd(m, at1 + 8 * i, 4);
-		m->order[n++] = (small ? (lo >> 19 & 0x7F) << 5 : (lo >> 21 & 0xFF) << 4) << 17 | i;
+		m->order[n++] = (small ? (lo >> 19 & 0x7F) << 5 : (lo >> 21 & 0xFF) << 4) << 17 | (0xFFFF - i);
 	}
 	qsort(m->order, n, sizeof *m->order, compareDown);
 	for (uint32_t k = 0; k < n; k++) {
 		if (m->order[k] & 0x10000) {
-			drawTriangle(m, v, m->order[k] & 0xFFFF);
+			drawTriangle(m, v, 0xFFFF - (m->order[k] & 0xFFFF));
 		} else {
-			drawSprite(m, v, m->order[k] & 0xFFFF);
+			drawSprite(m, v, 0xFFFF - (m->order[k] & 0xFFFF));
 		}
 	}
 }
@@ -551,13 +630,13 @@ static void matrixProduct(struct X2* m, uint32_t src, uint32_t dst) {
 }
 
 // One point through the matrix: 8.8, the moves and the result 16.16
-static void transform(struct X2* m, const int32_t p[3], bool move, int64_t v[3]) {
+static void transform(struct X2* m, const int32_t p[3], int64_t v[3]) {
 	for (unsigned row = 0; row < 3; row++) {
 		int64_t sum = 0;
 		for (unsigned k = 0; k < 3; k++) {
 			sum += (int64_t) (int16_t) io16(m, 0xFFFFE800u + 16 * row + 4 * k) * p[k];
 		}
-		v[row] = sum + (move ? (int32_t) io32(m, 0xFFFFE80Cu + 16 * row) : 0);
+		v[row] = sum + (int32_t) io32(m, 0xFFFFE80Cu + 16 * row);
 	}
 }
 
@@ -577,11 +656,20 @@ static void projectPoints(struct X2* m, uint32_t src, uint32_t dst, uint32_t cou
 		int32_t p[3];
 		int64_t v[3];
 		unpack(rd(m, src + 4 * i, 4), true, p);
-		transform(m, p, true, v);
+		transform(m, p, v);
 		wr(m, dst + 8 * i, 4, (uint32_t) (int32_t) v[2]);
 		wr(m, dst + 8 * i + 4, 2, placed(m, onScreen(m, v[1], v[2]), 0xFFFFE84Au, CANVAS_H));
 		wr(m, dst + 8 * i + 6, 2, placed(m, onScreen(m, v[0], v[2]), 0xFFFFE848u, CANVAS_W));
 	}
+}
+
+// One axis of a direction turned by the matrix of nine numbers, 8.8 each
+static int64_t turned(struct X2* m, const int32_t n[3], unsigned row) {
+	int64_t sum = 0;
+	for (unsigned k = 0; k < 3; k++) {
+		sum += (int64_t) (int32_t) io32(m, 0xFFFFE800u + 12 * row + 4 * k) * n[k];
+	}
+	return sum;
 }
 
 // A normal's light, 0 to 31: the light's own part E856, and E84C's by how squarely it faces E850-E854
@@ -590,11 +678,7 @@ static uint8_t light(struct X2* m, uint32_t packed) {
 	int64_t dot = 0;
 	unpack(packed, false, n);
 	for (unsigned row = 0; row < 3; row++) {
-		int64_t sum = 0;
-		for (unsigned k = 0; k < 3; k++) {
-			sum += (int64_t) (int32_t) io32(m, 0xFFFFE800u + 12 * row + 4 * k) * n[k];
-		}
-		dot -= (sum >> 8) * (int16_t) io16(m, 0xFFFFE850u + 2 * row);
+		dot -= (turned(m, n, row) >> 8) * (int16_t) io16(m, 0xFFFFE850u + 2 * row);
 	}
 	int64_t const lit = m->s.io[0x856] + (dot > 0 ? dot * m->s.io[0x84C] / (511 * 32768) : 0);
 	return (uint8_t) (lit > 31 ? 31 : lit);
@@ -661,12 +745,12 @@ static void maths(struct X2* m, uint8_t command) {
 	switch (command & 0x3F) {
 	// 0C in its three steps. 1 leaves z, y and x in 16.16; 2 the depth, then how far up and left of the
 	// middle; 3 takes those from the middle
-	case 0x01: case 0x07: // 7 without the matrix's moves
+	case 0x01:
 		for (uint32_t i = 0; i < count; i++) {
 			int32_t p[3];
 			int64_t v[3];
 			unpack(rd(m, src + 4 * i, 4), true, p);
-			transform(m, p, command == 1, v);
+			transform(m, p, v);
 			for (unsigned k = 0; k < 3; k++) {
 				wr(m, dst + 12 * i + 4 * k, 4, (uint32_t) (int32_t) v[2 - k]);
 			}
@@ -688,6 +772,17 @@ static void maths(struct X2* m, uint8_t command) {
 			wr(m, dst + 8 * i, 4, rd(m, src + 8 * i, 4));
 			wr(m, dst + 8 * i + 4, 2, placed(m, -y, 0xFFFFE84Au, CANVAS_H));
 			wr(m, dst + 8 * i + 6, 2, placed(m, -x, 0xFFFFE848u, CANVAS_W));
+		}
+		break;
+	case 0x07: // directions turned by the nine-number matrix: z, y and x as 1.15, ready for the light's registers
+		for (uint32_t i = 0; i < count; i++) {
+			int32_t n[3];
+			unpack(rd(m, src + 4 * i, 4), false, n);
+			for (unsigned k = 0; k < 3; k++) {
+				int64_t v = turned(m, n, 2 - k) >> 2;
+				v = v > 0x7FFF ? 0x7FFF : v < -0x8000 ? -0x8000 : v;
+				wr(m, dst + 6 * i + 2 * k, 2, (uint32_t) v);
+			}
 		}
 		break;
 	case 0x0B: // the lit triangles' colours, by their corners' light
@@ -751,6 +846,8 @@ static uint8_t ioRead(struct X2* m, uint32_t a) {
 		return (uint8_t) (v >> 8 * (a & 3));
 	}
 	case 0xFFFFE238u: return 0;
+	// The capture's place comes back to where it began
+	case 0xFFFFE24Au: case 0xFFFFE24Bu: return m->s.io[a - 0xFFFFE000u - 6];
 	case 0xFFFFEA0Bu: return 0; // the sound takes a command at once
 	case 0xFFFFEA10u: case 0xFFFFEA11u: case 0xFFFFEA12u: case 0xFFFFEA13u: {
 		uint8_t playing = 0;
@@ -839,8 +936,8 @@ static void timersRun(struct X2* m) {
 // When the next timer or DMA is due, or the frame's end
 static uint64_t nextEvent(const struct X2State* s, uint64_t end) {
 	uint64_t at = end;
-	uint64_t const due[] = { s->dmaAt, s->timerAt[0], s->timerAt[1] };
-	for (unsigned i = 0; i < 3; i++) {
+	uint64_t const due[] = { s->dmaAt, s->sensorAt, s->timerAt[0], s->timerAt[1] };
+	for (unsigned i = 0; i < 4; i++) {
 		at = due[i] && due[i] < at ? due[i] : at;
 	}
 	return at;
@@ -1024,6 +1121,15 @@ static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 		if (c && c != '\r') {
 			fputc(c, stderr);
 		}
+	}
+	if (touches(a, size, 0xFFFFE241u)) {
+		s->sensorAt = s->io[0x241] & 2 ? s->clock + SENSOR_TIME : 0;
+		if (!(s->io[0x241] & 2)) {
+			s->active &= (uint16_t) ~(1u << IRQ_SENSOR);
+		}
+	}
+	if (touches(a, size, 0xFFFFE234u)) {
+		s->active &= (uint16_t) ~(1u << IRQ_SENSOR);
 	}
 	if (touches(a, size, 0xFFFFEA0Au)) {
 		soundCommand(m, s->io[0xA0A]);
@@ -1312,8 +1418,9 @@ static unsigned step(struct X2* m) {
 		}
 		break;
 	case 0xF0: case 0xF2: case 0xF4: case 0xF6: {
-		// The even opcode of each pair clears the flag and the odd one sets it, as MAME's core runs them
-		static const uint32_t flag[4] = { F_C, F_Z, F_N, F_V };
+		// The even opcode of each pair clears the flag and the odd one sets it. F0 and F6 are proven by routines that
+		// return a yes or no in the flag; nothing seen says which of N and V the other two are
+		static const uint32_t flag[4] = { F_C, F_V, F_N, F_Z };
 		uint32_t const f = flag[(op >> 1) & 3];
 		c->hr[4] = (op & 1) ? c->hr[4] | f : c->hr[4] & ~f;
 		break;
@@ -1391,6 +1498,9 @@ void x2Reset(struct X2* m) {
 	s->io[0x60E] = s->io[0x60F] = 0;
 	memset(s->voice, 0, sizeof s->voice);
 	s->active = 0;
+	s->sensorAt = 0;
+	s->handX = s->handY = 32 * 256;
+	s->handShown = s->swing = s->push = 0;
 	s->dmaAt = s->timerAt[0] = s->timerAt[1] = 0;
 	s->cpu.pc = 0x40000000u;
 	s->cpu.hr[4] = 0;
@@ -1404,8 +1514,10 @@ unsigned x2Rate(const struct X2* m) {
 	return m->board == 2 ? 50 : 60;
 }
 
-void x2Buttons(struct X2* m, uint16_t buttons) {
+void x2Buttons(struct X2* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
+	m->stick[0] = stick[0];
+	m->stick[1] = stick[1];
 }
 
 size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
@@ -1415,6 +1527,9 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	uint32_t const total = X2_CLOCK + s->frameRest, rate = x2Rate(m);
 	uint64_t const end = s->clock + total / rate;
 	s->frameRest = total % rate;
+	if (x2Hands(m)) {
+		handsRun(m);
+	}
 	m->sound = sound;
 	m->soundDone = 0;
 	m->soundFrames = X2_SOUND_RATE / rate < max ? X2_SOUND_RATE / rate : (uint32_t) max;
@@ -1425,6 +1540,9 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 			if (s->io[0x00C] & 4) {
 				irqRaise(m, IRQ_DMA); // 7 asks for the interrupt, 3 doesn't
 			}
+		}
+		if (s->sensorAt && s->clock >= s->sensorAt) {
+			sensorDone(m);
 		}
 		timersRun(m);
 		if (c->wait) {
