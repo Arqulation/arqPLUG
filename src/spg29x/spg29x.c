@@ -874,6 +874,10 @@ static uint32_t ioReadInner(struct S29* m, uint32_t a) {
 	case 0x0807006C: return 1;
 	default:
 		if (a == 0x0809002C) return s->blanked;
+		// A program steps these once a frame, each its own count to 3
+		if (a == 0x08090020) return s->bufSelect;
+		if (a == 0x08090018 || a == 0x08090024) return s->otherBuffers[a == 0x08090024];
+		if (a == 0x08040000) return s->lcd;
 		if (a >= 0x08070000 && a < 0x08070100) return s->miu[(a & 0xFF) / 4];
 		break;
 	case 0x082100E4: return s->timerClock;
@@ -1090,6 +1094,8 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 	case 0x08070000: case 0x08070004: case 0x08070008: merge(&s->fbStart[(a & 15) / 4], v, mask); return;
 	case 0x0809002C: merge(&s->blanked, v, mask); return;
 	case 0x08090020: merge(&s->bufSelect, v, mask & 3); return;
+	case 0x08090018: case 0x08090024: merge(&s->otherBuffers[a == 0x08090024], v, mask & 3); return;
+	case 0x08040000: merge(&s->lcd, v, mask); return;
 	default:
 		if (a >= 0x08070000 && a < 0x08070100) {
 			merge(&s->miu[(a & 0xFF) / 4], v, mask);
@@ -1453,7 +1459,8 @@ static void render(struct S29* m) {
 			}
 		}
 	}
-	uint32_t const fade = m->s.fade & 0xFF;
+	// The fade is the TV encoder's: a handheld's own LCD shows the picture as it is
+	uint32_t const fade = m->s.lcd & 1 ? 0 : m->s.fade & 0xFF;
 	if (fade) {
 		for (size_t i = 0; i < n; i++) {
 			uint32_t const c = m->screen[i];

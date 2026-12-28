@@ -35,6 +35,8 @@ struct S29State {
 	uint32_t ppu[0x40];
 	uint32_t charPalette[512], spritePalette[512], hOffset[512], vOffset[512], spriteRam[1024];
 	uint32_t tve, fade, fbStart[3], bufSelect, blanked;
+	uint32_t lcd;            // the LCD controller's control register: bit 0 turns it on
+	uint32_t otherBuffers[2]; // the PPU's and the LCD's own buffer numbers (0x08090018, 0x08090024)
 	uint32_t miu[0x40];   // the memory controller's other registers, as written
 	struct S29Timer timer[6];
 	uint32_t timerClock;
