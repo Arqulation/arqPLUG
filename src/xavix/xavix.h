@@ -113,6 +113,10 @@ struct XavState {
 	uint16_t swingKeys;               // last frame's buttons
 	uint32_t radioClock;              // cycles into the bit on the line
 	uint64_t radioBits;               // those bits, lowest first; the line rests high
+	uint8_t rodStep, rodCount;        // the fishing rod's talk with the program: where it is, and the bits so far
+	uint8_t rodLines;                 // its two lines, high at rest: 1 the clock, 2 the data
+	uint8_t rodTilt;                  // how the rod is held: 8 is level
+	int8_t rodReel;                   // how fast the reel turns, and which way
 	uint8_t romBank;        // the PC-style boards: extra port 2 bit 2 turns 5-6 MB onto the ROM's 7-8 MB
 	uint8_t pltMode, pltHas, pltByte; // the plotter: pixels per write less one, and the byte it is filling
 	uint32_t pltAddress;    // the plotter's bit address
@@ -173,7 +177,7 @@ struct Xavix {
 	uint8_t cameraMiddle;   // the column the program draws in the middle
 	uint8_t hands;     // the hands it follows, 1 or 2
 	uint8_t camera;    // a 32x32 camera with a lamp of its own and the converter: 1 on port 1, 2 on extra port 1, 0 none
-	uint8_t radio;     // whose controllers its receiver on port 1 bit 0 hears: 1 rackets, 2 bat and ball, 3 the golf sensor
+	uint8_t radio;     // whose controllers its receiver on port 1 bit 0 hears: 1 rackets, 2 bat and ball, 3 the golf sensor, 4 the fishing rod
 	uint8_t stepBoard; // the number of the step sensor plugged into it, 1 (four pads) or 2 (six), whose pads follow the keys
 	bool romWindow;             // 5-6 MB is a window extra port 2 can move
 	uint8_t mouseRest[4];       // what 0x7B00, 0x7B01, 0x7B10 and 0x7B11 read with the mouse still

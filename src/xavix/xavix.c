@@ -466,11 +466,15 @@ static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
 
 // ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
 
+// Whose motion controllers the console's receiver hears
+enum { RADIO_RACKET = 1, RADIO_BAT, RADIO_GOLF, RADIO_ROD };
+
 // The console's buttons, a bit of their register at a time, in the order they come: enter and back (A, B), then
 // down, up, left and right
 static bool consoleKey(const struct Xavix* m) {
 	static const uint16_t keys[6] = { 0x10, 0x20, 0x02, 0x01, 0x04, 0x08 };
-	return m->s.matBit < 6 && (m->buttons & keys[m->s.matBit]);
+	// The fishing rod has the same six, and a press on both would count twice
+	return m->s.matBit < 6 && m->radio != RADIO_ROD && (m->buttons & keys[m->s.matBit]);
 }
 
 // What the board puts on a port's pins: the set's resting levels, with each held button's bit flipped
@@ -491,8 +495,6 @@ static uint8_t sensorNoise(const struct Xavix* m) {
 // Each swing or throw is a short serial frame, sent again on every picture while it lasts. The line rests high; its
 // fall raises event 0, and the program then times the bits itself. X and Y are the usual swings and L and R the hard
 // ones; which each is comes from radioFrame.
-
-enum { RADIO_RACKET = 1, RADIO_BAT, RADIO_GOLF };
 
 // The pictures the club takes past the sensor on each swing: usual, soft, hard and a left-hander's
 static const uint8_t golfSwing[4] = { 6, 12, 4, 6 };
@@ -552,6 +554,121 @@ static void radioFrame(struct Xavix* m) {
 		golfFrame(m, 32, s->swing == 3 ? way : 64 - way);
 	}
 	radioPut(m, 1, 1);
+}
+
+// ---- The fishing rod, by way of a radio chip in the cartridge ----
+
+// The chip shares two lines with the program: data on port 0 bit 7, both ways, and a clock each: the program's is port
+// 0 bit 5, the chip's port 1 bit 2. All rest high. The one that wants to speak pulls its clock low, the other answers
+// by pulling both of its lines low, and both let go again. Then each change of the speaker's clock is a bit, highest
+// first, which the listener's clock follows; two changes more end it. A first byte with bit 7 set has a length after
+// it and that many bytes more. The program sends 81 01 and whether to shake the rod, and the rod's state comes back:
+// 81 02, its buttons, and how it is held with how fast the reel turns.
+
+enum { ROD_IDLE, ROD_ANSWER, ROD_HEAR, ROD_WAIT, ROD_ASK, ROD_ASKED, ROD_SPEAK };
+enum { ROD_REPLY = 2048, ROD_PATIENCE = 200000 };   // cycles before a reply, and before a word cut short is given up
+
+static uint8_t rodButtons(const struct Xavix* m) {
+	static const uint16_t keys[8] = { 0, 0, 0x10, 0x20, 0x01, 0x04, 0x08, 0x02 };
+	uint8_t v = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		v |= (uint8_t) ((m->buttons & keys[i] ? 1u : 0u) << i);
+	}
+	return v;
+}
+
+// The rod moves two steps a picture while X or Y is held and comes back to level; the reel takes a moment to spin up
+static void rodMove(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	int const tilt = m->buttons & 0x40 ? 15 : m->buttons & 0x80 ? 0 : 8;
+	int const reel = m->buttons & 0x200 ? -7 : m->buttons & 0x100 ? 7 : 0;   // R winds the line in
+	int const by = tilt - s->rodTilt;
+	s->rodTilt = (uint8_t) (s->rodTilt + (by > 2 ? 2 : by < -2 ? -2 : by));
+	s->rodReel = (int8_t) (s->rodReel + (reel > s->rodReel) - (reel < s->rodReel));
+}
+
+static void rodRun(struct Xavix* m, unsigned cycles) {
+	struct XavState* const s = &m->s;
+	bool const clock = !(s->portDir[0] & 0x20) || (s->portData[0] & 0x20);
+	bool const driven = s->portDir[0] & 0x80, data = !driven || (s->portData[0] & 0x80);
+	if (s->rodStep == ROD_IDLE && clock) {
+		return;
+	}
+	s->radioClock += cycles;
+	unsigned const was = s->rodStep;
+	switch (s->rodStep) {
+	case ROD_IDLE:
+		s->rodLines = 0;
+		s->rodStep = ROD_ANSWER;
+		break;
+	case ROD_ANSWER:
+		if (clock) {
+			s->rodLines = 3;
+			s->rodCount = 0;
+			s->radioBits = 0;
+			s->rodStep = ROD_HEAR;
+		}
+		break;
+	case ROD_HEAR:
+		if (clock != (s->rodLines & 1)) {
+			s->rodLines ^= 1;
+			s->rodCount++;
+			s->radioClock = 0;
+			if (s->rodCount <= 16) {
+				s->radioBits = s->radioBits << 1 | data;
+			}
+			unsigned const all = s->rodCount < 16 || !(s->radioBits & 0x8000) ? 16 : 16 + 8 * (s->radioBits & 31);
+			if (s->rodCount >= all + 2) {
+				s->rodStep = ROD_WAIT;
+			}
+		}
+		break;
+	case ROD_WAIT:
+		if (!clock) {
+			s->rodLines = 0;
+			s->rodStep = ROD_ANSWER;
+		} else if (s->radioClock >= ROD_REPLY && (s->eventEnable & 4)) {
+			unsigned const reel = s->rodReel < 0 ? 8u - (unsigned) s->rodReel : (unsigned) s->rodReel;
+			s->radioBits = 0x81020000u | (uint32_t) rodButtons(m) << 8 | (uint32_t) s->rodTilt << 4 | (reel & 15);
+			s->rodLines = 2;
+			s->rodStep = ROD_ASK;
+			s->eventStatus |= 4;
+			updateIrq(m);
+		}
+		break;
+	case ROD_ASK:
+		if (!clock && !data) {
+			s->rodLines = 3;
+			s->rodStep = ROD_ASKED;
+		}
+		break;
+	case ROD_ASKED:
+		if (clock && !driven) {
+			s->rodCount = 0;
+			s->rodStep = ROD_SPEAK;
+		}
+		break;
+	default:
+		if (clock == (s->rodLines & 1)) {
+			s->radioClock = 0;
+			if (s->rodCount == 34) {
+				s->rodLines = 3;
+				s->rodStep = ROD_IDLE;
+				break;
+			}
+			bool const bit = s->rodCount >= 32 || (s->radioBits >> (31 - s->rodCount) & 1);
+			s->rodLines = (uint8_t) ((s->rodLines & 1 ? 0 : 1) | (bit ? 2 : 0));
+			s->rodCount++;
+		}
+		break;
+	}
+	if (s->rodStep != was) {
+		s->radioClock = 0;
+	} else if (s->radioClock > ROD_PATIENCE) {
+		s->radioClock = 0;
+		s->rodLines = 3;
+		s->rodStep = ROD_IDLE;
+	}
 }
 
 static void radioSwing(struct Xavix* m) {
@@ -770,7 +887,9 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	if (port == 1 && m->eeprom) {
 		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
 	}
-	if (port == 1 && m->radio) {
+	if (m->radio == RADIO_ROD) {
+		v = port ? (uint8_t) ((v & ~4) | (m->s.rodLines & 1) << 2) : (uint8_t) ((v & ~0x80) | (m->s.rodLines & 2) << 6);
+	} else if (port == 1 && m->radio) {
 		v = (uint8_t) ((v & ~1) | (m->s.radioLeft ? m->s.radioBits & 1 : 1));
 	}
 	if (port == 0 && m->console0) {
@@ -2155,9 +2274,10 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 		}
 	}
 	// The console's cartridges, whose own buttons, six on a register, no port list has; the fitness units are the same
-	// console. The first five with a number of their own keep it on port 0.
+	// console. The first four with a number of their own keep it on port 0.
 	static const char* const console[] = {
-		"xavtenni", "xavtennij", "xavbaseb", "xavbasebj", "xavbassf", // port 0
+		"xavtenni", "xavtennij", "xavbaseb", "xavbasebj", // port 0
+		"xavbassf",
 		"xavgolf", "xavgolfj", "xavbowl", "xavbowlj", "xavbox", "xavboxj", "xavjmat", "xavaero", "xavmusic", "xavmusicj",
 		"xavcheck", "xavpkjr", "xavpowrk",
 	};
@@ -2165,8 +2285,8 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 	for (size_t n = 0; n < sizeof console / sizeof *console; n++) {
 		if (plugNameCrc(console[n], strlen(console[n])) == set) {
 			cartridge = true;
-			m->console0 = n < 5;
-			m->radio = n < 2 ? RADIO_RACKET : n < 4 ? RADIO_BAT : n == 5 || n == 6 ? RADIO_GOLF : 0;
+			m->console0 = n < 4;
+			m->radio = n < 2 ? RADIO_RACKET : n < 4 ? RADIO_BAT : n == 4 ? RADIO_ROD : n == 5 || n == 6 ? RADIO_GOLF : 0;
 		}
 	}
 	if (machine == plugNameCrc("superxavix_i2c_jmat_24c64", 25)) {
@@ -2179,6 +2299,7 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 	m->feet = set == plugNameCrc("udance", 6);
 	static const struct { const char* name; uint8_t port, hands, middle; } cameras[] = {
 		{ "xavbox", 1, 2, 15 }, { "xavboxj", 1, 2, 15 }, { "epo_hamc", 1, 2, 15 }, { "epo_mini", 1, 2, 15 },
+		{ "ndpbj", 1, 2, 15 },
 		{ "ban_onep", 1, 2, 15 }, { "ban_ult", 1, 2, 15 }, { "xavbowl", 1, 1, 15 }, { "xavbowlj", 1, 1, 15 },
 		{ "drgqst", 1, 1, 15 }, { "epo_bowl", 1, 1, 15 }, { "epo_golf", 1, 1, 15 }, { "tom_dpgm", 1, 1, 15 },
 		{ "ttv_lotr", 1, 1, 15 }, { "ttv_sw", 1, 1, 15 }, { "ttv_swj", 1, 1, 15 }, { "ban_omt", 1, 1, 15 },
@@ -2245,6 +2366,8 @@ void xavReset(struct Xavix* m, bool power) {
 	memcpy(eeprom, s->eeprom.data, sizeof eeprom);
 	memcpy(cartEeprom, s->cartEeprom.data, sizeof cartEeprom);
 	memset(s, 0, sizeof *s);
+	s->rodLines = 3;
+	s->rodTilt = 8;
 	if (power) {
 		memset(s->ram, 0xFF, sizeof s->ram);
 		if (m->nvram) {
@@ -2306,6 +2429,10 @@ static void timerRun(struct Xavix* m, unsigned cycles) {
 
 static void radioRun(struct Xavix* m, unsigned cycles) {
 	struct XavState* const s = &m->s;
+	if (m->radio == RADIO_ROD) {
+		rodRun(m, cycles);
+		return;
+	}
 	if (!s->radioLeft || (s->radioClock += cycles) < radioBit(m)) {
 		return;
 	}
@@ -2342,6 +2469,8 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 		cameraHands(m);
 	} else if (m->feet) {
 		footSteps(m);
+	} else if (m->radio == RADIO_ROD) {
+		rodMove(m);
 	} else if (m->radio) {
 		radioSwing(m);
 	}
@@ -2399,6 +2528,10 @@ void xavLoaded(struct Xavix* m) {
 	s->timerRunning = s->timerRunning != 0;
 	s->swing = (uint8_t) (s->swing < 5 ? s->swing : 0);
 	s->radioLeft &= 63;
+	s->rodStep = (uint8_t) (s->rodStep <= ROD_SPEAK ? s->rodStep : ROD_IDLE);
+	s->rodLines &= 3;
+	s->rodTilt &= 15;
+	s->rodReel = (int8_t) (s->rodReel < -7 ? -7 : s->rodReel > 7 ? 7 : s->rodReel);
 	s->cameraLit = s->cameraLit != 0;
 	s->cameraClock %= CAMERA_ALL;
 	s->handWay[0] &= 3;

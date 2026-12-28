@@ -990,6 +990,22 @@ I2C devices.
   - In arqPLUG X is the ball. It pulses every 46 lines while held: the program takes gaps of 23 to 40 steps
     of 2048 cycles as the ball moving, and closer pulses as nothing.
   - The timer runs with its interrupt off here and has to start over from its reload value at 0.
+- **Fishing rod** (one console cartridge), read from the programs of the two radio chips, which are dumped with it:
+  - The rod's radio chip talks to one in the cartridge, and that one talks to the program over two lines: data on
+    port 0 bit 7 both ways, and a clock each, the program's on port 0 bit 5 and the chip's on port 1 bit 2. All rest
+    high.
+  - Whoever wants to speak pulls its clock low. The other pulls both of its lines low, and both let go. The chip's
+    turn also raises I/O event bit 2.
+  - Each change of the speaker's clock is a bit, highest first, and the listener's clock follows it. Two more
+    changes end the message.
+  - The program sends `81 01` and a byte that shakes the rod. The answer is `81 02`, a byte of buttons, and a byte
+    with the rod's tilt in the high half (8 is level) and the reel in the low half (bit 3 the sign, then the speed;
+    negative winds the line in).
+  - The buttons are bits 2 to 7: A, B, up, left, right, down.
+  - This console's own buttons are on the extra port. The rod's do the same things, so only the rod's are pressed:
+    both together count each press twice.
+  - In arqPLUG X and Y tilt the rod, R winds in and L lets out. How fast a real rod moves and its reel spins up are
+    guesses.
 - **Cartridge karaoke / dance consoles**:
   - Port 0 output bits pick one of seven rows of buttons (one-hot, bits 0-6).
   - Port 1 bits 0 and 1 read two buttons from the selected row.
