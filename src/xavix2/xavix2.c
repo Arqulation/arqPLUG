@@ -1295,7 +1295,7 @@ static unsigned step(struct X2* m) {
 	case 0x00: r[ra] = add(c, r[rb], k19); break;
 	case 0x02: r[ra] = (w & 0x3FFFFF) << 10; break;
 	case 0x04: r[ra] = sub(c, r[rb], k19); break;
-	case 0x06: r[ra] = sext(w & 0x3FFFFF, 22); break;
+	case 0x06: r[ra] = k19; break;
 	case 0x08:
 		if (op & 1) {
 			r[7] = next;
@@ -1312,7 +1312,7 @@ static unsigned step(struct X2* m) {
 	case 0x20: r[ra] = add(c, r[rb], k11); break;
 	case 0x22: r[ra] = (w >> 8 & 0x3FFF) << 18; break;
 	case 0x24: r[ra] = sub(c, r[rb], k11); break;
-	case 0x26: sub(c, r[ra], k14); break;
+	case 0x26: sub(c, r[ra], k11); break;
 	case 0x28:
 		if (op & 1) {
 			r[7] = next;

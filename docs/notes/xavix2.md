@@ -98,14 +98,13 @@ Immediate fields (s = sign-extended from the top bit of the field, u = zero-exte
 | Name here | W bits | Extension | Used by |
 |---|---|---|---|
 | A24 | 23-0 | u | absolute jump/call (08, 09) |
-| K22 | 21-0 | s | 4-byte move immediate (06/07) |
 | H22 | 21-0 | placed at bits 31-10, low 10 bits zero | 4-byte load high (02/03) |
-| K19 | 18-0 | s | 4-byte add/sub, memory offset |
+| K19 | 18-0 | s | 4-byte add/sub/move, memory offset |
 | U19 | 18-0 | u | 4-byte AND/OR/XOR |
 | D16 | 23-8 | s (16-bit) | 3-byte relative branch/call (28, 29) |
-| K14 | 21-8 | s | 3-byte compare, SP offset, absolute address |
+| K14 | 21-8 | s | 3-byte SP offset, absolute address |
 | H14 | 21-8 | placed at bits 31-18, low 18 bits zero | 3-byte load high (22/23) |
-| K11 | 18-8 | s | 3-byte add/sub, base+offset |
+| K11 | 18-8 | s | 3-byte add/sub/compare, base+offset |
 | U11 | 18-8 | u | 3-byte AND/OR/XOR |
 | D8 | 23-16 | s (8-bit) | 2-byte conditional branch (D0-DF) |
 | U6 | 21-16 | u | HR index (C8-CB) |
@@ -155,7 +154,7 @@ R7. Mnemonic spellings are ours.
 | 00/01 | add Ra, Rb, K19 | Ra = Rb + K19 | ADD |
 | 02/03 | movh Ra, H22 | Ra = W[21:0] << 10 | — |
 | 04/05 | sub Ra, Rb, K19 | Ra = Rb − K19 | SUB |
-| 06/07 | mov Ra, K22 | Ra = sign-extended 22-bit value | — |
+| 06/07 | mov Ra, K19 | Ra = K19. MAME takes 22 bits, but all twelve sets write negative numbers with bits 21-19 clear (07FFE0 for −32) | — |
 | 08 | jmp A24 | PC = (pc & 0xFF000000) \| A24 | — |
 | 09 | jsr A24 | R7 = next; PC = (pc & 0xFF000000) \| A24 | — |
 | 0A/0B | and Ra, Rb, U19 | Ra = Rb & U19 | LOGIC |
@@ -180,7 +179,7 @@ The absolute jump and call keep the **top byte of the current PC**, so code runn
 | 20/21 | add Ra, Rb, K11 | Ra = Rb + K11 | ADD |
 | 22/23 | movh Ra, H14 | Ra = W[21:8] << 18 | — |
 | 24/25 | sub Ra, Rb, K11 | Ra = Rb − K11 | SUB |
-| 26/27 | cmp Ra, K14 | compute Ra − K14 and discard it | SUB |
+| 26/27 | cmp Ra, K11 | compute Ra − K11 and discard it. MAME takes 14 bits; epo_ssk2 compares with 758 and then loads 7FF58 as the limit, both −168 | SUB |
 | 28 | bra D16 | PC = pc + D16 | — |
 | 29 | bsr D16 | R7 = next; PC = pc + D16 | — |
 | 2A/2B | and Ra, Rb, U11 | | LOGIC |
