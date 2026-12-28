@@ -1173,9 +1173,23 @@ static uint32_t add(struct X2Cpu* c, uint32_t a, uint32_t b) {
 	return r;
 }
 
+static uint32_t addCarry(struct X2Cpu* c, uint32_t a, uint32_t b) {
+	uint64_t const wide = (uint64_t) a + b + (c->hr[4] & F_C ? 1 : 0);
+	uint32_t const r = (uint32_t) wide;
+	setNZ(c, r, (wide >> 32 ? F_C : 0) | ((~(a ^ b) & (a ^ r)) >> 31 ? F_V : 0));
+	return r;
+}
+
 static uint32_t sub(struct X2Cpu* c, uint32_t a, uint32_t b) {
 	uint32_t const r = a - b;
 	setNZ(c, r, (a < b ? F_C : 0) | (((a ^ b) & (a ^ r)) >> 31 ? F_V : 0));
+	return r;
+}
+
+static uint32_t subBorrow(struct X2Cpu* c, uint32_t a, uint32_t b) {
+	uint64_t const take = (uint64_t) b + (c->hr[4] & F_C ? 1 : 0);
+	uint32_t const r = (uint32_t) (a - take);
+	setNZ(c, r, (a < take ? F_C : 0) | (((a ^ b) & (a ^ r)) >> 31 ? F_V : 0));
 	return r;
 }
 
@@ -1343,7 +1357,9 @@ static unsigned step(struct X2* m) {
 		memory(m, op & 0xE, ra, r[6] + k6);
 		break;
 	case 0x80: r[ra] = add(c, r[rb], r[rc]); break;
+	case 0x82: r[ra] = addCarry(c, r[rb], r[rc]); break;
 	case 0x84: r[ra] = sub(c, r[rb], r[rc]); break;
+	case 0x86: r[ra] = subBorrow(c, r[rb], r[rc]); break;
 	case 0x88:
 		if (!(op & 1)) {
 			c->pc = r[rb];
@@ -1370,13 +1386,13 @@ static unsigned step(struct X2* m) {
 	case 0xAC: r[ra] = lsr(c, r[rb], r[rc]); break;
 	case 0xAE: r[ra] = lsl(c, r[rb], r[rc]); break;
 	case 0xB0: case 0xB2: c->hr[0] = r[ra] * r[rb]; break;
-	case 0xB4: {
+	case 0xB6: {
 		uint64_t const p = (uint64_t) r[ra] * r[rb];
 		c->hr[0] = (uint32_t) p;
 		c->hr[1] = (uint32_t) (p >> 32);
 		break;
 	}
-	case 0xB6: {
+	case 0xB4: {
 		int64_t const p = (int64_t) (int32_t) r[ra] * (int32_t) r[rb];
 		c->hr[0] = (uint32_t) p;
 		c->hr[1] = (uint32_t) ((uint64_t) p >> 32);

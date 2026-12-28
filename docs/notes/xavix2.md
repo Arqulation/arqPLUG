@@ -209,9 +209,9 @@ I/O registers**. Expect games to use these forms for hardware access.
 | 6E/6F | lsl Ra, Rb, U3 | Ra = LSL(Rb, U3) | LSL |
 | 70-7F | ld/st via (SP+K6) | eight kinds as above, base R6 | — |
 | 80/81 | add Ra, Rb, Rc | Ra = Rb + Rc | ADD |
-| 82/83 | — | undefined | — |
+| 82/83 | adc Ra, Rb, Rc | Ra = Rb + Rc + C. MAME has nothing here; ban_dbz adds 64-bit squares with it at 04ba5c | ADD |
 | 84/85 | sub Ra, Rb, Rc | Ra = Rb − Rc | SUB |
-| 86/87 | — | undefined | — |
+| 86/87 | sbc Ra, Rb, Rc | Ra = Rb − Rc − C. MAME has nothing here; read from the 64-bit division at ban_dbz's 016deb, where C is always clear, so the borrow is by analogy with 82 | SUB |
 | 88 | jmp (Rb) | PC = Rb | — |
 | 89 | — | undefined | — |
 | 8A/8B | and Ra, Rb, Rc | | LOGIC |
@@ -229,8 +229,8 @@ I/O registers**. Expect games to use these forms for hardware access.
 | AE/AF | lsl Ra, Rb, Rc | Ra = LSL(Rb, Rc) | LSL |
 | B0/B1 | mulu Ra, Rb | HR[0] = low 32 bits of Ra × Rb | none |
 | B2/B3 | muls Ra, Rb | HR[0] = low 32 bits of signed product (same bits as B0) | none |
-| B4/B5 | mulu64 Ra, Rb | HR[1]:HR[0] = 64-bit unsigned product (see note) | none |
-| B6/B7 | muls64 Ra, Rb | HR[1]:HR[0] = 64-bit signed product (see note) | none |
+| B4/B5 | muls64 Ra, Rb | HR[1]:HR[0] = 64-bit signed product (see note). MAME has B4 and B6 the other way round; the sets square negative distances and multiply 16.16 numbers with B4, and use B6 on bytes and words read without a sign | none |
+| B6/B7 | mulu64 Ra, Rb | HR[1]:HR[0] = 64-bit unsigned product (see note) | none |
 | B8-BB | — | undefined | — |
 | BC/BD | divs Ra, Rb | if Rb ≠ 0: HR[2] = Ra / Rb, HR[3] = Ra mod Rb, both signed | none |
 | BE/BF | divu Ra, Rb | if Rb ≠ 0: the same, unsigned | none |
