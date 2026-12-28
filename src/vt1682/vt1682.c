@@ -108,6 +108,9 @@ uint8_t vtExtRead(struct Vt1682* m, uint32_t address) {
 	if (m->boardRamOn && address >= 0x1000000 && address < 0x1020000) {
 		return m->s.boardRam[address - 0x1000000];
 	}
+	if (m->flash && address - VT_FLASH_AT < VT_FLASH) {
+		return m->flash[address - VT_FLASH_AT];
+	}
 	uint32_t at = address;
 	if (m->bankBoard == 1) {
 		at += ((uint32_t) m->s.extBank * 0x2000000) & (m->romSize - 1);
@@ -117,8 +120,45 @@ uint8_t vtExtRead(struct Vt1682* m, uint32_t address) {
 	return at < m->romSize ? m->rom[at] : 0;
 }
 
+// An SST39VF3201, in words, each written low byte first. Its commands' addresses are 0x5555 and 0x2AAA; it erases 4 KB
+// sectors (0x30) or 64 KB blocks (0x50), and is always done by the next read
+static void flashWrite(struct Vt1682* m, uint32_t address, uint8_t high) {
+	struct VtState* const s = &m->s;
+	uint8_t const low = s->flashByte;
+	uint32_t const word = address >> 1 & 0x7FFF, at = (address & ~1u) - VT_FLASH_AT;
+	unsigned const step = s->flashStep;
+	s->flashStep = 0;
+	if (s->flashCommand == 0xA0) {
+		if (at < VT_FLASH) {
+			m->flash[at] &= low;
+			m->flash[at + 1] &= high;
+		}
+		s->flashCommand = 0;
+	} else if (!step && word == 0x5555 && low == 0xAA) {
+		s->flashStep = 1;
+	} else if (step == 1 && word == 0x2AAA && low == 0x55) {
+		s->flashStep = 2;
+	} else if (step == 2 && s->flashCommand == 0x80 && (low == 0x30 || low == 0x50)) {
+		uint32_t const size = low == 0x30 ? 0x1000 : 0x10000;
+		if (at < VT_FLASH) {
+			memset(m->flash + (at & ~(size - 1)), 0xFF, size);
+		}
+		s->flashCommand = 0;
+	} else {
+		s->flashCommand = step == 2 && word == 0x5555 && (low == 0xA0 || low == 0x80) ? low : 0;
+	}
+}
+
 static void extWrite(struct Vt1682* m, uint32_t address, uint8_t v) {
 	address &= 0x1FFFFFF;
+	if (m->flash && address < 0x400000) {
+		if (address & 1) {
+			flashWrite(m, address, v);
+		} else {
+			m->s.flashByte = v;
+		}
+		return;
+	}
 	if (m->boardRamOn && address >= 0x1000000 && address < 0x1020000) {
 		m->s.boardRam[address - 0x1000000] = v;
 	}
@@ -321,7 +361,7 @@ static uint8_t const unitKeys[PLUG_KEYS] = {
 	[PLUG_KEY_PERIOD] = 42, [PLUG_KEY_SPACE] = 34, [PLUG_KEY_SHIFT] = 23, [PLUG_KEY_ERASE] = 44, [PLUG_KEY_ENTER] = 43,
 	[PLUG_KEY_HOME] = 5, [PLUG_KEY_MODE] = 33, [PLUG_KEY_SMALL] = 22,
 };
-static uint8_t const unitButtons[12] = { 1, 2, 3, 4, 9, 10, 7, 8, 6, 11, 43, 5 };
+static uint8_t const unitButtons[12] = { 1, 3, 2, 4, 9, 10, 7, 8, 6, 11, 43, 5 };
 
 static uint8_t unitKeysRead(const struct Vt1682* m, unsigned line, unsigned lines) {
 	uint8_t v = 0xFF;
@@ -1023,6 +1063,13 @@ bool vtInit(struct Vt1682* m, const uint8_t* rom, uint32_t size, uint32_t machin
 		rom = m->romCopy;
 	}
 	m->rom = rom;
+	if (m->link && size >= VT_FLASH_AT + VT_FLASH) {
+		m->flash = malloc(VT_FLASH);
+		if (!m->flash) {
+			return false;
+		}
+		memcpy(m->flash, rom + VT_FLASH_AT, VT_FLASH);
+	}
 	m->soundStep = m->soundClock / 48000.0;
 	i2cMemReset(&m->s.eeprom, m->eeprom && m->eeprom <= I2CMEM_MAX ? m->eeprom : 256);
 	i2cMem64Reset(&m->s.eeprom64, I2CMEM64_MAX);
@@ -1040,4 +1087,6 @@ bool vtInit(struct Vt1682* m, const uint8_t* rom, uint32_t size, uint32_t machin
 void vtFree(struct Vt1682* m) {
 	free(m->romCopy);
 	m->romCopy = NULL;
+	free(m->flash);
+	m->flash = NULL;
 }

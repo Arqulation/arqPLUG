@@ -26,6 +26,8 @@ struct VtTimer {
 };
 
 // What a save state holds
+enum { VT_FLASH_AT = 0x380000, VT_FLASH = 0x80000 };
+
 struct VtState {
 	struct M6502 cpu, scpu;
 	uint8_t ram[0x1000], shared[0x1000];
@@ -58,6 +60,7 @@ struct VtState {
 	uint32_t random;
 	uint8_t linkOut, linkLines, linkByte, linkCount, linkAt; // the second controller's lines, its byte on the bus, and its packet
 	uint8_t linkPacket[16];
+	uint8_t flashByte, flashStep, flashCommand; // the program flash: a word's first byte, how far a command is in, the one set up
 	uint8_t linkClock[8]; // century, year, month, day, weekday, hour, minute, second
 	uint8_t keyRegister, keyAnswer; // the key chip's register being written, 0 for none, and the byte it last sent
 	double soundTick; // the sound CPU's cycle the next sample is taken at
@@ -67,6 +70,7 @@ struct Vt1682 {
 	struct VtState s;
 	const uint8_t* rom;
 	uint32_t romSize;
+	uint8_t* flash;   // the program flash's end from VT_FLASH_AT, which the organiser saves in; NULL elsewhere
 	uint8_t* romCopy; // the ROM changed as the board's lines or its patches change it
 	const uint16_t* layout; // a direct port's buttons, bit by bit
 	// The board

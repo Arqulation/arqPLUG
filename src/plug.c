@@ -625,6 +625,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 	}
 	if (p->vt) {
 		if (which == PLUG_MEMORY_SAVE) {
+			if (p->vt->flash) {
+				*size = VT_FLASH;
+				return p->vt->flash;
+			}
 			*size = p->vt->eeprom;
 			return p->vt->eeprom > I2CMEM_MAX ? p->vt->s.eeprom64.data : p->vt->eeprom ? p->vt->s.eeprom.data : NULL;
 		}
@@ -685,7 +689,7 @@ enum { STATE_VERSION = 3, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
 	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
-	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s : 0) +
+	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s + (p->vt->flash ? VT_FLASH : 0) : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
 	       (p->trk ? sizeof p->trk->s : 0) + (p->monkey ? sizeof p->monkey->s + p->monkey->sdramSize + MONKEY_VRAM : 0) +
@@ -728,6 +732,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	}
 	if (p->vt) {
 		memcpy(data + STATE_SIZE, &p->vt->s, sizeof p->vt->s);
+		if (p->vt->flash) {
+			memcpy(data + STATE_SIZE + sizeof p->vt->s, p->vt->flash, VT_FLASH);
+		}
 	}
 	if (p->elan) {
 		memcpy(data + STATE_SIZE, &p->elan->s, sizeof p->elan->s);
@@ -798,6 +805,9 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	}
 	if (p->vt) {
 		memcpy(&p->vt->s, data + STATE_SIZE, sizeof p->vt->s);
+		if (p->vt->flash) {
+			memcpy(p->vt->flash, data + STATE_SIZE + sizeof p->vt->s, VT_FLASH);
+		}
 		vtLoaded(p->vt);
 	}
 	if (p->elan) {

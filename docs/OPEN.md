@@ -191,7 +191,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
     encoder's fade. Its camera view is black here: no camera picture is given to it, and its photo games aren't checked.
 17. **VT1682** (docs/notes/vt1682.md).
     - The organiser's second controller isn't dumped. Its handshake and clock follow what the program sends and waits
-      for. The commands for pictures from a computer are answered but not checked, and the diary isn't kept yet.
+      for. The commands for pictures from a computer are answered but not checked.
     - The keyboard toys' space, Enter, erase, arrow and function keys aren't placed.
 18. **XaviX.** The dance mats' and motion sensors' inputs of the newest boards aren't done, and the drawing board's
     buttons aren't named.
