@@ -100,6 +100,11 @@ struct XavState {
 	uint8_t flashStep, flashCommand; // the drawing board's flash: how far a command is in, and the one set up
 	int8_t penMoved[2];               // the drawing board's pen: how far it moved since the program last cleared the axes
 	uint8_t matBit;                   // the mat's register: the bit on its data line
+	uint8_t footBit;        // the foot sensors' bit under way
+	uint64_t footAt;        // and when it started
+	uint16_t footKeys[2];   // what is held for each foot
+	uint8_t footLift[2];    // and the pictures it stays in the air
+	bool leftAimed;         // the stick moves the left one
 	uint8_t handAt[2], handWay[2];    // before the camera: the pictures each hand has been moving for, and which way it goes
 	bool cameraLit;                   // the camera's picture was taken with its lamp on
 	uint32_t cameraClock;             // cycles into its picture
@@ -164,6 +169,7 @@ struct Xavix {
 	bool ball;         // a ball that raises I/O event 0 again and again while it moves
 	bool drums;        // two drum pads on the converter's channels 0 and 1
 	bool plainKeys;    // no port list has its buttons: they're port 0's pins in order
+	bool feet;              // the dance game's two foot sensors
 	uint8_t cameraMiddle;   // the column the program draws in the middle
 	uint8_t hands;     // the hands it follows, 1 or 2
 	uint8_t camera;    // a 32x32 camera with a lamp of its own and the converter: 1 on port 1, 2 on extra port 1, 0 none

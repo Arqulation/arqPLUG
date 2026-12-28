@@ -694,6 +694,55 @@ static uint8_t gridKeys(const struct Xavix* m) {
 	return v;
 }
 
+// udance: two foot sensors, 40 bits a reading: 1, 0, 1, then six numbers of six bits, lowest first (how far
+// along, how near and how firmly, the left foot's and then the right's), and a 1. The player stands on
+// both feet: the d-pad puts the left one to that side and the face buttons the right one, and L and R lift them, which
+// reads as nothing. The stick aims the foot lifted last.
+static const uint16_t footKeys[2][5] = { { 0x04, 0x08, 0x01, 0x02, 0x100 }, { 0x80, 0x10, 0x40, 0x20, 0x200 } }; // left, right, up, down, lifted
+enum { FOOT_LIFT = 8 };   // pictures a foot is in the air on its way
+
+static void footSteps(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	for (unsigned foot = 0; foot < 2; foot++) {
+		uint16_t held = 0;
+		for (unsigned i = 0; i < 5; i++) held |= (uint16_t) (m->buttons & footKeys[foot][i]);
+		if (held != s->footKeys[foot]) {
+			s->footKeys[foot] = held;
+			if (held & footKeys[foot][4]) s->leftAimed = !foot;
+			s->footLift[foot] = FOOT_LIFT;
+		} else if (s->footLift[foot]) {
+			s->footLift[foot]--;
+		}
+	}
+}
+
+static bool footBit(const struct Xavix* m) {
+	unsigned const bit = m->s.footBit - 1u;   // the clock falls once before the first
+	if (bit < 3 || bit > 38) {
+		return bit != 1;
+	}
+	unsigned const foot = (bit - 3) / 18, part = (bit - 3) / 6 % 3;
+	unsigned at[3] = { foot ? 23 : 42, 20, m->s.footLift[foot] ? 0 : 63 };   // counted from the right and from the player's side
+	for (unsigned i = 0; i < 5; i++) {
+		if (m->buttons & footKeys[foot][i]) {
+			if (i == 4) {
+				at[2] = 0;
+			} else if (i < 2) {
+				at[0] = i ? (foot ? 4 : 28) : (foot ? 34 : 58);
+				at[1] = 14;   // the near corners, with up the far ones
+			} else {
+				at[1] = i == 3 ? 4 : m->buttons & (footKeys[foot][0] | footKeys[foot][1]) ? 41 : 23;
+			}
+		}
+	}
+	if (foot == !m->s.leftAimed && !m->s.footKeys[foot]) {   // the stick reaches everywhere
+		int const x = (int) at[0] - m->stick[0] * 40 / 32767, y = 20 - m->stick[1] * 26 / 32767;
+		at[0] = x < 0 ? 0 : x > 63 ? 63 : (unsigned) x;
+		at[1] = y < 0 ? 0 : y > 63 ? 63 : (unsigned) y;
+	}
+	return at[part] >> (bit - 3) % 6 & 1;
+}
+
 // Port 0's pins in order where no port list names the buttons, and on SuperXaviX extra port 0's
 static uint8_t plainKeys(const struct Xavix* m) {
 	static const uint16_t keys[8] = { 0x10, 0x20, 0x04, 0x08, 0x01, 0x02, 0x400, 0x800 }; // A, B, left, right, up, down, Start, Select
@@ -780,6 +829,9 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 		              : bit < 12 ? bit >= 8 && (m->stepBoard >> (11 - bit) & 1)
 		                       : bit < (m->stepBoard == 2 ? 20 : 16) && m->stepBoard && (m->buttons & board[bit - 12]);
 		input |= on ? 0 : 0x20;
+	}
+	if (n == 0 && m->feet) {
+		input = (uint8_t) ((input & ~0x10) | (footBit(m) ? 0x10 : 0));
 	}
 	if (n == 1 && m->camera == 2) {
 		input = (uint8_t) ((input & ~6) | cameraLines(m));
@@ -1372,6 +1424,10 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 			s->matBit = 0;
 		} else if (a == 0x7A22 && (s->xioOut[2] & ~v & 8) && s->matBit < 40) {
 			s->matBit++;
+		}
+		if (a == 0x7A20 && m->feet && (s->xioOut[0] & ~v & 0x40)) {   // a bit for each fall, and a new reading after a pause
+			s->footBit = m->s.clock - s->footAt > 4096 ? 0 : (uint8_t) (s->footBit + (s->footBit < 41));
+			s->footAt = m->s.clock;
 		}
 		s->xioOut[a & 3] = v;
 		xioLines(m);
@@ -2120,6 +2176,7 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 	}
 	m->mat = m->stepBoard || (cartridge && !m->console0) ||
 	         (machine == plugNameCrc("superxavix_i2c_jmat", 19) && portsName == plugNameCrc("xavix_i2c", 9));
+	m->feet = set == plugNameCrc("udance", 6);
 	static const struct { const char* name; uint8_t port, hands, middle; } cameras[] = {
 		{ "xavbox", 1, 2, 15 }, { "xavboxj", 1, 2, 15 }, { "epo_hamc", 1, 2, 15 }, { "epo_mini", 1, 2, 15 },
 		{ "ban_onep", 1, 2, 15 }, { "ban_ult", 1, 2, 15 }, { "xavbowl", 1, 1, 15 }, { "xavbowlj", 1, 1, 15 },
@@ -2283,6 +2340,8 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 	}
 	if (m->camera) {
 		cameraHands(m);
+	} else if (m->feet) {
+		footSteps(m);
 	} else if (m->radio) {
 		radioSwing(m);
 	}

@@ -919,6 +919,14 @@ extra port 1 (`0x7a31`):
 The hands are ours too. The stick shows one hand and moves it. X, Y, L and R swing it across, down, back and up, or in
 the two-handed games swing the right and left hands inwards and up. A button kept down holds its hand still before the camera.
 
+### udance's foot sensors
+
+The program clocks 40 bits in on extra port 0: it drops pin 6 once, then raises and drops it for each bit and reads
+pin 4. A reading is 1, 0, 1, six numbers of six bits (lowest first) and a 1; anything else is thrown away. The
+numbers are the first foot's distance from the right edge, its distance from the near edge and whether it is down (0
+is not), then the second foot's. The program tells left from right by which foot was nearer last time, so it wants to
+see both standing first, and it takes a step only from a foot that was up and comes down.
+
 ## Buttons nobody lists
 
 MAME gives many sets' ports as unnamed switches. Those boards' buttons are port 0's low pins in order, high when pressed

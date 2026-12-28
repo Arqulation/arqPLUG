@@ -465,6 +465,9 @@ bool plugStickUsed(const struct Plug* p) {
 	if (p->gpl) {
 		return gplStickUsed(p->gpl);
 	}
+	if (p->xav) {
+		return p->xav->camera || p->xav->feet || p->xav->drawing;
+	}
 	if (p->s29) {
 		return p->s29->i2cBytes; // the light-gun units' camera
 	}
