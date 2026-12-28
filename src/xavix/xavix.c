@@ -648,14 +648,13 @@ static bool cameraHand(const struct Xavix* m, unsigned h, int* x, int* y) {
 	return true;
 }
 
-// The camera faces the player, so their right is its left. The programs with it on the extra port draw what is on
-// column 14 in the middle, so it sits to one side there.
+// The camera faces the player, so their right is its left
 static uint8_t cameraLight(const struct Xavix* m) {
 	int const dot = cameraDot(m);
 	for (unsigned h = 0; h < m->hands && dot >= 0 && m->s.cameraLit; h++) {
 		int x, y;
 		if (cameraHand(m, h, &x, &y)) {
-			int const dx = (m->camera == 2 ? 29 : 31) - dot % 32 - x, dy = dot / 32 - y;
+			int const dx = m->cameraMiddle + 16 - dot % 32 - x, dy = dot / 32 - y;
 			if (dx * dx + dy * dy <= 3) {
 				return 0x90;
 			}
@@ -2121,15 +2120,19 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 	}
 	m->mat = m->stepBoard || (cartridge && !m->console0) ||
 	         (machine == plugNameCrc("superxavix_i2c_jmat", 19) && portsName == plugNameCrc("xavix_i2c", 9));
-	static const char* const cameras[] = {
-		"xavbox", "xavboxj", "epo_hamc", "epo_mini", "ban_onep", "ban_ult", // two hands
-		"xavbowl", "xavbowlj", "drgqst", "epo_bowl", "epo_golf", "tom_dpgm", "ttv_lotr", "ttv_sw", "ttv_swj", "ban_omt",
-		"ban_gkrj", "ban_kksj", "ban_pr2j", "ban_utmj", "ban_um2j", // on extra port 1
+	static const struct { const char* name; uint8_t port, hands, middle; } cameras[] = {
+		{ "xavbox", 1, 2, 15 }, { "xavboxj", 1, 2, 15 }, { "epo_hamc", 1, 2, 15 }, { "epo_mini", 1, 2, 15 },
+		{ "ban_onep", 1, 2, 15 }, { "ban_ult", 1, 2, 15 }, { "xavbowl", 1, 1, 15 }, { "xavbowlj", 1, 1, 15 },
+		{ "drgqst", 1, 1, 15 }, { "epo_bowl", 1, 1, 15 }, { "epo_golf", 1, 1, 15 }, { "tom_dpgm", 1, 1, 15 },
+		{ "ttv_lotr", 1, 1, 15 }, { "ttv_sw", 1, 1, 15 }, { "ttv_swj", 1, 1, 15 }, { "ban_omt", 1, 1, 15 },
+		{ "ban_gkrj", 2, 2, 13 }, { "ban_kksj", 2, 2, 13 }, { "ban_pr2j", 2, 2, 13 }, { "ban_utmj", 2, 2, 13 },
+		{ "ban_um2j", 2, 2, 13 }, { "epo_rgfj", 2, 1, 15 },
 	};
 	for (size_t n = 0; n < sizeof cameras / sizeof *cameras; n++) {
-		if (plugNameCrc(cameras[n], strlen(cameras[n])) == set) {
-			m->camera = n < 16 ? 1 : 2;
-			m->hands = n < 6 || n >= 16 ? 2 : 1;
+		if (plugNameCrc(cameras[n].name, strlen(cameras[n].name)) == set) {
+			m->camera = cameras[n].port;
+			m->hands = cameras[n].hands;
+			m->cameraMiddle = cameras[n].middle;
 		}
 	}
 	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2

@@ -164,6 +164,7 @@ struct Xavix {
 	bool ball;         // a ball that raises I/O event 0 again and again while it moves
 	bool drums;        // two drum pads on the converter's channels 0 and 1
 	bool plainKeys;    // no port list has its buttons: they're port 0's pins in order
+	uint8_t cameraMiddle;   // the column the program draws in the middle
 	uint8_t hands;     // the hands it follows, 1 or 2
 	uint8_t camera;    // a 32x32 camera with a lamp of its own and the converter: 1 on port 1, 2 on extra port 1, 0 none
 	uint8_t radio;     // whose controllers its receiver on port 1 bit 0 hears: 1 rackets, 2 bat and ball, 3 the golf sensor
