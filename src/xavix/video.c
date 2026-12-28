@@ -247,24 +247,23 @@ static bool drawBitmap(struct Xavix* m, unsigned line, uint32_t* out, bool* on, 
 	}
 	unsigned const bpp = (mode >> 1 & 7) + 1;
 	*prio = mode >> 4;
-	bool const low = (b[0x13] >> 4 & 7) == 7;
-	int const h = low ? 0x46 : 0x90;
-	int const left = (b[4] | b[5] << 8) - h, right = (b[6] | b[7] << 8) - h;
+	// Its pixels last 1 to 8 of the clock's quarter dots, and its left and right count them from the line's start, 0x240
+	// quarter dots before the picture (two pixels less at the widest, which fits those programs better)
+	int const wide = (b[0x13] >> 4 & 7) + 1, before = wide == 8 ? 0x230 : 0x240;
+	int const left = b[4] | b[5] << 8, right = b[6] | b[7] << 8;
 	uint32_t const base = (uint32_t) (b[0x10] | b[0x11] << 8) * 0x800 + (uint32_t) (b[8] | b[9] << 8) * 8 +
 	                      (uint32_t) l * b[0x12] * 8;
 	bool any = false;
-	for (int x = left; x < right; x++) {
-		unsigned const p = pixelBits(m, base, (uint32_t) (x - left) * bpp, bpp);
-		if ((m->s.bitPal[p] & 31) >= 24) {
+	for (int c = 0; c < 512; c++) {
+		int const x = (c * 4 + before) / wide;
+		if (x < left || x >= right) {
 			continue;
 		}
-		for (int k = 0; k < (low ? 2 : 1); k++) {
-			int const c = low ? 2 * x + k : x;
-			if (c >= 0 && c < 512) {
-				out[c] = m->bitPalette[p];
-				on[c] = true;
-				any = true;
-			}
+		unsigned const p = pixelBits(m, base, (uint32_t) (x - left) * bpp, bpp);
+		if ((m->s.bitPal[p] & 31) < 24) {
+			out[c] = m->bitPalette[p];
+			on[c] = true;
+			any = true;
 		}
 	}
 	return any;
