@@ -15,7 +15,7 @@
 enum {
 	PIXEL_CLOCK = 27000000,
 	CPU_PER_PIXEL = 4,
-	IRQ_PPU_DMA = 16, IRQ_I2C = 39, IRQ_CSI_FRAME = 51, IRQ_PPU_VBLANK = 53, IRQ_TV_VBLANK = 55, IRQ_TIMER = 56, IRQ_CD = 60, IRQ_SPU_BEAT = 62, IRQ_SPU_FIQ = 63
+	IRQ_PPU_DMA = 16, IRQ_I2C = 39, IRQ_CSI_CAPTURE = 48, IRQ_CSI_FRAME = 51, IRQ_PPU_VBLANK = 53, IRQ_TV_VBLANK = 55, IRQ_TIMER = 56, IRQ_CD = 60, IRQ_SPU_BEAT = 62, IRQ_SPU_FIQ = 63
 };
 
 // The boot ROM's services that programs call and that only return (a "br r3" each), from the
@@ -1012,6 +1012,7 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 		if (i == 0x7C / 4) {   // status: writing a bit acknowledges it (bit 2: a frame has come in)
 			s->csi[i] &= ~(v & mask);
 			if (!(s->csi[i] & s->csi[0x80 / 4])) lower(m, IRQ_CSI_FRAME);
+			if (!(s->csi[i] & s->csi[0x78 / 4] & 2)) lower(m, IRQ_CSI_CAPTURE);
 			return;
 		}
 		merge(&s->csi[i], v, mask);
@@ -1508,6 +1509,10 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 				m->s.csi[0x2C / 4] &= ~1u;
 				m->s.csi[0x7C / 4] |= 4;
 				if (m->s.csi[0x80 / 4] & 4) raise(m, IRQ_CSI_FRAME);
+				if (m->s.csi[0x78 / 4] & 2) {   // a still's own end
+					m->s.csi[0x7C / 4] |= 2;
+					raise(m, IRQ_CSI_CAPTURE);
+				}
 			}
 			if (m->s.ppu[0x80 / 4] & 2) {
 				m->s.ppu[0x84 / 4] |= 2;
