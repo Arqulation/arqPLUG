@@ -236,6 +236,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = x2Rate(p->x2);
+		p->keyboard = x2Letters(p->x2);
 	} else if (p->family == PLUG_FAMILY_SPG29X) {
 		struct PlugRegionData const* const bios = &p->game.region[PLUG_R_BIOS];
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
@@ -520,6 +521,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->x2) {
+		p->x2->typed = p->typed;
 		x2Buttons(p->x2, p->buttons, p->stick);
 		p->soundFrames = x2RunFrame(p->x2, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->x2->width;

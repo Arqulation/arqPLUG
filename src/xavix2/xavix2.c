@@ -191,6 +191,7 @@ struct X2Keys {
 	struct { uint16_t button; uint8_t pin; } key[8];
 	uint8_t grip;        // the wireless controller: how many inputs its code carries
 	uint16_t inputs[6];  // its buttons, lowest first
+	bool letters;        // it has the letter pad
 };
 
 static const struct X2Keys setKeys[] = {
@@ -198,16 +199,56 @@ static const struct X2Keys setKeys[] = {
 	{"ban_db2j", false, true, {{PLUG_A, 16}, {PLUG_B, 19}}}, // S and the star
 	{"ban_dbz", false, true, {{0, 0}}},
 	{"ban_naru", false, true, {{0, 0}}},
-	{"epo_dab2j", false, false, {{PLUG_A, 12}, {PLUG_B, 13}, {PLUG_X, 16}, {PLUG_START, 17}, {PLUG_Y, 18}, {PLUG_LEFT, 19}, {PLUG_RIGHT, 20}}},
-	{"epo_dabj", false, false, {{PLUG_A, 13}, {PLUG_B, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}}},
+	{"epo_dab2j", false, false, {{PLUG_A, 12}, {PLUG_B, 13}, {PLUG_LEFT, 16}, {PLUG_RIGHT | PLUG_Y, 17}, {PLUG_L, 18}, {PLUG_R, 19}, {PLUG_X, 20}}, .letters = true},
+	{"epo_dabj", false, false, {{PLUG_A, 13}, {PLUG_B, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}}, .letters = true},
 	{"epo_dtcj", true, false, {{PLUG_A, 14}}, GRIP_4, {PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT}},
-	{"epo_pabj", false, false, {{PLUG_A, 13}, {PLUG_START, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}, {PLUG_B, 17}, {PLUG_X, 18}}},
+	{"epo_pabj", false, false, {{PLUG_A, 13}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}, {PLUG_B, 17}, {PLUG_X, 18}}, .letters = true},
 	{"epo_ssk2", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}, GRIP_6, {PLUG_X, PLUG_Y, PLUG_DOWN, PLUG_UP, PLUG_LEFT, PLUG_RIGHT}},
 	{"epo_sskj", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}, GRIP_6, {PLUG_X, PLUG_Y, PLUG_DOWN, PLUG_UP, PLUG_LEFT, PLUG_RIGHT}},
 };
 
 // The infrared receiver's pin, and the length of a cell of its signal: 406 us, from the times the programs sample at
 enum { GRIP_PIN = 7, GRIP_CELL = 40000 };
+
+// The letter pad's keys, counted from 1 through the pairs of its lines, by where a Japanese keyboard has each kana.
+// The rest of its keys go straight to one of the program's parts
+static uint8_t letterHeld(const struct X2* m) {
+	#define K(c) (PLUG_KEY_A + (c) - 'A')
+	#define N(d) (PLUG_KEY_0 + (d))
+	static const uint8_t keys[] = {
+		[N(3)] = 9, [K('E')] = 10, [N(4)] = 11, [N(5)] = 12, [N(6)] = 13,                       // a i u e o
+		[K('T')] = 15, [K('G')] = 16, [K('H')] = 17, [PLUG_KEY_COLON] = 18, [K('B')] = 19,      // ka
+		[K('X')] = 21, [K('D')] = 22, [K('R')] = 23, [K('P')] = 24, [K('C')] = 25,              // sa
+		[K('Q')] = 27, [K('A')] = 28, [K('Z')] = 29, [K('W')] = 30, [K('S')] = 31,              // ta
+		[K('U')] = 33, [K('I')] = 34, [N(1)] = 35, [PLUG_KEY_COMMA] = 36, [K('K')] = 37,        // na
+		[K('F')] = 39, [K('V')] = 40, [N(2)] = 41, [PLUG_KEY_CARET] = 42, [PLUG_KEY_MINUS] = 43, // ha
+		[K('J')] = 45, [K('N')] = 46, [PLUG_KEY_SLASH] = 48, [K('M')] = 49,                     // ma mi me mo
+		[N(7)] = 51, [N(8)] = 53, [N(9)] = 55,                                                  // ya yu yo
+		[K('O')] = 57, [K('L')] = 58, [PLUG_KEY_PERIOD] = 59, [PLUG_KEY_SEMICOLON] = 60, [PLUG_KEY_RO] = 61, // ra
+		[N(0)] = 63, [K('Y')] = 65,                                                             // wa n
+		[PLUG_KEY_AT] = 38, [PLUG_KEY_BRACKET] = 44,                                            // the two voicing marks
+		[PLUG_KEY_ERASE] = 50, [PLUG_KEY_SPACE] = 56, [PLUG_KEY_ENTER] = 78,
+		[PLUG_KEY_HOME] = 5, [PLUG_KEY_MODE] = 52,                                              // the menu and the letters
+	};
+	// With Shift: the small tsu, wo, the long mark and mu, whose own key a Western keyboard lacks
+	static const uint8_t shifted[][2] = { { K('Z'), 32 }, { N(0), 64 }, { PLUG_KEY_MINUS, 66 }, { PLUG_KEY_BRACKET, 47 } };
+	#undef K
+	#undef N
+	if (m->typed >> PLUG_KEY_SHIFT & 1) {
+		for (unsigned i = 0; i < sizeof shifted / sizeof *shifted; i++) {
+			if (m->typed >> shifted[i][0] & 1) {
+				return shifted[i][1];
+			}
+		}
+	}
+	for (unsigned i = 0; i < sizeof keys; i++) {
+		if (keys[i] && (m->typed >> i & 1)) {
+			return keys[i];
+		}
+	}
+	// A pad's one letter is for the names that must be given
+	return m->buttons & PLUG_START ? 5 : m->buttons & PLUG_SELECT ? 9 : 0;
+}
 
 // What the input pins read: the pad's buttons where the board's port list puts them, active high
 static uint32_t inputs(const struct X2* m) {
@@ -236,6 +277,17 @@ static uint32_t inputs(const struct X2* m) {
 	}
 	if (m->keys && m->keys->grip) {
 		in = (in & ~(1u << GRIP_PIN)) | (uint32_t) m->s.gripLine << GRIP_PIN;
+	}
+	if (m->letter) {
+		// A key of the letter pad joins two of pins 0-12. The program drives one at a time and sees which other follows
+		unsigned low = m->letter - 1u, high = 1;
+		while (low >= high) {
+			low -= high++;
+		}
+		uint32_t const pair = 1u << low | 1u << high;
+		if (outputs(m) & io32(m, 0xFFFFE208u) & pair) {
+			in |= pair;
+		}
 	}
 	if (m->board) {
 		in &= ~(1u << m->sdaPin | 1u << m->sclPin);
@@ -1605,6 +1657,11 @@ void x2Buttons(struct X2* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	m->stick[0] = stick[0];
 	m->stick[1] = stick[1];
+	m->letter = m->keys && m->keys->letters ? letterHeld(m) : 0;
+}
+
+bool x2Letters(const struct X2* m) {
+	return m->keys && m->keys->letters;
 }
 
 size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {

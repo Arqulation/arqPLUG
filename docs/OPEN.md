@@ -196,7 +196,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
 18. **XaviX.** The dance mats' and motion sensors' inputs of the newest boards aren't done, and the drawing board's
     buttons aren't named.
 19. **XaviX 2.** All twelve sets draw, and ten have controls. The four hand games are played as
-    far as a fight (ban_naru, ban_bldj, ban_dbz) or their menus (ban_db2j). Still to do: epo_dab2j's drums, dombikec's heart-rate sensor, the letter pads, and the battery sense (some
+    far as a fight (ban_naru, ban_bldj, ban_dbz) or their menus (ban_db2j). Still to do: dombikec's heart-rate sensor, and the battery sense (some
     show a low battery).
 
 ## Decided

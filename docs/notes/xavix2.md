@@ -909,8 +909,14 @@ Where the core departs from MAME, and what running it showed:
   known.
 * **E859 bit 5** must read 0 when the unit is done: epo_ssk2 waits for it after writing 20 there.
 * **epo_ssk2, epo_sskj and epo_dtcj** have the 24C08 on pins 16 (data) and 17 (clock).
-* **Pins.** epo_dabj, epo_dab2j and epo_pabj have a letter pad on pins 0-12, a key joining two pins; the program
-  drives one at a time. The buttons found are in setKeys in src/xavix2/xavix2.c.
+* **The letter pad** (epo_dabj, epo_dab2j, epo_pabj) is 78 keys on pins 0-12, one for each pair of pins. The
+  program drives one pin at a time (E200 mode 3) and looks for the other. Counted from 1 through the pairs 0-1,
+  0-2, 1-2, 0-3 and so on, all three have: 5-7 the menu, 9-13 a to o, 15-19 ka, 21-25 sa, 27-31 ta, 32 the small
+  tsu, 33-37 na, 39-43 ha, 45-49 ma, 51, 53, 55 ya yu yo, 57-61 ra, 63-66 wa, wo, n and the long mark, 38 and 44
+  the voicing marks, 50 rubs out, 52 and 54 open the letters, 56 a space, 78 done (not in epo_dabj). The others
+  did nothing where they were tried.
+* **epo_dab2j's drums**: pins 16 and 17 are the left and right skins, 18 and 19 their rims.
+* The other buttons found are in setKeys in src/xavix2/xavix2.c.
 
 ### The wireless controllers (epo_dtcj, epo_ssk2, epo_sskj)
 

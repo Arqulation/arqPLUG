@@ -77,6 +77,8 @@ struct X2 {
 	uint8_t sdaPin, sclPin;
 	const struct X2Keys* keys; // the set's own buttons, NULL for the board's list
 	uint16_t buttons;
+	uint64_t typed;              // the letter pad's keys (enum PlugKey)
+	uint8_t letter;              // the letter pad's key held, counted from 1 through the pairs of its lines, 0 for none
 	int16_t stick[2];
 	uint8_t hand[2][3];                  // where the sensor sees each hand, 0 to 63, and how large: 0 for none
 	unsigned width, height;              // the picture's size, as last shown
@@ -93,6 +95,7 @@ struct X2 {
 bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t name, uint32_t portsName);
 void x2Free(struct X2* m);
 void x2Reset(struct X2* m);
+bool x2Letters(const struct X2* m); // the set has a letter pad
 void x2Buttons(struct X2* m, uint16_t buttons, const int16_t stick[2]);
 // Whether the set watches the player's hands, so the stick moves them
 bool x2Hands(const struct X2* m);
