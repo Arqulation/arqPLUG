@@ -401,7 +401,19 @@ static uint8_t const toyKeys[PLUG_KEYS] = {
 	0x1D, 0x03, 0x2E, 0x43, 0x2B, 0x3C, 0x23, 0x13, 0x2D, 0x3B, 0x3D, 0x1B, 0x45, // N to Z
 	0x46, 0x42, 0x3A, 0x32, 0x2A, 0x22, 0x1A, 0x12, 0x0A, 0x02,                   // 0 to 9
 	[PLUG_KEY_COMMA] = 0x0D, [PLUG_KEY_PERIOD] = 0x05, [PLUG_KEY_SHIFT] = 0x47,
+	[PLUG_KEY_SPACE] = 0x20, [PLUG_KEY_ERASE] = 0x18, [PLUG_KEY_ENTER] = 0x48,
 };
+
+// Its arrows and its Enter key, from the pad's buttons
+static uint8_t const toyButtons[][2] = {
+	{ PLUG_UP, 0x0F }, { PLUG_DOWN, 0x17 }, { PLUG_LEFT, 0x1F }, { PLUG_RIGHT, 0x27 },
+};
+enum { TOY_ENTER = 0x48 };
+
+static void keyHeld(uint8_t key, uint8_t* rows, unsigned* across) {
+	*rows |= (uint8_t) (1u << (key - 1) % 8);
+	*across |= 1u << (key - 1) / 8;
+}
 
 static void keyChipSent(struct Vt1682* m, uint8_t v) {
 	if (m->eeprom <= I2CMEM_MAX) {
@@ -416,9 +428,16 @@ static void keyChipSent(struct Vt1682* m, uint8_t v) {
 		unsigned across = 0;
 		for (unsigned i = 0; i < PLUG_KEYS; i++) {
 			if ((m->typed >> i & 1) && toyKeys[i]) {
-				rows |= (uint8_t) (1u << (toyKeys[i] - 1) % 8);
-				across |= 1u << (toyKeys[i] - 1) / 8;
+				keyHeld(toyKeys[i], &rows, &across);
 			}
+		}
+		for (unsigned i = 0; i < sizeof toyButtons / sizeof *toyButtons; i++) {
+			if (m->buttons & toyButtons[i][0]) {
+				keyHeld(toyButtons[i][1], &rows, &across);
+			}
+		}
+		if (m->buttons & PLUG_START) {
+			keyHeld(TOY_ENTER, &rows, &across);
 		}
 		m->s.keyAnswer = v == 0x4C ? (uint8_t) ~rows : v == 0x4D ? (uint8_t) (across >> 1) : (uint8_t) (0x1E | (across & 1));
 	}
