@@ -739,7 +739,7 @@ MAME's names are generic ("button N"); the real button meanings are unknown exce
 | 21 | EEPROM SDA (reads the EEPROM's data output) |
 | 22-31 | Player 2 buttons 3-12, in order (bit 22 = P2 B3 … bit 31 = P2 B12) |
 
-**Fitness map** (domfitad, dombikec):
+**Fitness map** (domfitad, dombikec), as MAME has it; the real buttons are a register, further down:
 
 | Bit | Input |
 |---|---|
@@ -904,8 +904,8 @@ Where the core departs from MAME, and what running it showed:
   third corner's weight. Weights have six bits of fraction and hold the perspective.
 * **Textures** are two triangles, each folded to half its height: the part past the middle line is turned round
   beside the rest. With E60A bit 2 clear, as in epo_dtcj, a 64-bit word is a block of 8 x 4 dots at 2 bits; the
-  blocks at other depths are inferred. With it set, as in epo_ssk2, the lines are plain and 1, 2, 4, 8... bytes
-  long. The entry's bit 125 isn't what picks it: epo_dtcj's clouds have it clear and its sea set. Its use isn't
+  blocks at other depths are inferred. With it set, as in epo_ssk2, the lines are plain: 1, 2 or 4
+  bytes long, or as many whole 64-bit words as they need (domfitad's clouds have three). The entry's bit 125 isn't what picks it: epo_dtcj's clouds have it clear and its sea set. Its use isn't
   known.
 * **E859 bit 5** must read 0 when the unit is done: epo_ssk2 waits for it after writing 20 there.
 * **epo_ssk2, epo_sskj and epo_dtcj** have the 24C08 on pins 16 (data) and 17 (clock).
@@ -917,6 +917,14 @@ Where the core departs from MAME, and what running it showed:
   did nothing where they were tried.
 * **epo_dab2j's drums**: pins 16 and 17 are the left and right skins, 18 and 19 their rims.
 * The other buttons found are in setKeys in src/xavix2/xavix2.c.
+
+* **EC48** is the battery gauge: bits 0 and 1 set a level, bit 2 says the batteries give more. The programs step the
+  level to find the edge, and show an empty battery when bit 2 never comes. We always give it.
+* **The fitness base's buttons** (domfitad, dombikec) are a 32-bit register: pin 12 low takes them in, pin 21 gives
+  one, low for held, and pin 11 rising moves on. Bit 0 is yes, 1 no, 2 and 4 go back, 3 and 5 go on; the others did
+  nothing where they were tried. dombikec opens a debug console on bit 4 at its first screen.
+* **dombikec's radio** to the bike is a serial link with an interrupt on pin 2: pin 12 its clock, 11 data out, 14
+  data in, 15 its select. Not modelled: the program says it can't find the bike and goes on without.
 
 ### The wireless controllers (epo_dtcj, epo_ssk2, epo_sskj)
 

@@ -58,6 +58,7 @@ struct X2State {
 	uint64_t gripAt;             // when the grip's signal changes next, 0 while it says nothing
 	uint16_t gripCells;          // what it is sending, first level lowest
 	uint8_t gripStep, gripLine;  // how far it has got; the receiver's line, 1 at rest
+	uint8_t padAt, padLines;     // the fitness base's button register: the bit it gives, and its lines as last driven
 	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
 	uint32_t frameRest;          // the part-cycles carried between frames, in parts of a second's frames
 	uint16_t active, enable, nmi; // the interrupt controller's levels

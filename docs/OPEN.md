@@ -195,9 +195,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The keyboard toys' section keys, signs and shift lock aren't placed; the mouse reaches every section.
 18. **XaviX.** The dance mats' and motion sensors' inputs of the newest boards aren't done, and the drawing board's
     buttons aren't named.
-19. **XaviX 2.** All twelve sets draw, and ten have controls. The four hand games are played as
-    far as a fight (ban_naru, ban_bldj, ban_dbz) or their menus (ban_db2j). Still to do: dombikec's heart-rate sensor, and the battery sense (some
-    show a low battery).
+19. **XaviX 2.** All twelve sets draw and have controls. Still to do: dombikec's radio to the bike, a fight in
+    ban_db2j, and what the last two of the fitness base's buttons do.
 
 ## Decided
 

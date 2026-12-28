@@ -167,6 +167,8 @@ static bool eepromOut(const struct X2* m) {
 	return m->board == 2 ? m->s.eeprom64.out : m->board ? m->s.eeprom.out : true;
 }
 
+enum { PAD_CLOCK = 11, PAD_DATA = 21 };
+
 static void pioLines(struct X2* m) {
 	if (!m->board) {
 		return;
@@ -175,6 +177,14 @@ static void pioLines(struct X2* m) {
 	bool const sda = (out >> m->sdaPin & 1) ? (latch >> m->sdaPin & 1) : true;
 	bool const scl = (out >> m->sclPin & 1) ? (latch >> m->sclPin & 1) : false;
 	if (m->board == 2) {
+		// The base's buttons are 32 bits behind pin 21: pin 12 low takes them in, pin 11 rising moves to the next
+		uint8_t const lines = (out & latch) >> PAD_CLOCK & 3;
+		if (!(lines & 2)) {
+			m->s.padAt = 0;
+		} else if (lines & ~m->s.padLines & 1) {
+			m->s.padAt += m->s.padAt < 32;
+		}
+		m->s.padLines = lines;
 		i2cMem64Lines(&m->s.eeprom64, scl, sda);
 	} else {
 		i2cMemLines(&m->s.eeprom, scl, sda);
@@ -268,12 +278,6 @@ static uint32_t inputs(const struct X2* m) {
 		in |= (b & PLUG_B) ? 1u << 17 : 0;
 		in |= (b & PLUG_UP) ? 1u << 18 : 0;
 		in |= (b & PLUG_DOWN) ? 1u << 19 : 0;
-	} else if (m->board == 2) {
-		static const uint16_t pad[] = { PLUG_A, PLUG_B, PLUG_X, PLUG_Y, PLUG_L, PLUG_R, PLUG_START, PLUG_SELECT,
-			PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT };
-		for (unsigned i = 0; i < sizeof pad / sizeof *pad; i++) {
-			in |= (b & pad[i]) ? 1u << i : 0;
-		}
 	}
 	if (m->keys && m->keys->grip) {
 		in = (in & ~(1u << GRIP_PIN)) | (uint32_t) m->s.gripLine << GRIP_PIN;
@@ -292,6 +296,11 @@ static uint32_t inputs(const struct X2* m) {
 	if (m->board) {
 		in &= ~(1u << m->sdaPin | 1u << m->sclPin);
 		in |= (uint32_t) eepromOut(m) << m->sdaPin;
+		if (m->board == 2) { // low for a button held
+			// Yes, no, back and on, up and down; the last two aren't known
+			static const uint16_t pad[] = { PLUG_A, PLUG_B, PLUG_LEFT, PLUG_RIGHT, PLUG_UP, PLUG_DOWN, PLUG_X, PLUG_Y };
+			in |= (uint32_t) !(m->s.padAt < sizeof pad / sizeof *pad && b & pad[m->s.padAt]) << PAD_DATA;
+		}
 	}
 	return in;
 }
@@ -550,12 +559,14 @@ static struct Texture texture(struct X2* m, uint32_t at) {
 	t.blocks = !(m->s.io[0x60A] & 4);
 	if (!t.blocks) {
 		t.lines = (t.h + 1) / 2;
-		for (t.lineBytes = 1; ; t.lineBytes *= 2) {
-			t.lineDots = t.lineBytes < 8 ? t.lineBytes * 8 / t.bpp : t.lineBytes / 8 * (64 / t.bpp);
-			if (t.lineDots >= t.w) {
-				break;
-			}
+		// A line is 1, 2 or 4 bytes, or whole words
+		unsigned const perWord = 64 / t.bpp;
+		for (t.lineBytes = 1; t.lineBytes < 8 && t.lineBytes * 8 / t.bpp < t.w; t.lineBytes *= 2) {
 		}
+		if (t.lineBytes == 8) {
+			t.lineBytes *= (t.w + perWord - 1) / perWord;
+		}
+		t.lineDots = t.lineBytes < 8 ? t.lineBytes * 8 / t.bpp : t.lineBytes / 8 * perWord;
 	}
 	return t;
 }
@@ -950,6 +961,9 @@ static uint8_t ioRead(struct X2* m, uint32_t a) {
 	switch (a) {
 	// Bits 0 and 2 while the DMA runs, bit 1 while its interrupt waits to be acknowledged
 	case 0xFFFFE010u: return (uint8_t) ((m->s.dmaAt ? 5 : 0) | (m->s.active >> IRQ_DMA & 1 ? 2 : 0));
+	// The batteries, always full: bit 2 is whether they give more than the level set in bits 0 and 1
+	case 0xFFFFEC48u:
+		return (m->s.io[0xC48] & 3) | 4;
 	case 0xFFFFE208u: case 0xFFFFE209u: case 0xFFFFE20Au: case 0xFFFFE20Bu: {
 		uint32_t const out = outputs(m);
 		uint32_t const v = (inputs(m) & ~out) | (io32(m, 0xFFFFE208u) & out);
