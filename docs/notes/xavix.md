@@ -987,6 +987,9 @@ I2C devices.
   - The ball fires I/O event bit 0 when it starts moving and again when it stops.
   - The program times the gap with the timer's current count (`0x7c03`) to judge throw strength.
   - MAME fires at 800 Hz while the input is held **(uncertain)**.
+  - In arqPLUG X is the ball. It pulses every 46 lines while held: the program takes gaps of 23 to 40 steps
+    of 2048 cycles as the ball moving, and closer pulses as nothing.
+  - The timer runs with its interrupt off here and has to start over from its reload value at 0.
 - **Cartridge karaoke / dance consoles**:
   - Port 0 output bits pick one of seven rows of buttons (one-hot, bits 0-6).
   - Port 1 bits 0 and 1 read two buttons from the selected row.

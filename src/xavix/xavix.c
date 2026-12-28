@@ -2140,6 +2140,7 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 		}
 	}
 	m->keyGrid = portsName == plugNameCrc("ekara", 5) ? 1 : portsName == plugNameCrc("hikara", 6) ? 2 : 0;
+	m->ball = portsName == plugNameCrc("rad_fb", 6);
 	m->drums = portsName == plugNameCrc("taikodp", 7);
 	m->plainKeys = !m->keyGrid && !m->drums && !m->console0 && !m->mat && !m->drawing && !m->fourKeys;
 	for (unsigned n = 0; n < 12; n++) {
@@ -2235,8 +2236,10 @@ static void timerRun(struct Xavix* m, unsigned cycles) {
 			if (s->timer[0] & 0x40) {
 				s->irqSources |= 0x10;
 				s->timer[0] |= 0x80;
+				s->timerRunning = false;
+			} else {   // with no interrupt it goes round: the footballs time their ball's pulses by it
+				s->timer[3] = s->timer[1];
 			}
-			s->timerRunning = false;
 		}
 	}
 }
@@ -2283,6 +2286,10 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 	uint32_t const lineCycles = (uint32_t) (clock / fps / XAV_LINES + 0.5);
 	for (unsigned line = 0; line < XAV_LINES; line++) {
 		s->line = (uint16_t) line;
+		if (m->ball && (m->buttons & 0x40) && line % 46 == 0 && (s->eventEnable & 1)) {
+			s->eventStatus |= 1;   // X throws the ball, which pulses while it moves: 23 to 40 steps of 2048 cycles apart
+			updateIrq(m);
+		}
 		if (line == XAV_FIRST_LINE + XAV_HEIGHT) {
 			// Vertical blank: the NMI, when it's on
 			s->display |= 0x80;

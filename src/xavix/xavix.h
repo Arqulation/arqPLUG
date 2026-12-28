@@ -161,6 +161,7 @@ struct Xavix {
 	bool mat;        // a mat's 40-bit register on extra port 2: bit 4 selects it, 3 is its clock, 5 its data
 	bool console0;   // the console cartridges that read those buttons on port 0 instead: bit 1 selects, 2 is the clock, 0 the data
 	uint8_t keyGrid;   // the buttons behind lines port 0 puts out: 1 the karaoke consoles', 2 the music console's
+	bool ball;         // a ball that raises I/O event 0 again and again while it moves
 	bool drums;        // two drum pads on the converter's channels 0 and 1
 	bool plainKeys;    // no port list has its buttons: they're port 0's pins in order
 	uint8_t hands;     // the hands it follows, 1 or 2
