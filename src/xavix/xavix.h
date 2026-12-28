@@ -99,6 +99,7 @@ struct XavState {
 	uint32_t clockFrames;   // towards its next second
 	uint8_t flashStep, flashCommand; // the drawing board's flash: how far a command is in, and the one set up
 	int8_t penMoved[2];               // the drawing board's pen: how far it moved since the program last cleared the axes
+	uint8_t matBit;                   // the mat's register: the bit on its data line
 	uint8_t romBank;        // the PC-style boards: extra port 2 bit 2 turns 5-6 MB onto the ROM's 7-8 MB
 	uint8_t pltMode, pltHas, pltByte; // the plotter: pixels per write less one, and the byte it is filling
 	uint32_t pltAddress;    // the plotter's bit address
@@ -149,6 +150,7 @@ struct Xavix {
 	struct { uint32_t at, length, offset; } ramWindow[2];
 	bool drawing;               // the drawing board, whose flash the plotter reaches
 	bool fourKeys;   // four buttons on extra port 0's bits 0 to 3
+	bool mat;        // a mat's 40-bit register on extra port 2: bit 4 selects it, 3 is its clock, 5 its data
 	bool romWindow;             // 5-6 MB is a window extra port 2 can move
 	uint8_t mouseRest[4];       // what 0x7B00, 0x7B01, 0x7B10 and 0x7B11 read with the mouse still
 	uint32_t* picture;

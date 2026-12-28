@@ -527,6 +527,13 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 			input |= (uint8_t) ((m->buttons & keys[i] ? 1u : 0u) << i);
 		}
 	}
+	if (n == 2 && m->mat) {
+		// Its pads in the order they come, low when stood on: the front row's outer two (A, B), the two behind (down, up),
+		// and the row's middle two (left, right)
+		static const uint16_t pads[6] = { 0x10, 0x20, 0x02, 0x01, 0x04, 0x08 };
+		bool const on = m->s.matBit < 6 && (m->buttons & pads[m->s.matBit]);
+		input |= on ? 0 : 0x20;
+	}
 	if (n == 1 && m->sensorExtraBits) {
 		input = (uint8_t) ((input & ~m->sensorExtraBits) | (sensorNoise(m) & m->sensorExtraBits));
 	}
@@ -1101,7 +1108,15 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 	case 0x7A00: case 0x7A01: s->portData[a & 1] = v; portLines(m); break;
 	case 0x7A02: case 0x7A03: s->portDir[a & 1] = v; portLines(m); break;
 	case 0x7A10: case 0x7A11: case 0x7A12: s->xioDir[a & 3] = v; xioLines(m); break;
-	case 0x7A20: case 0x7A21: case 0x7A22: s->xioOut[a & 3] = v; xioLines(m); break;
+	case 0x7A20: case 0x7A21: case 0x7A22:
+		if (a == 0x7A22 && !(v & 0x10)) {
+			s->matBit = 0;
+		} else if (a == 0x7A22 && (s->xioOut[2] & ~v & 8) && s->matBit < 40) {
+			s->matBit++;
+		}
+		s->xioOut[a & 3] = v;
+		xioLines(m);
+		break;
 	case 0x7A80: s->eventEnable = v; updateIrq(m); break;
 	case 0x7A81: s->eventStatus &= (uint8_t) ~v; updateIrq(m); break;
 	case 0x7B10: case 0x7B11: s->penMoved[a & 1] = 0; break;
@@ -1817,6 +1832,9 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 			memset(m->flash, 0xFF, XAV_FLASH);
 		}
 	}
+	// The mat boards, by their machine and port list
+	m->mat = (machine == plugNameCrc("superxavix_i2c_jmat_24c64", 25) && portsName == plugNameCrc("xavixp", 6)) ||
+	         (machine == plugNameCrc("superxavix_i2c_jmat", 19) && portsName == plugNameCrc("xavix_i2c", 9));
 	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2
 	static const char* const sensors[] = { "duelmast", "epo_hamc", "ttv_lotr", "xavix_bowl", "xavix_box", "ban_ult" };
 	for (size_t n = 0; n < sizeof sensors / sizeof *sensors; n++) {

@@ -685,6 +685,7 @@ Board wiring (MAME):
 | Fitness-camera board 2 | Extra port 1: SDA bit 7, SCL bit 6, open-drain (high unless driven low). SDA reads back on bit 7. MAME says this hookup doesn't work and may really be the RTC **(uncertain)**. |
 | Mat dance board | Ports 0-2 read the mat buttons. |
 | Step board with a 24C16 and a clock chip | Port 0 bits 0-3 are its four keys in a row, high when pressed: back, left, right and confirm in menus. |
+| Fitness and dance mats with a 24C64 and a clock chip, and one step game with a camera | A 40-bit register on port 2: bit 4 low starts it over, bit 3 falling moves on, bit 5 is its data. The first six bits are the pads, low when stood on: the front row's enter, back, then the two behind (next, previous), and the row's middle two (previous, next). A second mat over a serial line is not modelled. |
 | PC-style boards | Inputs read 0 (the piano board needs 0 to get past loading). Port 2 bit 2 (when an output) selects a ROM bank (section 5). |
 | Several camera boards | One input bit on port 1 or 2 is random: an unemulated sensor **(uncertain)**. |
 
