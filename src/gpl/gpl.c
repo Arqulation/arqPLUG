@@ -1135,7 +1135,7 @@ static void clockSet(struct GplState* s) {
 // address and on into the next page, or large ones of 2048 and 64, read after a 0x30 ---
 
 static uint32_t nandPage(const struct Gpl* m) {
-	return (m->board->flags & PLUG_BOARD_NAND_2048) ? 2112 : 528;
+	return (m->board->flags & PLUG_BOARD_NAND_128) ? 2176 : (m->board->flags & PLUG_BOARD_NAND_2048) ? 2112 : 528;
 }
 
 // Where the address cycles sent point: the column, then the page
@@ -1287,8 +1287,8 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 		// path that never boots
 		return 0x0300;
 	case SYS_NF_CTRL:
-		// NFBF: the flash is never busy here, and never ready where there's none
-		return m->flash ? s->sys[r] & 0x7FFF : s->sys[r] | 0x8000;
+		// NFBF: the flash is never busy here, and never ready where the board starts from SPI flash and has none
+		return (m->board->flags & PLUG_BOARD_SPI) && !m->nand ? s->sys[r] & 0x7FFF : s->sys[r] | 0x8000;
 	case SYS_NF_DATA:
 		return nandRead(m);
 	case SYS_ECC_ERR0:
@@ -2451,6 +2451,11 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	m->height = vga ? 480 : 240;
 	for (unsigned line = 0; line < lines; line++) {
 		s->line = (uint16_t) line;
+		if (!line && !s->video[V_IRQ_EN]) {
+			// With all of its interrupts off the flags last as long as the blanking does: one program waits for them
+			// to come and go twice before it turns any on, and never clears them itself (inferred from it alone)
+			s->videoIrq &= (uint16_t) ~0x801;
+		}
 		if (line && line == (s->video[V_IRQ_LINE] & 0x3FF)) {
 			s->videoIrq |= 2;
 		}

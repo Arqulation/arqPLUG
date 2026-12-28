@@ -675,7 +675,7 @@ RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020), "wlsair60": (0,
                "mgtfit": (1, 0x0100), "kiugames": (0, 0xC009)}
 
 # And high where the ports, not described yet, rest them low: this console's USB sense line is low with a cable
-RESTING_HIGH = {"mobigo": (2, 0x0800), "mobigos": (2, 0x0800), "mobigof": (2, 0x0800)}
+RESTING_HIGH = {"mobigo": (2, 0x0800), "mobigo2": (2, 0x0800), "mobigos": (2, 0x0800), "mobigof": (2, 0x0800)}
 
 # Light gun sets whose buttons MAME doesn't describe (it gives them another set's ports): three buttons on
 # port A's bits 1, 0 and 2, read high when pressed (the trigger first), as Plug's A, B and X
@@ -853,6 +853,10 @@ def cart_steps(entry):
 	return steps
 
 
+# Sets MAME lists with another chip's: the boot header and the code of this one are the GPL16250's
+MOVED = {"pocketmr": ("PLUG_FAMILY_GPL16250", "_nand_2048_128")}
+
+
 def family_of(path):
 	base = os.path.basename(path)
 	for prefix, family in FAMILIES:
@@ -945,6 +949,7 @@ def main():
 					board = board[:4] + (size,) + board[5:-6] + (*lines, 0, 0) + board[-1:]
 			else:
 				flags = ("PLUG_BOARD_CUSTOM",)
+				family, kind = MOVED.get(name, (family_of(path), machine))
 				# Sprites take the first 256 colours whatever the palette control's bank bit says
 				reset = re.search(r"\b%s::machine_reset\s*\(\s*\)\s*\{(.*?)\n\}" % cls, text, re.S)
 				if reset and "set_legacy_video_mode" in reset.group(1):
@@ -955,11 +960,16 @@ def main():
 					flags += ("PLUG_BOARD_CS1_RAM",)
 					ram_words = 0x400000
 				# Booted from NAND flash: 64K words of RAM on chip select 0 and SDRAM on chip select 1
-				if family_of(path) == "PLUG_FAMILY_GPL16250" and "_nand" in machine:
+				if family == "PLUG_FAMILY_GPL16250" and "_nand" in kind:
 					flags += ("PLUG_BOARD_NAND",)
-					flags += ("PLUG_BOARD_NAND_2048",) if "_2048" in machine else ()
+					flags += ("PLUG_BOARD_NAND_2048",) if "_2048" in kind else ()
+					flags += ("PLUG_BOARD_NAND_128",) if "_2048_128" in kind else ()
 					flags += ("PLUG_BOARD_GPL_B",) if "gpl16258vb" in machine else ()
 					ram_words = 0x1000000 if init in ("nand_init_32mb", "nand_kiugames") else 0x400000
+				# Booted from SPI flash, with NAND flash beside it for the games
+				if machine == "mobigo2":
+					flags += ("PLUG_BOARD_SPI", "PLUG_BOARD_NAND", "PLUG_BOARD_NAND_2048")
+					ram_words = 0x400000
 				# Booted from SPI flash, with the same two RAMs: the flash's boot header gives chip select 1 32 MB on
 				# most of these boards and 8 MB on the ones with a cartridge slot
 				if family_of(path) == "PLUG_FAMILY_GPL16250" and "_gpspispi" in machine:
@@ -983,7 +993,7 @@ def main():
 			set_flags = (["PLUG_SET_NOT_WORKING"] if "MACHINE_NOT_WORKING" in flags else []) + (["PLUG_SET_DISK"] if disk else [])
 			first = len(all_steps)
 			all_steps += steps
-			sets.append((crc(name), 0 if parent == "0" else crc(parent), family_of(path), crc(OWN_MACHINES.get(name, machine)), crc(ports), crc(init),
+			sets.append((crc(name), 0 if parent == "0" else crc(parent), MOVED.get(name, (family_of(path),))[0], crc(OWN_MACHINES.get(name, machine)), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
 				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES),

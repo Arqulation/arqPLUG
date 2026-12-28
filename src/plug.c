@@ -117,7 +117,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 				return loadFail(p, "the chip's boot ROM, gpl16250va.zip, isn't beside the set");
 			}
 		}
-		if (nand && p->game.region[PLUG_R_NANDROM].size < 2) {
+		struct PlugRegionData const* const pages = &p->game.region[p->game.region[PLUG_R_NANDROM].size ? PLUG_R_NANDROM : PLUG_R_NAND];
+		if (nand && pages->size < 2) {
 			return loadFail(p, "the set has no NAND flash");
 		}
 		if (!nand && rom->size < 2) {
@@ -149,15 +150,25 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		p->gpl->wiredGun = p->game.set->name == plugNameCrc("lazertag", 8);
 		p->touch = p->touch || p->gpl->wiredGun;
-		if (p->game.set->machine == plugNameCrc("mobigo", 6)) {
+		if (p->game.set->machine == plugNameCrc("mobigo", 6) || p->game.set->machine == plugNameCrc("mobigo2", 7)) {
 			p->gpl->handheld = p->touch = p->keyboard = true;
 		}
 		if (nand) {
-			gplNand(p->gpl, p->game.region[PLUG_R_NANDROM].data, p->game.region[PLUG_R_NANDROM].size,
-			        (const uint16_t*) p->bootRom);
+			gplNand(p->gpl, pages->data, pages->size, (const uint16_t*) p->bootRom);
 		}
 		if (spi) {
 			gplSpi(p->gpl, rom->data, rom->size, (const uint16_t*) p->bootRom);
+		}
+		// An SPI flash beside the program ROM, its words turned as the ROM's are
+		struct PlugRegionData* const beside = &p->game.region[PLUG_R_SPI];
+		if (!spi && beside->size >= 2) {
+			for (uint32_t i = 0; i + 1 < beside->size; i += 2) {
+				uint8_t const t = beside->data[i];
+				beside->data[i] = beside->data[i + 1];
+				beside->data[i + 1] = t;
+			}
+			p->gpl->flash = beside->data;
+			p->gpl->flashSize = beside->size;
 		}
 	} else if (p->family == PLUG_FAMILY_XAVIX) {
 		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_BIOS];

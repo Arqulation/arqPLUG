@@ -94,6 +94,7 @@ enum {
 	PLUG_BOARD_CS1_RAM = 1 << 6,     // GPL16250: RAM of ramWords on chip select 1
 	PLUG_BOARD_NAND = 1 << 7,        // GPL16250: the program is in NAND flash, RAM of ramWords on chip select 1
 	PLUG_BOARD_NAND_2048 = 1 << 8,   // the NAND's pages are 2048 bytes and 64 spare, not 512 and 16
+	PLUG_BOARD_NAND_128 = 1 << 15,    // and those have 128 spare
 	PLUG_BOARD_GPL_B = 1 << 9,       // a GPL16258VB, whose boot ROM nobody has read out
 	PLUG_BOARD_PORTD_BANK = 1 << 10, // GPL16250: port D's top six bits bank the ROM in 256K words, in a 1M window
 	PLUG_BOARD_LCD_160 = 1 << 11,    // GPL16250: a 160x128 screen, the picture's top left
