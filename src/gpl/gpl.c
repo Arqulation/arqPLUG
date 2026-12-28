@@ -30,7 +30,7 @@ enum {
 	SYS_SEC = 0x120, SYS_MIN = 0x121, SYS_HOUR = 0x122,        // the RTC (guide chapter 9)
 	SYS_ALARM_SEC = 0x124, SYS_ALARM_MIN = 0x125, SYS_ALARM_HOUR = 0x126,
 	SYS_RTC_CTRL = 0x134, SYS_RTC_STS = 0x135, SYS_RTC_INT = 0x136, SYS_RTC_BUSY = 0x137,
-	SYS_UART_CTRL = 0x102, SYS_UART_STS = 0x104, // P_UART_Ctrl (bit 14 its sending interrupt's enable), P_UART_Status
+	SYS_UART_DATA = 0x100, SYS_UART_CTRL = 0x102, SYS_UART_STS = 0x104, // P_UART_Ctrl (bit 14 its sending interrupt's enable), P_UART_Status
 	SYS_SPI_CTRL = 0x140, SYS_SPI_TX_STS = 0x141, SYS_SPI_TX = 0x142, SYS_SPI_RX_STS = 0x143, SYS_SPI_RX = 0x144,
 	SYS_SPI_MISC = 0x145,                                       // the SPI controller (guide chapter 14)
 	SYS_MADC_CTRL = 0x161, SYS_MADC_DATA = 0x162,               // P_MADC_Ctrl, P_MADC_Data (chapter 16)
@@ -43,7 +43,7 @@ enum {
 // The picture unit's registers by their address less 0x7000 (MAME's names for them, from GeneralPlus's
 // documents)
 enum {
-	V_IRQ_LINE = 0x36, V_LINE = 0x38, V_PAL_CTRL = 0x3A, V_IRQ_EN = 0x62, V_IRQ_STS = 0x63, V_DMA_SRC = 0x70, V_DMA_DST = 0x71,
+	V_IRQ_LINE = 0x36, V_LINE = 0x38, V_PAL_CTRL = 0x3A, V_PEN_X = 0x3E, V_PEN_Y = 0x3F, V_IRQ_EN = 0x62, V_IRQ_STS = 0x63, V_DMA_SRC = 0x70, V_DMA_DST = 0x71,
 	V_DMA_SIZE = 0x72, V_FB_GO = 0x7C, V_RAM_BANK = 0x7E, V_PPU = 0x7F, V_RANDOM = 0xE0,
 	V_TG_CTRL1 = 0x90, V_TG_FBSADDR = 0x9E, V_TG_H_WIDTH = 0xA1, V_TG_V_WIDTH = 0xA2, // the sensor port
 };
@@ -441,6 +441,12 @@ static bool dacLines(const struct GplState* s, bool fiq) {
 
 // The IRQ lines: DACs (IRQ0), PPU (IRQ5), sound (IRQ4), TimeBaseA and B and the RTC's events (IRQ7), TimeBaseC and the
 // scheduler (IRQ6), DMA and SPI (IRQ3)
+// The serial port's interrupt: ready for more to send with bit 14 set, or a byte in with bit 15
+static bool serialLine(const struct GplState* s) {
+	uint16_t const on = s->sys[SYS_UART_CTRL];
+	return (on & 0x4000) || ((on & 0x8000) && s->serialAt < s->serialSent);
+}
+
 static unsigned gplIrq(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	unsigned lines = 0;
@@ -474,7 +480,7 @@ static unsigned gplIrq(struct Gpl* m) {
 	if ((s->sys[SYS_SPI_TX_STS] & 0xC000) == 0xC000 || (s->sys[SYS_SPI_RX_STS] & 0xC000) == 0xC000) {
 		lines |= 1u << 3;
 	}
-	if (s->sys[SYS_UART_CTRL] & 0x4000) { // the serial port, always ready for more
+	if (serialLine(s)) {
 		lines |= 1u << 3;
 	}
 	if (s->sys[SYS_RTC_STS] & 0x100) {
@@ -902,6 +908,32 @@ static void unitStep(struct Gpl* m) {
 	}
 }
 
+// A light gun on the serial port. It sends a packet a frame, of a kind, its bytes and the complement of their sum: a
+// greeting now and then, and otherwise its buttons. Where it points isn't in them: the program flashes the screen as
+// the trigger is pulled and reads where the beam was when the gun saw it, from the picture unit's light pen registers.
+enum { WIRED_GREETING = 0x1F, WIRED_BUTTONS = 0x20 };
+
+static uint8_t wiredGunByte(const struct Gpl* m, unsigned at) {
+	static uint8_t const bits[4] = { 0x40, 0x20, 0x10, 0x04 }; // the trigger, on A, and the three others on B, X and Y
+	uint8_t packet[4] = { WIRED_GREETING, 0x55, 0xAA, 0 };
+	unsigned const n = m->s.serialSent - 1u;
+	if (n == 2) {
+		packet[0] = WIRED_BUTTONS;
+		packet[1] = 0;
+		for (unsigned i = 0; i < 4; i++) {
+			if (m->buttons & (PLUG_A << i)) {
+				packet[1] |= bits[i];
+			}
+		}
+	}
+	unsigned sum = 0;
+	for (unsigned i = 0; i < n; i++) {
+		sum += packet[i];
+	}
+	packet[n] = (uint8_t) ~sum;
+	return packet[at];
+}
+
 // The wireless chip: pin A8 low selects it, A9 is its clock, A10 its data in and A11 its data out. The first byte
 // is a register's address, with the top bit set to read; the bytes after it go to or come from that register,
 // which for RADIO_PACKET is the packet that came in.
@@ -1040,6 +1072,9 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		// Port E's bits 15-14 are the boot pins the boot ROM reads: both low on a NAND board, for the flash
 		uint16_t pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
 		pins &= (uint16_t) ~matrixLow(m, port);
+		if (m->wiredGun && port == 0) { // its other three keys, high when pressed
+			pins = (uint16_t) ((pins & ~7) | (m->buttons & PLUG_LEFT ? 1 : 0) | (m->buttons & PLUG_RIGHT ? 2 : 0) | (m->buttons & PLUG_START ? 4 : 0));
+		}
 		if (m->handheld && port == 1) {
 			pins |= handheldRows(m);
 		} else if (m->handheld && port == 4 && (m->buttons & PLUG_A)) {
@@ -1260,11 +1295,14 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	case SYS_ECC_ERR1:
 		// No errors: the flash's bytes come as they were dumped
 		return 0;
-	case SYS_UART_STS: return 0x90; // nothing is on the serial port: what's sent has gone at once, and nothing comes
+	case SYS_UART_DATA:
+		m->linesKnown = false;
+		return s->serialAt < s->serialSent ? wiredGunByte(m, s->serialAt++) : 0;
+	case SYS_UART_STS: return s->serialAt < s->serialSent ? 0x2080 : 0x90; // sending is done at once; bit 13: bytes wait in the buffer, bit 4: it's empty
 	case SYS_INT1:
 		// P_INT_Status1 (guide page 52): of its sources only the serial port's (bit 11), the DMA's (bit 2) and external input A
 		// (bit 0) are here
-		return (uint16_t) ((s->sys[SYS_UART_CTRL] & 0x4000 ? 0x800 : 0) | ((s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0) | (s->sys[r] & 1));
+		return (uint16_t) ((serialLine(s) ? 0x800 : 0) | ((s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0) | (s->sys[r] & 1));
 	case SYS_INT2: {
 		// P_INT_Status2: timers A-D's flags, TMAIF to TMDIF in bits 12-15, the time bases', TMBAIF to TMBCIF
 		// in bits 8-10, and the RTC's: SCHIF, ALMIF and HMSIF in bits 2-0
@@ -1766,6 +1804,10 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 #define STATUS_READ 4u
 
 static uint16_t videoRead(struct Gpl* m, unsigned r) {
+	if (m->wiredGun && (r == V_PEN_X || r == V_PEN_Y)) { // the beam's place: dots at 13.5 MHz, and lines
+		return r == V_PEN_X ? (uint16_t) (195 + ((unsigned) (m->aim[0] + 32768) * 605u >> 16))
+		                    : (uint16_t) (12 + ((unsigned) (m->aim[1] + 32768) * 240u >> 16));
+	}
 	struct GplState* const s = &m->s;
 	switch (r) {
 	case V_LINE:
@@ -2321,7 +2363,7 @@ void gplReset(struct Gpl* m) {
 
 bool gplStickUsed(const struct Gpl* m) {
 	const struct PlugPorts* const p = m->ports;
-	return m->handheld || p->tilt || p->across[0] || p->camera[0] || p->radio || p->remote || (m->s.video[V_TG_CTRL1] & 1);
+	return m->handheld || m->wiredGun || p->tilt || p->across[0] || p->camera[0] || p->radio || p->remote || (m->s.video[V_TG_CTRL1] & 1);
 }
 
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
@@ -2385,6 +2427,11 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	m->soundFrames = 0;
 	uint64_t const start = s->clock;
 	s->frameStart = start;
+	if (m->wiredGun) {
+		s->serialAt = 0;
+		s->serialSent = ++s->serialBeat % 32 == 1 ? 4 : 3;
+		m->linesKnown = false;
+	}
 	if (m->ports->port[4] == PULSE_PORT) {
 		pulseFrame(m);
 	}

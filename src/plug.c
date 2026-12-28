@@ -147,6 +147,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 		if (cart->size >= 2) {
 			gplCart(p->gpl, (const uint16_t*) cart->data, cart->size / 2);
 		}
+		p->gpl->wiredGun = p->game.set->name == plugNameCrc("lazertag", 8);
+		p->touch = p->touch || p->gpl->wiredGun;
 		if (p->game.set->machine == plugNameCrc("mobigo", 6)) {
 			p->gpl->handheld = p->touch = p->keyboard = true;
 		}

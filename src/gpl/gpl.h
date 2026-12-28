@@ -53,6 +53,7 @@ struct GplState {
 	struct I2cMem unit; // a remote's receiver with the clock in it, and when that was set
 	uint64_t unitSet;
 	uint8_t radio[128]; // a wireless chip's registers, and its serial port: the bits so far, the byte, the address
+	uint8_t serialAt, serialSent, serialBeat; // the wired gun's packet: the next byte, how many it has, and frames since its last greeting
 	uint8_t radioBits, radioByte, radioAt, radioCount, radioAsked; // and the packet's bytes so far, and the last sent's kind
 	bool radioClock, radioOut;
 	uint8_t replyByte, replyBits, replyPhase; // the reply chip beside it (REPLY_IN and on)
@@ -100,6 +101,7 @@ struct Gpl {
 	uint32_t romMask; // the ROM's words (to a power of two) less one
 	uint16_t const* cart;       // a cartridge's words, on chip select 2; NULL without one
 	uint32_t cartMask;
+	bool wiredGun;    // a light gun on the serial port (docs/notes/gpl16250.md)
 	bool handheld;    // the cartridge handheld's touch screen and keyboard (docs/notes/gpl16250.md)
 	uint64_t typed;   // the keyboard's keys, bits by enum PlugKey
 	uint16_t pins[3]; // what the board puts on ports A, B and C
