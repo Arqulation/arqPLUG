@@ -94,6 +94,13 @@ static void wr(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 	}
 }
 
+// Code always comes from the ROM: at the low addresses, where data finds the RAM, the chip's paging brings
+// the ROM's code in by itself
+static inline uint8_t fetch8(const struct X2* m, uint32_t a) {
+	a = a - 0x40000000u < X2_ROM_SIZE ? a - 0x40000000u : a;
+	return a < X2_ROM_SIZE ? m->rom[a] : 0;
+}
+
 // ---- PIO and the EEPROM ----
 
 static uint32_t io32(const struct X2* m, uint32_t a) {
@@ -248,7 +255,8 @@ static void clearCanvas(struct X2* m) {
 
 static uint8_t ioRead(struct X2* m, uint32_t a) {
 	switch (a) {
-	case 0xFFFFE010u: return m->s.active >> IRQ_DMA & 1 ? 6 : 0;
+	// Bits 0 and 2 while the DMA runs, bit 1 while its interrupt waits to be acknowledged
+	case 0xFFFFE010u: return (uint8_t) ((m->s.dmaAt ? 5 : 0) | (m->s.active >> IRQ_DMA & 1 ? 2 : 0));
 	case 0xFFFFE208u: case 0xFFFFE209u: case 0xFFFFE20Au: case 0xFFFFE20Bu: {
 		uint32_t const out = outputs(m);
 		uint32_t const v = (inputs(m) & ~out) | (io32(m, 0xFFFFE208u) & out);
@@ -450,17 +458,17 @@ static unsigned step(struct X2* m) {
 	struct X2Cpu* const c = &m->s.cpu;
 	uint32_t* const r = c->r;
 	uint32_t const pc = c->pc;
-	uint8_t const op = rd8(m, pc);
+	uint8_t const op = fetch8(m, pc);
 	unsigned const len = op < 0x20 ? 4 : op < 0x60 ? 3 : op < 0xE0 ? 2 : 1;
 	uint32_t w = (uint32_t) op << 24;
 	for (unsigned i = 1; i < len; i++) {
-		w |= (uint32_t) rd8(m, pc + i) << (24 - 8 * i);
+		w |= (uint32_t) fetch8(m, pc + i) << (24 - 8 * i);
 	}
 	uint32_t const next = pc + len;
 	c->pc = next;
 	unsigned const ra = w >> 22 & 7, rb = w >> 19 & 7, rc = w >> 16 & 7;
-	uint32_t const k19 = sext(w & 0x7FFFF, 19), u19 = w & 0x7FFFF;
-	uint32_t const k14 = sext(w >> 8 & 0x3FFF, 14), k11 = sext(w >> 8 & 0x7FF, 11), u11 = w >> 8 & 0x7FF;
+	uint32_t const k19 = sext(w & 0x7FFFF, 19);
+	uint32_t const k14 = sext(w >> 8 & 0x3FFF, 14), k11 = sext(w >> 8 & 0x7FF, 11);
 	uint32_t const k6 = sext(w >> 16 & 0x3F, 6), u6 = w >> 16 & 0x3F;
 	switch (op & 0xFE) {
 	// Four bytes
@@ -474,9 +482,9 @@ static unsigned step(struct X2* m) {
 		}
 		c->pc = (pc & 0xFF000000u) | (w & 0xFFFFFF);
 		break;
-	case 0x0A: r[ra] = logic(c, r[rb] & u19); break;
-	case 0x0C: r[ra] = logic(c, r[rb] | u19); break;
-	case 0x0E: r[ra] = logic(c, r[rb] ^ u19); break;
+	case 0x0A: r[ra] = logic(c, r[rb] & k19); break;
+	case 0x0C: r[ra] = logic(c, r[rb] | k19); break;
+	case 0x0E: r[ra] = logic(c, r[rb] ^ k19); break;
 	case 0x10: case 0x12: case 0x14: case 0x16: case 0x18: case 0x1A: case 0x1C: case 0x1E:
 		memory(m, op & 0xE, ra, r[rb] + k19);
 		break;
@@ -491,9 +499,9 @@ static unsigned step(struct X2* m) {
 		}
 		c->pc = pc + sext(w >> 8 & 0xFFFF, 16);
 		break;
-	case 0x2A: r[ra] = logic(c, r[rb] & u11); break;
-	case 0x2C: r[ra] = logic(c, r[rb] | u11); break;
-	case 0x2E: r[ra] = logic(c, r[rb] ^ u11); break;
+	case 0x2A: r[ra] = logic(c, r[rb] & k11); break;
+	case 0x2C: r[ra] = logic(c, r[rb] | k11); break;
+	case 0x2E: r[ra] = logic(c, r[rb] ^ k11); break;
 	case 0x30: case 0x32: case 0x34: case 0x36: case 0x38: case 0x3A: case 0x3C: case 0x3E:
 		memory(m, op & 0xE, ra, r[6] + k14);
 		break;
@@ -679,7 +687,9 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	while (s->clock < end) {
 		if (s->dmaAt && s->clock >= s->dmaAt) {
 			s->dmaAt = 0;
-			irqRaise(m, IRQ_DMA);
+			if (s->io[0x00C] & 4) {
+				irqRaise(m, IRQ_DMA); // 7 asks for the interrupt, 3 doesn't
+			}
 		}
 		if (c->wait) {
 			if (irqLine(m)) {
