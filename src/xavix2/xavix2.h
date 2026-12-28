@@ -55,6 +55,7 @@ struct X2 {
 	uint16_t buttons;
 	unsigned width, height;              // the picture's size, as last shown
 	uint32_t screen[X2_MAX_WIDTH * X2_MAX_HEIGHT]; // the visible part, cleared each vblank, so not kept
+	uint16_t depth[X2_MAX_WIDTH * X2_MAX_HEIGHT];  // each dot's depth, 12 bits, the same way
 	uint32_t order[0x10000];             // a draw list's sort keys
 	bool debug;                          // print the debug port's text to stderr (XAVIX2_DEBUG set)
 };
