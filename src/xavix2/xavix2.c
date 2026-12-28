@@ -191,7 +191,7 @@ struct X2Keys {
 
 static const struct X2Keys setKeys[] = {
 	{"ban_bldj", false, true, {{0, 0}}},
-	{"ban_db2j", false, true, {{PLUG_A, 19}, {PLUG_B, 16}}}, // S and the star
+	{"ban_db2j", false, true, {{PLUG_A, 16}, {PLUG_B, 19}}}, // S and the star
 	{"ban_dbz", false, true, {{0, 0}}},
 	{"ban_naru", false, true, {{0, 0}}},
 	{"epo_dab2j", false, false, {{PLUG_A, 12}, {PLUG_B, 13}, {PLUG_X, 16}, {PLUG_START, 17}, {PLUG_Y, 18}, {PLUG_LEFT, 19}, {PLUG_RIGHT, 20}}},
