@@ -1848,6 +1848,7 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	for (size_t n = 0; n < sizeof palAll / sizeof *palAll; n++) {
 		if (plugNameCrc(palAll[n], strlen(palAll[n])) == portsName) {
 			m->region = 0xFF;
+			m->pal = true;
 		}
 	}
 	if (plugNameCrc("ban_gkr", 7) == portsName) {
@@ -1945,7 +1946,7 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 	m->soundMax = most;
 	double const fps = m->pal ? 50.0 : 60.0;
 	double const clock = XAV_CLOCK * (m->doubleClock ? 2 : 1);
-	if (m->clockChip && ++s->clockFrames >= 60) {
+	if (m->clockChip && ++s->clockFrames >= fps) {
 		s->clockFrames = 0;
 		clockSecond(m);
 	}

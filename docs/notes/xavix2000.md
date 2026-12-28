@@ -467,7 +467,10 @@ Everything else on the low bus is as on the original chip.
      becomes ext-segment 0 + ordinary segment 0 + tile × w × h × bpp / 8. MAME added this for a
      board that runs sprite mode 1 but needs the extended base. Its comment doubts that this is
      the real rule; some other mode value probably enables it **(uncertain)**.
-- What segments 1-15 are for is unknown **(uncertain)**.
+- What segments 1-15 are for is unknown in MAME. They add to the ordinary segments of the same number: two boards'
+  layers in mode `0x02` take their tiles from segment 1, whose ordinary register is 0 and whose extended one has the
+  address. We add the pair in every mode but `0x0d`, and only the low 25 bits of the extended one: a program can
+  leave others set above them.
 
 ### Extra ROM region above 24 bits
 
@@ -522,6 +525,11 @@ triggered.
 - How the CRTC registers really set the width, and whether some modes are 256 wide, is unknown.
   MAME doubles unconditionally on every 2002 board **(uncertain)**.
 
+- **Tiles and sprites reach the 512 dots too, which MAME doesn't have.** Nothing is flipped on this chip: with the
+  "vertical flip" bit of a sprite or tile layer set, each pixel is one dot instead of two, the left or (with the
+  "horizontal flip" bit) the right one of its pair. Programs lay two such sprites over each other for twice the detail.
+  Drawn as flips, their text stands on its head, which is why MAME turns flipping off for some boards.
+
 ### Bitmap layer `0x6fb0`–`0x6fc7`
 
 All 24 bytes are plain read/write storage. MAME reads them when it draws; it notes that a
@@ -530,7 +538,7 @@ little-endian.
 
 | Offset | Name (ours) | Use in MAME |
 | --- | --- | --- |
-| `0x00`–`0x01` | Top | First screen line (plus a fixed 6) |
+| `0x00`–`0x01` | Top | First screen line (plus a fixed 6). The 50 Hz units set it 28 further down for the same place (39 for 11), which MAME misses. |
 | `0x02`–`0x03` | Bottom | Last screen line (plus 6) |
 | `0x04`–`0x05` | Left | First X, before the offset below |
 | `0x06`–`0x07` | Right | End X, before the offset below |

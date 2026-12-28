@@ -135,9 +135,9 @@ struct Xavix {
 	uint16_t buttons;
 	int16_t stick[2];
 	uint32_t palette[256];    // the palette's colours as 0RGB8888, kept up to date
-	uint8_t prio[XAV_WIDTH];
-	bool drawn[XAV_WIDTH];      // a layer or sprite drew the pixel, over the back colour
-	uint32_t line256[XAV_WIDTH]; // SuperXaviX: the tiles' and sprites' line, before it is doubled
+	uint8_t prio[2 * XAV_WIDTH];
+	bool drawn[2 * XAV_WIDTH];      // a layer or sprite drew the pixel, over the back colour
+	uint32_t line[2 * XAV_WIDTH]; // SuperXaviX: the tiles' and sprites' line, under the bitmap
 	uint32_t bitPalette[256];   // SuperXaviX: the bitmap layer's colours
 	unsigned width;             // the picture's width: 256, or SuperXaviX's 512
 	const uint8_t* extra;       // a board's second ROM, which only pixel fetches reach
