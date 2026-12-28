@@ -224,11 +224,14 @@ void plugGameFree(struct PlugGame* g) {
 }
 
 // How many of a set's dumped files an archive holds, and how many it has in all
-static unsigned held(const struct PlugSet* s, const struct Archive* a, unsigned* total) {
+static unsigned held(const struct PlugSet* s, const struct Archive* a, bool own, unsigned* total) {
 	unsigned found = 0;
 	*total = 0;
 	for (unsigned i = 0; i < s->count; i++) {
 		const struct PlugStep* const t = &plugSteps[s->first + i];
+		if (own && (s->flags & PLUG_SET_CART) && t->region != PLUG_R_CART) {
+			continue;
+		}
 		if (t->op == PLUG_STEP_LOAD && !(t->flags & PLUG_ROM_NODUMP)) {
 			(*total)++;
 			found += archiveFind(a, t->crc, t->fileSize) >= 0;
@@ -243,7 +246,7 @@ static const struct PlugSet* setByContents(const struct Archive* a) {
 	unsigned bestCount = 0;
 	for (size_t i = 0; i < plugSetCount; i++) {
 		unsigned total;
-		unsigned const found = held(&plugSets[i], a, &total);
+		unsigned const found = held(&plugSets[i], a, true, &total);
 		if (total && found == total && total > bestCount) {
 			best = &plugSets[i];
 			bestCount = total;
@@ -273,7 +276,7 @@ bool plugGameLoad(struct PlugGame* g, const char* path) {
 	// An archive named for a set but holding none of its files: another set of the same name, such as a
 	// cartridge
 	unsigned total;
-	if (!g->set || (!held(g->set, &archives[0], &total) && total)) {
+	if (!g->set || (!held(g->set, &archives[0], false, &total) && total)) {
 		const struct PlugSet* const byContents = setByContents(&archives[0]);
 		g->set = byContents ? byContents : g->set;
 	}

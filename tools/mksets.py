@@ -674,6 +674,9 @@ RESTING_LOW = {"ablkickb": (1, 0x0020), "abltenni": (1, 0x0020), "wlsair60": (0,
                "vbaby": (2, 0x0800), "tiviboo": (2, 0x0800), "beambox": (2, 0x0100),
                "mgtfit": (1, 0x0100), "kiugames": (0, 0xC009)}
 
+# And high where the ports, not described yet, rest them low: this console's USB sense line is low with a cable
+RESTING_HIGH = {"mobigo": (2, 0x0800), "mobigos": (2, 0x0800), "mobigof": (2, 0x0800)}
+
 # Light gun sets whose buttons MAME doesn't describe (it gives them another set's ports): three buttons on
 # port A's bits 1, 0 and 2, read high when pressed (the trigger first), as Plug's A, B and X
 GUN_BUTTONS = {"jak_duck", "jak_swc", "jak_wdbg", "jak_wdzh"}
@@ -823,10 +826,10 @@ CART_LISTS = ("jakks_gamekey_", "vii", "smarttv_cart", "telestory_cart", "icangu
 	"smartcycle_cart")
 CART_EEPROMS = {"rom_24lc04": 512}
 
-# XaviX cartridges sit beside the console's own ROM, so a cartridge set loads its host's files as well.
+# XaviX and MobiGo cartridges sit beside the console's own ROM, so a cartridge set loads its host's files as well.
 # A list several consoles share picks each cartridge's host by its compatibility, matched to the filter
 # each console's machine configuration sets on the list. The EEPROMs a cartridge carries (bytes).
-XAVIX_CART_LISTS = ("ekara_cart", "evio", "gcslottv", "hikara", "takara_daigunder_dx_cart")
+XAVIX_CART_LISTS = ("ekara_cart", "evio", "gcslottv", "hikara", "takara_daigunder_dx_cart", "mobigo_cart")
 # Sets whose programs show another wiring than their machine configuration: this one's EEPROM is on extra port 1
 OWN_MACHINES = {"ndpbj": "superxavix_i2c_jmat"}
 
@@ -880,6 +883,9 @@ def main():
 				port, pins = RESTING_LOW[name]
 				entry = (tuple(v & ~pins if i == port else v for i, v in enumerate(entry[0])),
 				         tuple(v | pins if i == port else v for i, v in enumerate(entry[1]))) + entry[2:]
+			if name in RESTING_HIGH:
+				port, pins = RESTING_HIGH[name]
+				entry = (tuple(v | pins if i == port else v for i, v in enumerate(entry[0])),) + entry[1:]
 			if "_gpspispi" in machine:
 				buttons = [(0xFF, 0)] * 12
 				rows = [0] * 12
@@ -945,7 +951,7 @@ def main():
 					flags += ("PLUG_BOARD_SPRITES_LOW",)
 				# SDRAM on chip select 1: the machine configurations MAME gives a ROM and RAM
 				ram_words = 0
-				if family_of(path) == "PLUG_FAMILY_GPL16250" and machine.endswith("_romram"):
+				if family_of(path) == "PLUG_FAMILY_GPL16250" and (machine.endswith("_romram") or machine == "mobigo"):
 					flags += ("PLUG_BOARD_CS1_RAM",)
 					ram_words = 0x400000
 				# Booted from NAND flash: 64K words of RAM on chip select 0 and SDRAM on chip select 1

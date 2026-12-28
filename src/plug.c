@@ -142,6 +142,14 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->touch = plugPorts[p->game.set->input].across[0] != 0;
+		// A software list's dump is loaded as it is, which leaves its words already in host order
+		struct PlugRegionData const* const cart = &p->game.region[PLUG_R_CART];
+		if (cart->size >= 2) {
+			gplCart(p->gpl, (const uint16_t*) cart->data, cart->size / 2);
+		}
+		if (p->game.set->machine == plugNameCrc("mobigo", 6)) {
+			p->gpl->handheld = p->touch = p->keyboard = true;
+		}
 		if (nand) {
 			gplNand(p->gpl, p->game.region[PLUG_R_NANDROM].data, p->game.region[PLUG_R_NANDROM].size,
 			        (const uint16_t*) p->bootRom);
@@ -475,6 +483,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->gpl) {
+		p->gpl->typed = p->typed;
 		gplButtons(p->gpl, p->buttons, p->stick);
 		p->soundFrames = gplRunFrame(p->gpl, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->gpl->width;

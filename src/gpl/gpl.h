@@ -98,6 +98,10 @@ struct Gpl {
 	const uint16_t* rom;
 	uint32_t romWords;
 	uint32_t romMask; // the ROM's words (to a power of two) less one
+	uint16_t const* cart;       // a cartridge's words, on chip select 2; NULL without one
+	uint32_t cartMask;
+	bool handheld;    // the cartridge handheld's touch screen and keyboard (docs/notes/gpl16250.md)
+	uint64_t typed;   // the keyboard's keys, bits by enum PlugKey
 	uint16_t pins[3]; // what the board puts on ports A, B and C
 	uint16_t buttons; // Plug's buttons, for the ones on a key matrix
 	int16_t aim[2];   // where a light gun points: the left stick, -32768 to 32767 across the screen
@@ -137,6 +141,8 @@ extern bool gplInterpret;
 
 bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports);
+// A cartridge's words, which stay the caller's
+void gplCart(struct Gpl* m, const uint16_t* rom, uint32_t words);
 // A NAND board's flash and boot ROM (64K words; NULL where it hasn't been read out), before the reset
 void gplNand(struct Gpl* m, const uint8_t* nand, uint32_t size, const uint16_t* bootRom);
 // An SPI flash board's flash and boot ROM, before the reset

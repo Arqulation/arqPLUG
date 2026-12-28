@@ -30,6 +30,7 @@ enum {
 	SYS_SEC = 0x120, SYS_MIN = 0x121, SYS_HOUR = 0x122,        // the RTC (guide chapter 9)
 	SYS_ALARM_SEC = 0x124, SYS_ALARM_MIN = 0x125, SYS_ALARM_HOUR = 0x126,
 	SYS_RTC_CTRL = 0x134, SYS_RTC_STS = 0x135, SYS_RTC_INT = 0x136, SYS_RTC_BUSY = 0x137,
+	SYS_UART_CTRL = 0x102, SYS_UART_STS = 0x104, // P_UART_Ctrl (bit 14 its sending interrupt's enable), P_UART_Status
 	SYS_SPI_CTRL = 0x140, SYS_SPI_TX_STS = 0x141, SYS_SPI_TX = 0x142, SYS_SPI_RX_STS = 0x143, SYS_SPI_RX = 0x144,
 	SYS_SPI_MISC = 0x145,                                       // the SPI controller (guide chapter 14)
 	SYS_MADC_CTRL = 0x161, SYS_MADC_DATA = 0x162,               // P_MADC_Ctrl, P_MADC_Data (chapter 16)
@@ -473,6 +474,9 @@ static unsigned gplIrq(struct Gpl* m) {
 	if ((s->sys[SYS_SPI_TX_STS] & 0xC000) == 0xC000 || (s->sys[SYS_SPI_RX_STS] & 0xC000) == 0xC000) {
 		lines |= 1u << 3;
 	}
+	if (s->sys[SYS_UART_CTRL] & 0x4000) { // the serial port, always ready for more
+		lines |= 1u << 3;
+	}
 	if (s->sys[SYS_RTC_STS] & 0x100) {
 		lines |= 1u << 6;
 	}
@@ -510,6 +514,16 @@ static uint16_t* csRamAt(const struct Gpl* m, uint32_t a, bool* rom) {
 	return &m->csRam[at & (m->board->ramWords - 1)];
 }
 
+// Where the chip-select space's word a falls in a cartridge, on chip select 2 behind the ROM and the RAM, repeating
+// through the 16M words it can have; NULL without one
+static uint16_t const* cartAt(const struct Gpl* m, uint32_t a) {
+	uint32_t const from = ((uint32_t) (m->s.sys[SYS_MCS0] >> 8) + (m->s.sys[SYS_MCS0 + 1] >> 8) + 2) << 16;
+	if (!m->cart || a < from || a - from >= 0x1000000) {
+		return NULL;
+	}
+	return &m->cart[(a - from) & m->cartMask];
+}
+
 // Where n words from a, an address as the picture unit has it, are in the board's RAM, or NULL if they aren't all
 // there in one piece
 const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n) {
@@ -528,7 +542,8 @@ uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 		bool rom;
 		uint16_t const* const at = csRamAt(m, a, &rom);
 		if (!rom) {
-			return at ? *at : 0;
+			uint16_t const* const word = at ? at : cartAt(m, a);
+			return word ? *word : 0;
 		}
 	}
 	uint32_t w = a & m->romMask;
@@ -652,6 +667,9 @@ static bool touched(const struct PlugPorts* p, const int16_t aim[2], unsigned pi
 	return true;
 }
 
+static uint16_t portOut(const struct GplState* s, unsigned port);
+enum { HANDHELD_LEFT = 200, HANDHELD_RIGHT };
+
 // The port's pins that pressed keys of a matrix pull low: a key joins two pins, and one has to be driven low
 static uint16_t matrixLow(const struct Gpl* m, unsigned port) {
 	uint16_t low = 0;
@@ -670,6 +688,52 @@ static uint16_t matrixLow(const struct Gpl* m, unsigned port) {
 		}
 	}
 	return low;
+}
+
+// The cartridge handheld's keyboard, its six columns' nine keys each, as 1 + enum PlugKey and 0 for none
+#define LETTER(c) (1 + PLUG_KEY_A + (c) - 'A')
+static uint8_t const handheldKeys[6][9] = {
+	{ LETTER('W'), LETTER('E'), LETTER('R'), LETTER('T'), LETTER('Y'), LETTER('U'), LETTER('I'), LETTER('O'), LETTER('P') },
+	{ LETTER('A'), LETTER('S'), LETTER('D'), LETTER('F'), LETTER('G'), LETTER('H'), LETTER('J'), LETTER('K'), LETTER('L') },
+	{ 1 + PLUG_KEY_SHIFT, LETTER('Z'), LETTER('X'), LETTER('C'), LETTER('V'), LETTER('B'), LETTER('N'), LETTER('M'), 1 + PLUG_KEY_ERASE },
+	{ LETTER('Q'), 1 + PLUG_KEY_MODE, 1 + PLUG_KEY_HOME, HANDHELD_LEFT, 1 + PLUG_KEY_SPACE },
+	{ 0, 0, 0, HANDHELD_RIGHT, 1 + PLUG_KEY_ENTER },
+};
+
+// Its rows on port B, high where a held key joins one to a column that's driven high
+static uint16_t handheldRows(const struct Gpl* m) {
+	static uint8_t const column[6] = { 2 * 16 + 7, 2 * 16 + 6, 2 * 16 + 10, 2 * 16 + 9, 2 * 16 + 5, 4 * 16 + 2 };
+	static uint8_t const row[9] = { 5, 6, 7, 10, 11, 12, 13, 14, 15 };
+	uint16_t high = 0;
+	for (unsigned c = 0; c < 6; c++) {
+		if (!(portOut(&m->s, column[c] / 16) >> column[c] % 16 & 1)) {
+			continue;
+		}
+		for (unsigned r = 0; r < 9; r++) {
+			unsigned const key = handheldKeys[c][r];
+			bool const held = key == HANDHELD_LEFT ? m->buttons & PLUG_LEFT : key == HANDHELD_RIGHT ? m->buttons & PLUG_RIGHT :
+			                  key && ((m->typed >> (key - 1) & 1) || (key == 1 + PLUG_KEY_ENTER && (m->buttons & PLUG_START)));
+			high |= (uint16_t) (held << row[r]);
+		}
+	}
+	return high;
+}
+
+// Its touch screen, a sheet across between port E's pins 7 and 8 and one down between 9 and 10. The converter's
+// channels 0 to 3 are on pins 8, 7, 9 and 10: a pin that's driven reads its own level, which the program takes the
+// range from, and one that isn't reads how far along the other sheet a touch joins them.
+static uint16_t handheldTouch(const struct Gpl* m, unsigned channel) {
+	static uint8_t const pin[4] = { 8, 7, 9, 10 };
+	const uint16_t* const io = &m->s.sys[SYS_IOA + 4 * 8];
+	if (io[2] >> pin[channel] & 1) {
+		return portOut(&m->s, 4) >> pin[channel] & 1 ? 0xFFF0 : 0;
+	}
+	if (!(m->buttons & PLUG_A)) {
+		return 0xFFF0;
+	}
+	// The program leaves 0x70 off each end, and takes the way down from the bottom
+	unsigned const at = (unsigned) (channel < 2 ? 32767 - m->aim[1] : m->aim[0] + 32768);
+	return (uint16_t) ((0x70 + (at * 0xF1Fu >> 16)) << 4);
 }
 
 // A Bosch BMA250 accelerometer (its data sheet's SPI and register map) on port B: chip select 12, clock 13,
@@ -976,6 +1040,11 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		// Port E's bits 15-14 are the boot pins the boot ROM reads: both low on a NAND board, for the flash
 		uint16_t pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
 		pins &= (uint16_t) ~matrixLow(m, port);
+		if (m->handheld && port == 1) {
+			pins |= handheldRows(m);
+		} else if (m->handheld && port == 4 && (m->buttons & PLUG_A)) {
+			pins &= (uint16_t) ~0x600;
+		}
 		if (port == 4 && m->ports->tilt) {
 			pins &= (uint16_t) ~reelPins(m);
 		}
@@ -1145,6 +1214,9 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 		return (uint16_t) (s->sys[r] | (busy ? 2 : 0) | (s->dmaQueued >> ch & 1) << 3);
 	}
 	if (r == SYS_MADC_DATA) {
+		if (m->handheld && (s->sys[SYS_MADC_CTRL] & 7) < 4) {
+			return handheldTouch(m, s->sys[SYS_MADC_CTRL] & 7);
+		}
 		// Nothing is wired to the converter: every channel reads full scale, as a full battery would
 		return 0xFFF0;
 	}
@@ -1188,9 +1260,11 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	case SYS_ECC_ERR1:
 		// No errors: the flash's bytes come as they were dumped
 		return 0;
+	case SYS_UART_STS: return 0x90; // nothing is on the serial port: what's sent has gone at once, and nothing comes
 	case SYS_INT1:
-		// P_INT_Status1 (guide page 52): of its sources only the DMA's (bit 2) and external input A (bit 0) are here
-		return (uint16_t) (((s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0) | (s->sys[r] & 1));
+		// P_INT_Status1 (guide page 52): of its sources only the serial port's (bit 11), the DMA's (bit 2) and external input A
+		// (bit 0) are here
+		return (uint16_t) ((s->sys[SYS_UART_CTRL] & 0x4000 ? 0x800 : 0) | ((s->sys[SYS_DMA_INT] & 0xF) ? 4 : 0) | (s->sys[r] & 1));
 	case SYS_INT2: {
 		// P_INT_Status2: timers A-D's flags, TMAIF to TMDIF in bits 12-15, the time bases', TMBAIF to TMBCIF
 		// in bits 8-10, and the RTC's: SCHIF, ALMIF and HMSIF in bits 2-0
@@ -1688,13 +1762,21 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	}
 }
 
+// The cycles a program's read of a register takes, from its first to the one the value comes on
+#define STATUS_READ 4u
+
 static uint16_t videoRead(struct Gpl* m, unsigned r) {
 	struct GplState* const s = &m->s;
 	switch (r) {
 	case V_LINE:
 		return s->line;
-	case V_IRQ_STS:
-		return s->videoIrq;
+	case V_IRQ_STS: {
+		// A read still under way as the frame ends sees bit 11 before its interrupt comes, whose handler clears it:
+		// programs wait for the bit with that interrupt on
+		uint64_t const end = s->frameStart + (uint64_t) CLOCK * m->height / (60u * (m->height == 480 ? 525 : 262));
+		bool const ends = !(m->board->flags & PLUG_BOARD_FRAME_END) && s->clock < end && s->clock + STATUS_READ * s->cycleScale >= end;
+		return s->videoIrq | (ends ? 0x800 : 0);
+	}
 	case V_DMA_SIZE:
 		return 0;
 	case V_FB_GO:
@@ -1774,6 +1856,10 @@ static void gplMapPage(struct Gpl* m, unsigned page) {
 	if (m->csRam) {
 		bool rom;
 		uint16_t* const at = csRamAt(m, cs, &rom);
+		if (!rom && !at) {
+			m->readPage[page] = m->cartMask >= 0x7FFF ? cartAt(m, cs) : NULL;
+			return;
+		}
 		if (!rom) {
 			m->readPage[page] = m->writePage[page] = m->board->ramWords >= 0x8000 ? at : NULL;
 			m->flagPage[page] = m->jit && m->writePage[page] ? m->codeFlags + (at - m->csRam) / UNSP_JIT_GRAIN : NULL;
@@ -2106,6 +2192,16 @@ bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct Pl
 	return true;
 }
 
+void gplCart(struct Gpl* m, const uint16_t* rom, uint32_t words) {
+	uint32_t size = 1;
+	while (size <= words / 2) {
+		size <<= 1;
+	}
+	m->cart = rom;
+	m->cartMask = size - 1;
+	m->mapKey = 0;
+}
+
 void gplNand(struct Gpl* m, const uint8_t* nand, uint32_t size, const uint16_t* bootRom) {
 	m->nand = nand;
 	m->nandSize = size;
@@ -2225,7 +2321,7 @@ void gplReset(struct Gpl* m) {
 
 bool gplStickUsed(const struct Gpl* m) {
 	const struct PlugPorts* const p = m->ports;
-	return p->tilt || p->across[0] || p->camera[0] || p->radio || p->remote || (m->s.video[V_TG_CTRL1] & 1);
+	return m->handheld || p->tilt || p->across[0] || p->camera[0] || p->radio || p->remote || (m->s.video[V_TG_CTRL1] & 1);
 }
 
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
