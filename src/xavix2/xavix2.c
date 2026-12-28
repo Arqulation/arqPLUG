@@ -14,7 +14,11 @@
 enum { F_Z = 1, F_N = 2, F_C = 4, F_V = 8, F_I = 16 };
 
 // The interrupt levels the board raises
-enum { IRQ_VBLANK = 7, IRQ_DMA = 12 };
+enum { IRQ_TIMER2 = 5, IRQ_VBLANK = 7, IRQ_TIMER = 10, IRQ_DMA = 12 };
+
+// The two timers: periods at 0xFFFFE210 and E218, controls at E220 and E221, whose bit 0 runs the timer,
+// bit 1 acknowledges it, bit 2 lets it interrupt and bit 3 makes the interrupt acknowledge itself
+static const uint8_t timerLevel[2] = { IRQ_TIMER, IRQ_TIMER2 };
 
 // The canvas's window that reaches the screen: its centre
 enum { CANVAS_W = 2048, CANVAS_H = 1024, WINDOW_X = 1024 - X2_WIDTH / 2, WINDOW_Y = 512 - X2_HEIGHT / 2 };
@@ -71,8 +75,10 @@ static inline void wr8(struct X2* m, uint32_t a, uint8_t v) {
 	}
 }
 
-// Data is little-endian, and nothing asks for alignment
+// Data is little-endian, and the chip ignores the address bits below the access's size: a clearing loop
+// that steps by two with four-byte stores counts on it
 static uint32_t rd(struct X2* m, uint32_t a, unsigned size) {
+	a &= ~(size - 1);
 	if (a < X2_RAM_SIZE - 3) {
 		const uint8_t* const p = m->s.ram + a;
 		return size == 1 ? p[0] : size == 2 ? (uint32_t) (p[0] | p[1] << 8)
@@ -86,6 +92,7 @@ static uint32_t rd(struct X2* m, uint32_t a, unsigned size) {
 }
 
 static void wr(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
+	a &= ~(size - 1);
 	for (unsigned i = 0; i < size; i++) {
 		wr8(m, a + i, (uint8_t) (v >> 8 * i));
 	}
@@ -271,6 +278,12 @@ static uint8_t ioRead(struct X2* m, uint32_t a) {
 	case 0xFFFFFC00u: {
 		for (unsigned l = 0; l < 13; l++) {
 			if (m->s.active >> l & 1) {
+				// A timer with its control's bit 3 needs no acknowledging: being read is enough
+				for (unsigned t = 0; t < 2; t++) {
+					if (l == timerLevel[t] && (m->s.io[0x220 + t] & 8)) {
+						m->s.active &= (uint16_t) ~(1u << l);
+					}
+				}
 				return (uint8_t) l;
 			}
 		}
@@ -304,6 +317,43 @@ static void dma(struct X2* m, uint8_t control) {
 	m->s.dmaAt = m->s.clock + (count ? count : 1);
 }
 
+static void timerWritten(struct X2* m, unsigned t) {
+	struct X2State* const s = &m->s;
+	uint8_t const c = s->io[0x220 + t];
+	uint32_t const period = io32(m, 0xFFFFE210u + 8 * t);
+	if (c & 2) {
+		s->active &= (uint16_t) ~(1u << timerLevel[t]);
+	}
+	if (!(c & 1) || !period) {
+		s->timerAt[t] = 0;
+	} else if (!s->timerAt[t]) {
+		s->timerAt[t] = s->clock + period;
+	}
+}
+
+static void timersRun(struct X2* m) {
+	struct X2State* const s = &m->s;
+	for (unsigned t = 0; t < 2; t++) {
+		if (s->timerAt[t] && s->clock >= s->timerAt[t]) {
+			uint32_t const period = io32(m, 0xFFFFE210u + 8 * t);
+			s->timerAt[t] = period ? s->timerAt[t] + period : 0;
+			if (s->io[0x220 + t] & 4) {
+				irqRaise(m, timerLevel[t]);
+			}
+		}
+	}
+}
+
+// When the next timer or DMA is due, or the frame's end
+static uint64_t nextEvent(const struct X2State* s, uint64_t end) {
+	uint64_t at = end;
+	uint64_t const due[] = { s->dmaAt, s->timerAt[0], s->timerAt[1] };
+	for (unsigned i = 0; i < 3; i++) {
+		at = due[i] && due[i] < at ? due[i] : at;
+	}
+	return at;
+}
+
 static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 	struct X2State* const s = &m->s;
 	if (touches(a, size, 0xFFFFE00Cu)) {
@@ -311,6 +361,11 @@ static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 	}
 	if (touches(a, size, 0xFFFFE010u) && s->io[0x010] == 2) {
 		s->active &= (uint16_t) ~(1u << IRQ_DMA);
+	}
+	for (unsigned t = 0; t < 2; t++) {
+		if (touches(a, size, 0xFFFFE220u + t)) {
+			timerWritten(m, t);
+		}
 	}
 	if (a < 0xFFFFE20Cu && a + size > 0xFFFFE200u) {
 		pioLines(m);
@@ -665,7 +720,7 @@ void x2Reset(struct X2* m) {
 	memset(s->io, 0, 0x14);
 	s->io[0x60E] = s->io[0x60F] = 0;
 	s->active = 0;
-	s->dmaAt = 0;
+	s->dmaAt = s->timerAt[0] = s->timerAt[1] = 0;
 	s->cpu.pc = 0x40000000u;
 	s->cpu.hr[4] = 0;
 	s->cpu.wait = false;
@@ -691,13 +746,14 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 				irqRaise(m, IRQ_DMA); // 7 asks for the interrupt, 3 doesn't
 			}
 		}
+		timersRun(m);
 		if (c->wait) {
 			if (irqLine(m)) {
 				interrupt(m, c->pc + 1);
 				continue;
 			}
-			// Asleep until the DMA's interrupt or the frame's end
-			s->clock = s->dmaAt && s->dmaAt < end ? s->dmaAt : end;
+			// Asleep until something is due
+			s->clock = nextEvent(s, end);
 			continue;
 		}
 		if (c->eiDelay) {

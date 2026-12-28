@@ -15,7 +15,7 @@
 
 enum {
 	X2_WIDTH = 640, X2_HEIGHT = 400,
-	X2_CLOCK = 98000000, // MAME's guess: nothing is known of the real clock
+	X2_CLOCK = 98437488, // what the sets' sound code works its rates out from, on an NTSC board
 	X2_SOUND_RATE = 48000,
 	X2_ROM_SIZE = 0x1000000,
 	X2_RAM_SIZE = 0x10000,
@@ -39,6 +39,7 @@ struct X2State {
 	uint8_t io[0x2000];          // 0xFFFFE000 up, as last written
 	uint64_t clock;              // CPU cycles since power-on
 	uint64_t dmaAt;              // when the DMA's interrupt is due, 0 for none
+	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
 	uint32_t frameRest;          // the part-cycles carried between frames, in sixtieths
 	uint16_t active, enable, nmi; // the interrupt controller's levels
 	struct I2cMem eeprom;        // the Bandai boards' 24C08

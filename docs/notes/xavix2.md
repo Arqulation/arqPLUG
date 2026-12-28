@@ -834,3 +834,24 @@ Where the core departs from MAME, and what running it showed:
   MAME's a white one. Both then wait on screens showing the drumsticks, with different backgrounds.
   The plain boards have no inputs wired in MAME either.
 * None of these sets prints anything on the debug port in the first 1800 frames.
+
+---------------------------------------------------------------------------------------------------
+
+## 4. Found in the sets' own code (corrections to the sections above)
+
+* **Paging.** Vector 0xC is a page-fault handler: HR5 holds the cause, HR25 the page (address >> 10), HR28 the
+  256-byte block in it, HR24 and HR26 the entry's flags and index, and opcodes E8 and E9 drop and write an
+  entry. Its pages are copies of the ROM at the same address, kept at RAM E000 (data) and F000 (code). So code
+  at the low addresses always comes from the ROM, and only data below 0x10000 finds the RAM.
+* **Logic immediates are signed:** U11 and U19 in 1.6 are K11 and K19.
+* **Misaligned data addresses** are rounded down to the access's size.
+* **DMA.** Control 3 copies without the interrupt, 7 with it. Status bits 0 and 2 are busy, bit 1 is done.
+* **Timers.** Periods in CPU cycles at E210 and E218, controls at E220 and E221: bit 0 runs, bit 1
+  acknowledges, bit 2 interrupts, bit 3 makes it acknowledge itself. Levels 10 and 5.
+* **Levels.** 4 unknown (acknowledged at FC04), 6 the maths unit (acknowledged at E859), 8 the sensor's capture.
+* **Sensor capture.** E241 = 2 starts it, E244 to E246 is the buffer, E24A the place reached, E232 the bit
+  time. The packet is 1, 0, 1, six 6-bit numbers and 1. Timer 1 is the program's time limit for it.
+* **Maths unit** at E800-E864: a 3 x 4 matrix at E800-E82C (16.16), source E860, destinations E862 and E864,
+  count E85A, command E858, status E859 (bit 5 busy), result E85C. Not emulated yet.
+* **Sound.** EA0A takes 0xC0 | voice to start and 0x80 | voice to stop (bit 15 busy), EA10 up are the playing
+  bits, and each voice has 64 bytes at 0xC0010000. Not emulated yet.
