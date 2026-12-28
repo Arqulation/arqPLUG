@@ -855,3 +855,18 @@ Where the core departs from MAME, and what running it showed:
   count E85A, command E858, status E859 (bit 5 busy), result E85C. Not emulated yet.
 * **Sound.** EA0A takes 0xC0 | voice to start and 0x80 | voice to stop (bit 15 busy), EA10 up are the playing
   bits, and each voice has 64 bytes at 0xC0010000. Not emulated yet.
+* **The screen.** E656 and E658 are the canvas position of its corner, E650 the dot's width (8 gives 640 dots,
+  10 gives 512, 16 gives 320; 0 goes with 320), E644 = 2 an interlaced picture of twice the lines.
+* **Display control E60A,** readable. Bits 8 and 9 turn list 0 and list 1 on: the vblank code tests them before
+  sending each. Bit 6 is the board's, set for 50 Hz. Bit 5 is set by the program for a 50 Hz picture, bit 2 picks
+  the short sprite entries.
+* **List 0 is triangles,** 16 bytes each: bit 0 set for no texture, then three corners of 10 bits of y and 11 of
+  x, three RGB555 colours, and the depth from the third colour's top bit up. E408 draws it.
+* **Sprite scales** have four bits of fraction: bits 36-41 across, 42-47 down.
+* **Short sprite entries:** x in bits 0-9 from 512, y in 10-18 from 256, depth in 19-25, bits 26-28 unknown.
+* **Models:** a header of four pointers (points, normals, triangles, textures), four byte counts, then the counts
+  of points, normals, triangles and lit triangles. A point or normal is three signed 10-bit numbers from bit 2
+  up. A triangle has its corners' numbers where the list has positions. Every set carries the same 12-triangle cube.
+* **Maths unit commands used:** 10 matrix x matrix, C transforms points, F rotates and lights normals, B colours
+  lit triangles, E lights textured ones, 4D projects into list 0 and leaves the number kept in E85C, 11 is a
+  square root.

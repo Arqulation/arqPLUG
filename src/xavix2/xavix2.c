@@ -21,7 +21,7 @@ enum { IRQ_TIMER2 = 5, IRQ_VBLANK = 7, IRQ_TIMER = 10, IRQ_DMA = 12 };
 static const uint8_t timerLevel[2] = { IRQ_TIMER, IRQ_TIMER2 };
 
 // The canvas's window that reaches the screen: its centre
-enum { CANVAS_W = 2048, CANVAS_H = 1024, WINDOW_X = 1024 - X2_WIDTH / 2, WINDOW_Y = 512 - X2_HEIGHT / 2 };
+enum { CANVAS_W = 2048, CANVAS_H = 1024 };
 
 static inline uint32_t sext(uint32_t v, unsigned bits) {
 	uint32_t const m = 1u << (bits - 1);
@@ -190,62 +190,147 @@ static int compareDown(const void* a, const void* b) {
 	return x < y ? 1 : x > y ? -1 : 0;
 }
 
-// Paints one list into the canvas, the highest depth first, so the lowest depth (and for equal depths
-// the first entry) ends on top
-static void drawList(struct X2* m, unsigned list) {
-	uint32_t const base = io16(m, 0xFFFFE400u + list * 12), count = io16(m, 0xFFFFE404u + list * 12);
+// The part of the canvas the screen shows. E650 is a dot's width, E656 and E658 the corner; the CRTC's
+// registers tell an interlaced picture (E644), and the display's control a 50 Hz one
+struct View {
+	int x, y, w, h;
+};
+
+static struct View view(const struct X2* m) {
+	unsigned const dot = m->s.io[0x650];
+	bool const tall = io16(m, 0xFFFFE644u) == 2, pal = m->s.io[0x60A] & 0x20;
+	struct View v = { io16(m, 0xFFFFE656u) & (CANVAS_W - 1), io16(m, 0xFFFFE658u) & (CANVAS_H - 1), tall ? 640 : 320, pal ? 288 : 240 };
+	if (dot >= 8 && dot <= 20) {
+		v.w = (int) (5120 / dot);
+	}
+	v.h <<= tall;
+	return v;
+}
+
+// List 1: rectangles of pixels. The highest depth is painted first, so the lowest depth (and for equal
+// depths the first entry) ends on top
+static void drawSprites(struct X2* m) {
+	uint32_t const base = io16(m, 0xFFFFE40Cu), count = io16(m, 0xFFFFE410u);
 	uint32_t const sizes = io16(m, 0xFFFFE608u), bases = io16(m, 0xFFFFE622u);
+	struct View const v = view(m);
+	// The display's control bit 2 picks the entry's layout: 11 bits of x, 10 of y and 8 of depth, or 10, 9
+	// and 7 with positions from the middle quarter's corner
+	bool const small = m->s.io[0x60A] & 4;
 	for (uint32_t i = 0; i < count; i++) {
 		uint32_t const lo = rd(m, base + 8 * i, 4);
-		m->order[i] = (lo >> 21 & 0xFF) << 16 | i;
+		m->order[i] = (small ? lo >> 19 & 0x7F : lo >> 21 & 0xFF) << 16 | i;
 	}
 	qsort(m->order, count, sizeof *m->order, compareDown);
 	for (uint32_t k = 0; k < count; k++) {
 		uint32_t const i = m->order[k] & 0xFFFF;
 		uint32_t const lo = rd(m, base + 8 * i, 4), hi = rd(m, base + 8 * i + 4, 4);
-		int const x = (int) (lo & 0x7FF), y = (int) (lo >> 11 & 0x3FF);
+		int const x = (small ? (int) (lo & 0x3FF) + CANVAS_W / 4 : (int) (lo & 0x7FF)) - v.x;
+		int const y = (small ? (int) (lo >> 10 & 0x1FF) + CANVAS_H / 4 : (int) (lo >> 11 & 0x3FF)) - v.y;
 		unsigned const size = (lo >> 30 | hi << 2) & 0x3F;
-		unsigned const sx = hi >> 8 & 3, sy = hi >> 14 & 3;
+		// The scales have four bits of fraction
+		unsigned const sx = hi >> 4 & 0x3F, sy = hi >> 10 & 0x3F;
 		uint32_t const offset = hi >> 16 & 0x3FF, which = hi >> 26 & 0x3F;
 		uint32_t const desc = rd(m, sizes + 4 * size, 4);
 		unsigned const w = (desc & 0xFF) + 1, h = (desc >> 8 & 0xFF) + 1, bpp = (desc >> 24 & 7) + 1;
 		unsigned const bank = desc >> 27;
-		uint32_t at = (rd(m, bases + 2 * which, 2) << 14) + offset * 32;
-		if (!sx || !sy) {
+		uint32_t const data = (rd(m, bases + 2 * which, 2) << 14) + offset * 32;
+		int const outW = (int) (w * sx + 15) >> 4, outH = (int) (h * sy + 15) >> 4;
+		if (!sx || !sy || x >= v.w || y >= v.h || x + outW <= 0 || y + outH <= 0) {
 			continue;
 		}
-		unsigned const perWord = 64 / bpp;
+		unsigned const perWord = 64 / bpp, rowBytes = (w + perWord - 1) / perWord * 8;
 		uint32_t const pixMask = (1u << bpp) - 1;
-		for (unsigned row = 0; row < h; row++) {
-			uint64_t word = 0;
-			unsigned left = 0;
-			for (unsigned col = 0; col < w; col++) {
-				if (!left) {
-					word = (uint64_t) rd(m, at, 4) | (uint64_t) rd(m, at + 4, 4) << 32;
-					at += 8;
-					left = perWord;
+		int const last = y + outH < v.h ? y + outH : v.h;
+		uint16_t line[256];
+		unsigned have = ~0u;
+		for (int cy = y > 0 ? y : 0; cy < last; cy++) {
+			unsigned const row = (unsigned) (cy - y) * 16 / sy;
+			if (row != have) {
+				uint32_t at = data + row * rowBytes;
+				uint64_t word = 0;
+				unsigned left = 0;
+				for (unsigned col = 0; col < w; col++) {
+					if (!left) {
+						word = (uint64_t) rd(m, at, 4) | (uint64_t) rd(m, at + 4, 4) << 32;
+						at += 8;
+						left = perWord;
+					}
+					unsigned const index = ((bank << bpp) | (unsigned) (word & pixMask)) & 0x1FF;
+					word >>= bpp;
+					left--;
+					line[col] = (uint16_t) (m->s.cram[index * 4] | m->s.cram[index * 4 + 1] << 8);
 				}
-				unsigned const pix = (unsigned) (word & pixMask);
-				word >>= bpp;
-				left--;
-				unsigned const index = ((bank << bpp) | pix) & 0x1FF;
-				uint16_t const raw = (uint16_t) (m->s.cram[index * 4] | m->s.cram[index * 4 + 1] << 8);
-				if (raw & 0x8000) {
+				have = row;
+			}
+			int const right = x + outW < v.w ? x + outW : v.w;
+			for (int cx = x > 0 ? x : 0; cx < right; cx++) {
+				uint16_t const raw = line[(unsigned) (cx - x) * 16 / sx];
+				if (!(raw & 0x8000)) {
+					m->screen[cy * v.w + cx] = colour(raw);
+				}
+			}
+		}
+	}
+}
+
+// List 0: triangles, 16 bytes each. The first 64 bits are a flag and three corners, 10 bits of y then 11
+// of x; then a colour for each corner and the depth, from the third colour's top bit up
+static void drawTriangles(struct X2* m) {
+	uint32_t const base = io16(m, 0xFFFFE400u), count = io16(m, 0xFFFFE404u);
+	struct View const v = view(m);
+	for (uint32_t i = 0; i < count; i++) {
+		m->order[i] = (rd(m, base + 16 * i + 12, 4) >> 15 & 0xFFF) << 16 | i;
+	}
+	qsort(m->order, count, sizeof *m->order, compareDown);
+	for (uint32_t k = 0; k < count; k++) {
+		uint32_t const at = base + 16 * (m->order[k] & 0xFFFF);
+		uint64_t const pos = (uint64_t) rd(m, at, 4) | (uint64_t) rd(m, at + 4, 4) << 32;
+		int px[3], py[3];
+		uint16_t c[3];
+		for (unsigned n = 0; n < 3; n++) {
+			py[n] = (int) (pos >> (1 + 21 * n) & 0x3FF) - v.y;
+			px[n] = (int) (pos >> (11 + 21 * n) & 0x7FF) - v.x;
+			c[n] = (uint16_t) rd(m, at + 8 + 2 * n, 2);
+		}
+		int const area = (px[1] - px[0]) * (py[2] - py[0]) - (px[2] - px[0]) * (py[1] - py[0]);
+		if (!area) {
+			continue;
+		}
+		int const sign = area < 0 ? -1 : 1, whole = area * sign;
+		int x0 = v.w, x1 = 0, y0 = v.h, y1 = 0;
+		for (unsigned n = 0; n < 3; n++) {
+			x0 = px[n] < x0 ? px[n] : x0;
+			x1 = px[n] > x1 ? px[n] : x1;
+			y0 = py[n] < y0 ? py[n] : y0;
+			y1 = py[n] > y1 ? py[n] : y1;
+		}
+		x0 = x0 < 0 ? 0 : x0;
+		y0 = y0 < 0 ? 0 : y0;
+		x1 = x1 > v.w ? v.w : x1;
+		y1 = y1 > v.h ? v.h : y1;
+		bool const flat = ((c[0] ^ c[1]) & 0x7FFF) == 0 && ((c[0] ^ c[2]) & 0x7FFF) == 0;
+		for (int y = y0; y < y1; y++) {
+			for (int x = x0; x < x1; x++) {
+				int e[3];
+				for (unsigned n = 0; n < 3; n++) {
+					unsigned const a = (n + 1) % 3, b = (n + 2) % 3;
+					e[n] = ((px[b] - px[a]) * (y - py[a]) - (py[b] - py[a]) * (x - px[a])) * sign;
+				}
+				if (e[0] < 0 || e[1] < 0 || e[2] < 0) {
 					continue;
 				}
-				uint32_t const c = colour(raw);
-				for (unsigned dy = 0; dy < sy; dy++) {
-					int const cy = y + (int) (row * sy + dy) - WINDOW_Y;
-					if (cy < 0 || cy >= X2_HEIGHT || y + (int) (row * sy + dy) >= CANVAS_H) {
-						continue;
-					}
-					for (unsigned dx = 0; dx < sx; dx++) {
-						int const cx = x + (int) (col * sx + dx) - WINDOW_X;
-						if (cx >= 0 && cx < X2_WIDTH && x + (int) (col * sx + dx) < CANVAS_W) {
-							m->screen[cy * X2_WIDTH + cx] = c;
+				uint16_t mix = c[0];
+				if (!flat) {
+					mix = 0;
+					for (unsigned s = 0; s < 15; s += 5) {
+						int64_t sum = 0;
+						for (unsigned n = 0; n < 3; n++) {
+							sum += (int64_t) e[n] * (c[n] >> s & 31);
 						}
+						mix |= (uint16_t) (sum / whole << s);
 					}
 				}
+				m->screen[y * v.w + x] = colour(mix);
 			}
 		}
 	}
@@ -253,7 +338,7 @@ static void drawList(struct X2* m, unsigned list) {
 
 static void clearCanvas(struct X2* m) {
 	uint32_t const c = colour(io16(m, 0xFFFFE60Eu));
-	for (size_t i = 0; i < X2_WIDTH * X2_HEIGHT; i++) {
+	for (size_t i = 0; i < X2_MAX_WIDTH * X2_MAX_HEIGHT; i++) {
 		m->screen[i] = c;
 	}
 }
@@ -271,8 +356,9 @@ static uint8_t ioRead(struct X2* m, uint32_t a) {
 	}
 	case 0xFFFFE238u: return 0;
 	case 0xFFFFE239u: return 2; // ready to send, nothing received
-	case 0xFFFFE60Au: return 0x40;
-	case 0xFFFFE60Bu: return 0x02;
+	// The display's control: bit 8 turns the triangles' list on and bit 9 the sprites', which the
+	// programs test before sending each. Bit 6 is the board's: set for a 50 Hz television
+	case 0xFFFFE60Au: return (uint8_t) ((m->s.io[0x60A] & ~0x40) | (x2Rate(m) == 50 ? 0x40 : 0));
 	case 0xFFFFE630u: case 0xFFFFE632u: return 0x10;
 	case 0xFFFFE631u: case 0xFFFFE633u: return 0x02;
 	case 0xFFFFFC00u: {
@@ -377,10 +463,10 @@ static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 		}
 	}
 	if (touches(a, size, 0xFFFFE408u)) {
-		drawList(m, 0);
+		drawTriangles(m);
 	}
 	if (touches(a, size, 0xFFFFE414u)) {
-		drawList(m, 1);
+		drawSprites(m);
 	}
 	if (touches(a, size, 0xFFFFFC04u) || touches(a, size, 0xFFFFFC05u)) {
 		s->active &= (uint16_t) ~io16(m, 0xFFFFFC04u);
@@ -728,6 +814,11 @@ void x2Reset(struct X2* m) {
 	clearCanvas(m);
 }
 
+// The fitness cartridges are European
+unsigned x2Rate(const struct X2* m) {
+	return m->board == 2 ? 50 : 60;
+}
+
 void x2Buttons(struct X2* m, uint16_t buttons) {
 	m->buttons = buttons;
 }
@@ -735,10 +826,10 @@ void x2Buttons(struct X2* m, uint16_t buttons) {
 size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	struct X2State* const s = &m->s;
 	struct X2Cpu* const c = &s->cpu;
-	// 98 MHz over 60 frames, the remainder carried in sixtieths
-	uint32_t const total = X2_CLOCK + s->frameRest;
-	uint64_t const end = s->clock + total / 60;
-	s->frameRest = total % 60;
+	// 98 MHz over the frames in a second, the remainder carried in parts of one
+	uint32_t const total = X2_CLOCK + s->frameRest, rate = x2Rate(m);
+	uint64_t const end = s->clock + total / rate;
+	s->frameRest = total % rate;
 	while (s->clock < end) {
 		if (s->dmaAt && s->clock >= s->dmaAt) {
 			s->dmaAt = 0;
@@ -765,11 +856,14 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 		s->clock += step(m);
 	}
 	// The vblank: show what was painted, clear the canvas to the background and tell the program
-	memcpy(picture, m->screen, sizeof m->screen);
+	struct View const v = view(m);
+	m->width = (unsigned) v.w;
+	m->height = (unsigned) v.h;
+	memcpy(picture, m->screen, m->width * m->height * sizeof *picture);
 	clearCanvas(m);
 	irqRaise(m, IRQ_VBLANK);
 	// No sound: nothing is known of its hardware
-	size_t const frames = X2_SOUND_RATE / 60 < max ? X2_SOUND_RATE / 60 : max;
+	size_t const frames = X2_SOUND_RATE / rate < max ? X2_SOUND_RATE / rate : max;
 	memset(sound, 0, frames * 2 * sizeof *sound);
 	return frames;
 }

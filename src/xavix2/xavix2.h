@@ -14,7 +14,8 @@
 #include <stdint.h>
 
 enum {
-	X2_WIDTH = 640, X2_HEIGHT = 400,
+	X2_WIDTH = 640, X2_HEIGHT = 480,           // the usual picture
+	X2_MAX_WIDTH = 640, X2_MAX_HEIGHT = 576,
 	X2_CLOCK = 98437488, // what the sets' sound code works its rates out from, on an NTSC board
 	X2_SOUND_RATE = 48000,
 	X2_ROM_SIZE = 0x1000000,
@@ -40,7 +41,7 @@ struct X2State {
 	uint64_t clock;              // CPU cycles since power-on
 	uint64_t dmaAt;              // when the DMA's interrupt is due, 0 for none
 	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
-	uint32_t frameRest;          // the part-cycles carried between frames, in sixtieths
+	uint32_t frameRest;          // the part-cycles carried between frames, in parts of a second's frames
 	uint16_t active, enable, nmi; // the interrupt controller's levels
 	struct I2cMem eeprom;        // the Bandai boards' 24C08
 	struct I2cMem64 eeprom64;    // the fitness cartridges' 24C64
@@ -52,7 +53,8 @@ struct X2 {
 	uint8_t board;   // 0 plain, 1 the Bandai boards, 2 the fitness cartridges
 	uint8_t sdaPin, sclPin;
 	uint16_t buttons;
-	uint32_t screen[X2_WIDTH * X2_HEIGHT]; // the canvas's visible window: cleared each vblank, so not kept
+	unsigned width, height;              // the picture's size, as last shown
+	uint32_t screen[X2_MAX_WIDTH * X2_MAX_HEIGHT]; // the visible part, cleared each vblank, so not kept
 	uint32_t order[0x10000];             // a draw list's sort keys
 	bool debug;                          // print the debug port's text to stderr (XAVIX2_DEBUG set)
 };
@@ -62,6 +64,7 @@ bool x2Init(struct X2* m, const uint8_t* rom, uint32_t size, uint32_t portsName)
 void x2Free(struct X2* m);
 void x2Reset(struct X2* m);
 void x2Buttons(struct X2* m, uint16_t buttons);
+unsigned x2Rate(const struct X2* m); // frames a second
 size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max);
 void x2Loaded(struct X2* m);
 // Its EEPROM's bytes, NULL for none
