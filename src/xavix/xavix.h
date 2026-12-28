@@ -151,6 +151,7 @@ struct Xavix {
 	bool drawing;               // the drawing board, whose flash the plotter reaches
 	bool fourKeys;   // four buttons on extra port 0's bits 0 to 3
 	bool mat;        // a mat's 40-bit register on extra port 2: bit 4 selects it, 3 is its clock, 5 its data
+	bool stepBoard;  // the step board plugged into it, whose pads follow the mat's
 	bool romWindow;             // 5-6 MB is a window extra port 2 can move
 	uint8_t mouseRest[4];       // what 0x7B00, 0x7B01, 0x7B10 and 0x7B11 read with the mouse still
 	uint32_t* picture;

@@ -531,7 +531,13 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 		// Its pads in the order they come, low when stood on: the front row's outer two (A, B), the two behind (down, up),
 		// and the row's middle two (left, right)
 		static const uint16_t pads[6] = { 0x10, 0x20, 0x02, 0x01, 0x04, 0x08 };
-		bool const on = m->s.matBit < 6 && (m->buttons & pads[m->s.matBit]);
+		// The fitness units' step board follows from the eighth bit: its number, 2, in four bits, then its front row's
+		// four pads (left, L, R, right) and the two behind them (Y, X), which have two contacts each. Standing is both
+		// middle pads at once, so those aren't the d-pad's.
+		static const uint16_t board[8] = { 0x04, 0x100, 0x200, 0x08, 0x80, 0x80, 0x40, 0x40 };
+		unsigned const bit = m->s.matBit;
+		bool const on = bit < 6 ? m->buttons & pads[bit]
+		              : m->stepBoard && (bit == 10 || (bit >= 12 && bit < 20 && (m->buttons & board[bit - 12])));
 		input |= on ? 0 : 0x20;
 	}
 	if (n == 1 && m->sensorExtraBits) {
@@ -1833,7 +1839,8 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 		}
 	}
 	// The mat boards, by their machine and port list
-	m->mat = (machine == plugNameCrc("superxavix_i2c_jmat_24c64", 25) && portsName == plugNameCrc("xavixp", 6)) ||
+	m->stepBoard = machine == plugNameCrc("superxavix_i2c_jmat_24c64", 25) && portsName == plugNameCrc("xavixp", 6);
+	m->mat = m->stepBoard ||
 	         (machine == plugNameCrc("superxavix_i2c_jmat", 19) && portsName == plugNameCrc("xavix_i2c", 9));
 	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2
 	static const char* const sensors[] = { "duelmast", "epo_hamc", "ttv_lotr", "xavix_bowl", "xavix_box", "ban_ult" };
