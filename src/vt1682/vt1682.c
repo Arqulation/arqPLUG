@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "vt1682.h"
+#include "../plug.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -326,6 +327,38 @@ static void dmaStart(struct Vt1682* m);
 
 static uint8_t mainRead(struct Vt1682* m, uint16_t a);
 
+// A keyboard toy's key chip on the SPI lines: three 8-bit ports, 0x4C to 0x4E reading one and 0xC0 to 0xCA, each with a
+// value after, setting them up. The keys join port 0's eight lines to nine, port 1's and port 2's bit 0; the program
+// drives one side and reads the other, then turns that round. Two switches are on port 2's bits 3 and 4, low when on.
+// Each key's place by PlugKey: 1 + port 0's line + 8 * the other's, counted from port 2's; 0 for none.
+static uint8_t const toyKeys[PLUG_KEYS] = {
+	0x44, 0x25, 0x35, 0x34, 0x33, 0x2C, 0x24, 0x1C, 0x0B, 0x14, 0x0C, 0x04, 0x15, // A to M
+	0x1D, 0x03, 0x2E, 0x43, 0x2B, 0x3C, 0x23, 0x13, 0x2D, 0x3B, 0x3D, 0x1B, 0x45, // N to Z
+	0x46, 0x42, 0x3A, 0x32, 0x2A, 0x22, 0x1A, 0x12, 0x0A, 0x02,                   // 0 to 9
+	[PLUG_KEY_COMMA] = 0x0D, [PLUG_KEY_PERIOD] = 0x05, [PLUG_KEY_SHIFT] = 0x47,
+};
+
+static void keyChipSent(struct Vt1682* m, uint8_t v) {
+	if (m->eeprom <= I2CMEM_MAX) {
+		return;
+	}
+	if (m->s.keyRegister) {
+		m->s.keyRegister = 0;
+	} else if (v >= 0xC0) {
+		m->s.keyRegister = v;
+	} else if (v >= 0x4C && v <= 0x4E) {
+		uint8_t rows = 0;
+		unsigned across = 0;
+		for (unsigned i = 0; i < PLUG_KEYS; i++) {
+			if ((m->typed >> i & 1) && toyKeys[i]) {
+				rows |= (uint8_t) (1u << (toyKeys[i] - 1) % 8);
+				across |= 1u << (toyKeys[i] - 1) / 8;
+			}
+		}
+		m->s.keyAnswer = v == 0x4C ? (uint8_t) ~rows : v == 0x4D ? (uint8_t) (across >> 1) : (uint8_t) (0x1E | (across & 1));
+	}
+}
+
 static uint8_t regRead(struct Vt1682* m, uint16_t a) {
 	if (a < 0x2034) {
 		unsigned const r = a & 0xFF;
@@ -354,6 +387,7 @@ static uint8_t regRead(struct Vt1682* m, uint16_t a) {
 	case 0x11: return m->s.pb[5];
 	case 0x12: return m->s.pb[6];
 	case 0x13: return m->s.pb[7];
+	case 0x17: return m->s.keyAnswer;
 	case 0x18: return (uint8_t) ((m->s.pb[10] & 15) | m->s.pb[11] << 4);
 	case 0x1D: return 0;
 	case 0x1E: return m->eeprom > I2CMEM_MAX ? 0xFF : 0; // the ADC: the keyboard toys' batteries, full; nothing is wired to it elsewhere
@@ -438,6 +472,7 @@ static void regWrite(struct Vt1682* m, uint16_t a, uint8_t v) {
 	case 0x11: m->s.pb[7] = v & 15; break;
 	case 0x12: m->s.pb[4] = v; break;
 	case 0x13: m->s.pb[5] = v; break;
+	case 0x17: keyChipSent(m, v); break;
 	case 0x18: m->s.pb[10] = v & 15; m->s.pb[11] = v >> 4; break;
 	case 0x1E: iofLines(m); break;
 	case 0x27: dmaStart(m); break;
@@ -582,7 +617,29 @@ static void dmaStart(struct Vt1682* m) {
 
 // ---- The sound CPU's bus
 
+// The keyboard toys' mouse, on the sound CPU's ports: two phases across on port A's bits 0 and 1 and two down on 2
+// and 3, both of a pair low at rest, and a round of the four steps for each notch it moves. Which of a pair rises
+// first is the way it goes. The program looks at them about 16,000 times a second.
+static uint8_t mousePhases(const struct Vt1682* m) {
+	unsigned const step = (unsigned) ((double) (m->s.scycles - m->mouseStart) * 4000 / m->soundClock);
+	uint8_t v = 0;
+	for (unsigned i = 0; i < 2; i++) {
+		int const notches = (i ? m->aim[i] : -m->aim[i]) / 4096;
+		if (step < (unsigned) abs(notches) * 4) {
+			unsigned const at = notches > 0 ? step & 3 : (4 - (step & 3)) & 3;
+			v |= (uint8_t) ((at ^ at >> 1) << i * 2);
+		}
+	}
+	return v;
+}
+
 static uint8_t soundRead(struct Vt1682* m, uint16_t a) {
+	if (m->eeprom > I2CMEM_MAX && a == 0x2140) {
+		return mousePhases(m);
+	}
+	if (m->eeprom > I2CMEM_MAX && a == 0x2144) { // the mouse's two buttons, low when pressed
+		return (uint8_t) (0xFF & ~((m->buttons & PLUG_A ? 1 : 0) | (m->buttons & PLUG_B ? 2 : 0)));
+	}
 	if (a < 0x2000 || a >= 0xF000) {
 		return m->s.shared[a & 0xFFF];
 	}
@@ -761,6 +818,7 @@ size_t vtRunFrame(struct Vt1682* m, uint32_t* picture, int16_t* sound, size_t ma
 	double const fps = m->pal ? 50.007 : 60.0;
 	double const perLine = m->mainClock / fps / m->lines;
 	double const start = (double) m->s.cycles;
+	m->mouseStart = m->s.scycles;
 	for (unsigned line = 0; line < m->lines; line++) {
 		m->s.line = line;
 		if (line == 240 && (m->s.video[0] & 1)) {
@@ -779,8 +837,9 @@ size_t vtRunFrame(struct Vt1682* m, uint32_t* picture, int16_t* sound, size_t ma
 	return m->soundPos;
 }
 
-void vtButtons(struct Vt1682* m, uint16_t buttons) {
+void vtButtons(struct Vt1682* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
+	memcpy(m->aim, stick, sizeof m->aim);
 }
 
 void vtReset(struct Vt1682* m) {

@@ -56,6 +56,7 @@ struct VtState {
 	struct I2cMem64 eeprom64;   // the keyboard toys' 24C64, in place of the one above
 	uint8_t boardRam[0x20000];
 	uint32_t random;
+	uint8_t keyRegister, keyAnswer; // the key chip's register being written, 0 for none, and the byte it last sent
 	double soundTick; // the sound CPU's cycle the next sample is taken at
 };
 
@@ -81,6 +82,9 @@ struct Vt1682 {
 	// Set before a step: its first read is an opcode fetch, or an IRQ's entry is under way
 	bool opFetch, irqEntry, sirqEntry;
 	uint16_t buttons;
+	uint64_t typed;       // the keyboard toys' keys
+	int16_t aim[2];       // the left stick, which moves the keyboard toys' mouse
+	uint64_t mouseStart;  // the sound CPU's clock as the frame began
 	// Sound, sampled from the DACs at 48 kHz
 	int16_t* soundOut;
 	size_t soundMax, soundPos;
@@ -92,7 +96,7 @@ bool vtInit(struct Vt1682* m, const uint8_t* rom, uint32_t size, uint32_t machin
             uint32_t portsName, const uint8_t* eeprom, uint32_t eepromSize);
 void vtFree(struct Vt1682* m);
 void vtReset(struct Vt1682* m);
-void vtButtons(struct Vt1682* m, uint16_t buttons);
+void vtButtons(struct Vt1682* m, uint16_t buttons, const int16_t stick[2]);
 // Runs a frame into picture (VT_WIDTH x VT_HEIGHT), its sound into sound (stereo), giving the frames made
 size_t vtRunFrame(struct Vt1682* m, uint32_t* picture, int16_t* sound, size_t max);
 void vtLoaded(struct Vt1682* m);

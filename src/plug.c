@@ -195,6 +195,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->vt = NULL;
 			return loadFail(p, "out of memory");
 		}
+		p->keyboard = p->vt->eeprom > I2CMEM_MAX;
 		p->fps = p->vt->pal ? 50.007 : 60.0;
 	} else if (p->family == PLUG_FAMILY_ELAN) {
 		// The program ROM, or the quiz console's built-in one, which it runs with no cartridge in
@@ -457,6 +458,9 @@ bool plugStickUsed(const struct Plug* p) {
 	if (p->s29) {
 		return p->s29->i2cBytes; // the light-gun units' camera
 	}
+	if (p->vt) {
+		return p->vt->eeprom > I2CMEM_MAX; // the keyboard toys' mouse
+	}
 	if (p->gparm) {
 		return p->touch || (p->gparm->pins && p->gparm->pins->mouse);
 	}
@@ -486,7 +490,8 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->vt) {
-		vtButtons(p->vt, p->buttons);
+		p->vt->typed = p->typed;
+		vtButtons(p->vt, p->buttons, p->stick);
 		p->soundFrames = vtRunFrame(p->vt, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;
