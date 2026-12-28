@@ -736,7 +736,7 @@ static uint8_t light(struct X2* m, uint32_t packed) {
 	int64_t dot = 0;
 	unpack(packed, false, n);
 	for (unsigned row = 0; row < 3; row++) {
-		dot -= (turned(m, n, row) >> 8) * (int16_t) io16(m, 0xFFFFE850u + 2 * row);
+		dot += (turned(m, n, row) >> 8) * (int16_t) io16(m, 0xFFFFE850u + 2 * row);
 	}
 	int64_t const lit = m->s.io[0x856] + (dot > 0 ? dot * m->s.io[0x84C] / (511 * 32768) : 0);
 	return (uint8_t) (lit > 31 ? 31 : lit);

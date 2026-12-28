@@ -888,7 +888,8 @@ Where the core departs from MAME, and what running it showed:
   middle); 2's y and x count down and right (ban_naru's ground uses 2 alone). 7 turns directions (signed 10-bit z, y, x) by
   the nine-number matrix 0F uses and leaves z, y and x as three 1.15 numbers, six bytes each: ban_dbz copies them
   straight to E854, E852 and E850.
-* **Light.** E84C is the light's strength, E856 what is there without it, E850-E854 its direction. 31 is a
+* **Light.** E84C is the light's strength, E856 what is there without it, E850-E854 point towards where it
+  comes from (the other way round epo_sskj's ground is black). 31 is a
   colour's full brightness: this scale is a reading of the numbers, not checked against a real unit.
 * **See-through colours.** Bit 15 lets what's behind through. The lowest bits of blue (4), green (2) and red (1) say
   how many sevenths; the rest of the colour is added. 8421 is nothing at all. From domfitad's own fade code at
