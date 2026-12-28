@@ -573,6 +573,138 @@ static void radioSwing(struct Xavix* m) {
 	}
 }
 
+// ---- The motion games' camera ----
+
+// 32 by 32 dots, one after another through the converter, lit by a lamp the program switches (bit 5 of port 1,
+// or of extra port 1). Each picture starts with a pause in which bit 1 is low, which raises I/O event 1, and bit 2, the
+// dots' clock, stays high; what the lamp lights in it shows in the picture. Then bit 1 is high, and every line is 33 falls of bit 2, the first of them
+// before the line's dots. The programs take one picture without the lamp and one with it, so only what throws the
+// lamp's light back is left: the sticker on a sword, a glove or a ball.
+//
+// With one hand X, Y, L and R swing it across, down, back across and up. With two, Y and X swing the left and the right
+// one inwards and L and R raise them. A button kept down after its swing holds the hand still, before its side or up, and
+// the stick moves it from there; it also shows a single hand by itself.
+
+enum { CAMERA_PAUSE = 16384, CAMERA_DOT = 96, CAMERA_HIGH = 68, CAMERA_ALL = CAMERA_PAUSE + 32 * 33 * CAMERA_DOT, CAMERA_SWING = 12 };
+
+// The dot last clocked out, -1 for none
+static int cameraDot(const struct Xavix* m) {
+	int const at = (int) m->s.cameraClock - CAMERA_PAUSE, n = at / CAMERA_DOT, column = n % 33 - 1;
+	return at < 0 || column < 0 ? -1 : n / 33 * 32 + column;
+}
+
+// Port 1's bits 1 and 2: every dot starts with the clock's fall
+static uint8_t cameraLines(const struct Xavix* m) {
+	int const at = (int) m->s.cameraClock - CAMERA_PAUSE;
+	return at < 0 ? 4 : (uint8_t) (2 | (at % CAMERA_DOT >= CAMERA_HIGH ? 4 : 0));
+}
+
+// Start, carry on and end the hands' swings, once a picture
+static void cameraHands(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	static const uint16_t keys[4] = { 0x40, 0x80, 0x100, 0x200 };
+	static const uint8_t hand[4] = { 1, 0, 0, 1 };
+	for (unsigned n = 0; n < 4; n++) {
+		unsigned const h = m->hands == 2 ? hand[n] : 0;
+		if (m->buttons & ~s->swingKeys & keys[n]) {
+			s->handAt[h] = 1;
+			s->handWay[h] = (uint8_t) n;
+		}
+	}
+	s->swingKeys = (uint16_t) m->buttons;
+	for (unsigned h = 0; h < 2; h++) {
+		if (s->handAt[h] > CAMERA_SWING) {
+			s->handAt[h] = m->buttons & keys[s->handWay[h]] ? CAMERA_SWING + 1 : 0;
+		} else if (s->handAt[h]) {
+			s->handAt[h]++;
+		}
+	}
+}
+
+// Whether a hand is before the camera, and where
+static bool cameraHand(const struct Xavix* m, unsigned h, int* x, int* y) {
+	const struct XavState* const s = &m->s;
+	int const sx = m->stick[0] * 13 / 32767, sy = m->stick[1] * 13 / 32767;
+	unsigned const at = s->handAt[h], way = s->handWay[h];
+	if (!at) {
+		*x = 16 + sx;
+		*y = 16 + sy;
+		return !h && (sx > 2 || sx < -2 || sy > 2 || sy < -2);
+	}
+	bool const still = at > CAMERA_SWING;
+	int const go = still ? 0 : (int) (at - 1) * 26 / (CAMERA_SWING - 1) - 13;
+	if (m->hands == 1) {
+		*x = way & 1 ? 16 : way ? 16 - go : 16 + go;
+		*y = way & 1 ? (way == 1 ? 16 + go : 16 - go) : 16;
+	} else {
+		int const side = h ? 1 : -1;
+		*x = way >= 2 ? 16 + side * 8 : 16 + side * (still ? 6 : 8 - go / 2);
+		*y = way >= 2 ? (still ? 6 : 16 - go * 10 / 13) : 16;
+	}
+	if (still) {
+		*x += sx;
+		*y += sy;
+	}
+	return true;
+}
+
+// The camera faces the player, so their right is its left. The programs with it on the extra port draw what is on
+// column 14 in the middle, so it sits to one side there.
+static uint8_t cameraLight(const struct Xavix* m) {
+	int const dot = cameraDot(m);
+	for (unsigned h = 0; h < m->hands && dot >= 0 && m->s.cameraLit; h++) {
+		int x, y;
+		if (cameraHand(m, h, &x, &y)) {
+			int const dx = (m->camera == 2 ? 29 : 31) - dot % 32 - x, dy = dot / 32 - y;
+			if (dx * dx + dy * dy <= 3) {
+				return 0x90;
+			}
+		}
+	}
+	return 0x10;
+}
+
+static void cameraRun(struct Xavix* m, unsigned cycles) {
+	struct XavState* const s = &m->s;
+	if (s->cameraClock < CAMERA_PAUSE) {
+		s->cameraLit |= (m->camera == 2 ? s->xioOut[1] & s->xioDir[1] : s->portData[1] & s->portDir[1]) >> 5 & 1;
+	}
+	if ((s->cameraClock += cycles) >= CAMERA_ALL) {
+		s->cameraClock -= CAMERA_ALL;
+		s->cameraLit = false;
+		if (s->eventEnable & 2) {   // the frame signal's fall
+			s->eventStatus |= 2;
+			updateIrq(m);
+		}
+	}
+}
+
+// The karaoke and music consoles' buttons: a row for each line port 0 puts out, read back on two pins of port 1 or on
+// port 0's low four. A selects, B cancels, up and down move the key, left and right the backing's level, L and R the
+// tempo, X the echo and Y the effects; the music console's Start and Select are its brightness.
+static uint8_t gridKeys(const struct Xavix* m) {
+	static const uint16_t two[7][2] = { { 0x40, 0x80 }, { 0x02, 0x01 }, { 0x04, 0x08 }, { 0x100, 0x200 }, { 0x10, 0x20 } };
+	static const uint16_t four[7][4] = { { 0 }, { 0x10 }, { 0x02, 0x800 }, { 0x01, 0x08, 0x20 }, { 0x400, 0x04, 0x200, 0x100 } };
+	uint8_t const out = m->s.portData[0] & m->s.portDir[0];
+	uint8_t v = 0;
+	for (unsigned line = 0; line < 7; line++) {
+		for (unsigned i = 0; (out >> line & 1) && i < (m->keyGrid == 1 ? 2u : 4u); i++) {
+			v |= (uint8_t) ((m->buttons & (m->keyGrid == 1 ? two[line][i] : four[line][i]) ? 1u : 0u) << i);
+		}
+	}
+	return v;
+}
+
+// Port 0's pins in order where no port list names the buttons, and on SuperXaviX extra port 0's
+static uint8_t plainKeys(const struct Xavix* m) {
+	static const uint16_t keys[8] = { 0x10, 0x20, 0x04, 0x08, 0x01, 0x02, 0x400, 0x800 }; // A, B, left, right, up, down, Start, Select
+	uint8_t v = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		v |= (uint8_t) ((m->buttons & keys[i] ? 1u : 0u) << i);
+	}
+	return v;
+}
+
 static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	const struct PlugPorts* const p = m->ports;
 	uint8_t v = (uint8_t) p->idle[port];
@@ -580,6 +712,12 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 		if ((m->buttons >> n & 1) && p->port[n] == port) {
 			v ^= (uint8_t) p->mask[n];
 		}
+	}
+	if (m->keyGrid && port == (m->keyGrid == 1)) {
+		v |= gridKeys(m);
+	}
+	if (port == 0 && m->plainKeys) {
+		v ^= plainKeys(m);
 	}
 	if (port == 1 && m->eeprom) {
 		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
@@ -590,7 +728,9 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	if (port == 0 && m->console0) {
 		v = (uint8_t) ((v & ~1) | !consoleKey(m));
 	}
-	if (port == 1 && m->sensorBits) {
+	if (port == 1 && m->camera == 1) {
+		v = (uint8_t) ((v & ~6) | cameraLines(m));
+	} else if (port == 1 && m->sensorBits) {
 		v = (uint8_t) ((v & ~m->sensorBits) | (sensorNoise(m) & m->sensorBits));
 	}
 	return v;
@@ -621,6 +761,9 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 			input |= (uint8_t) ((m->buttons & keys[n][i] ? 1u : 0u) << i);
 		}
 	}
+	if (n == 0 && m->plainKeys) {
+		input |= plainKeys(m);
+	}
 	if (n == 0 && m->fourKeys) {
 		static const uint16_t keys[4] = { 0x20, 0x04, 0x08, 0x10 }; // B, left, right, A
 		for (unsigned i = 0; i < 4; i++) {
@@ -639,7 +782,9 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 		                       : bit < (m->stepBoard == 2 ? 20 : 16) && m->stepBoard && (m->buttons & board[bit - 12]);
 		input |= on ? 0 : 0x20;
 	}
-	if (n == 1 && m->sensorExtraBits) {
+	if (n == 1 && m->camera == 2) {
+		input = (uint8_t) ((input & ~6) | cameraLines(m));
+	} else if (n == 1 && m->sensorExtraBits) {
 		input = (uint8_t) ((input & ~m->sensorExtraBits) | (sensorNoise(m) & m->sensorExtraBits));
 	}
 	return (uint8_t) ((m->s.xioOut[n] & m->s.xioDir[n]) | (input & ~m->s.xioDir[n]));
@@ -1241,8 +1386,11 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 	case 0x7B10: case 0x7B11: s->penMoved[a & 1] = 0; break;
 	case 0x7B81:
 		s->adcControl = v;
-		// Nothing is wired to the channels yet but the battery, which reads full
-		s->adc = 0xFF;
+		// The camera is on channel 0; the only other thing wired is the battery, which reads full
+		s->adc = m->camera && !(v & 0x13) ? cameraLight(m) : 0xFF;
+		if (m->drums && !(v & 0x12)) {
+			s->adc = m->buttons & (v & 1 ? 0xA0 : 0x50) ? 0x80 : 0;   // A or X the skin, B or Y the rim
+		}
 		break;
 	case 0x7C00:
 		if ((v & 0x80) || !(v & 0x40)) {   // acknowledged, or its interrupt turned off
@@ -1973,12 +2121,29 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 	}
 	m->mat = m->stepBoard || (cartridge && !m->console0) ||
 	         (machine == plugNameCrc("superxavix_i2c_jmat", 19) && portsName == plugNameCrc("xavix_i2c", 9));
+	static const char* const cameras[] = {
+		"xavbox", "xavboxj", "epo_hamc", "epo_mini", "ban_onep", "ban_ult", // two hands
+		"xavbowl", "xavbowlj", "drgqst", "epo_bowl", "epo_golf", "tom_dpgm", "ttv_lotr", "ttv_sw", "ttv_swj", "ban_omt",
+		"ban_gkrj", "ban_kksj", "ban_pr2j", "ban_utmj", "ban_um2j", // on extra port 1
+	};
+	for (size_t n = 0; n < sizeof cameras / sizeof *cameras; n++) {
+		if (plugNameCrc(cameras[n], strlen(cameras[n])) == set) {
+			m->camera = n < 16 ? 1 : 2;
+			m->hands = n < 6 || n >= 16 ? 2 : 1;
+		}
+	}
 	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2
 	static const char* const sensors[] = { "duelmast", "epo_hamc", "ttv_lotr", "xavix_bowl", "xavix_box", "ban_ult" };
 	for (size_t n = 0; n < sizeof sensors / sizeof *sensors; n++) {
 		if (plugNameCrc(sensors[n], strlen(sensors[n])) == portsName) {
 			m->sensorBits = 6;
 		}
+	}
+	m->keyGrid = portsName == plugNameCrc("ekara", 5) ? 1 : portsName == plugNameCrc("hikara", 6) ? 2 : 0;
+	m->drums = portsName == plugNameCrc("taikodp", 7);
+	m->plainKeys = !m->keyGrid && !m->drums && !m->console0 && !m->mat && !m->drawing && !m->fourKeys;
+	for (unsigned n = 0; n < 12; n++) {
+		m->plainKeys &= m->ports->port[n] == 255;
 	}
 	// 0x6FF9's PAL flag comes from the set's port list: all of it on these, bit 4 on the other PAL boards
 	m->region = m->pal ? 0x10 : 0x00;
@@ -2110,7 +2275,9 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 			s->penMoved[i] = (int8_t) (at < -127 ? -127 : at > 127 ? 127 : at);
 		}
 	}
-	if (m->radio) {
+	if (m->camera) {
+		cameraHands(m);
+	} else if (m->radio) {
 		radioSwing(m);
 	}
 	uint32_t const lineCycles = (uint32_t) (clock / fps / XAV_LINES + 0.5);
@@ -2137,6 +2304,9 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 			s->clock += cycles;
 			timerRun(m, cycles);
 			radioRun(m, cycles);
+			if (m->camera) {
+				cameraRun(m, cycles);
+			}
 			soundUntil(m, cycles);
 		}
 		if (line >= XAV_FIRST_LINE && line < XAV_FIRST_LINE + XAV_HEIGHT) {
@@ -2160,6 +2330,10 @@ void xavLoaded(struct Xavix* m) {
 	s->timerRunning = s->timerRunning != 0;
 	s->swing = (uint8_t) (s->swing < 5 ? s->swing : 0);
 	s->radioLeft &= 63;
+	s->cameraLit = s->cameraLit != 0;
+	s->cameraClock %= CAMERA_ALL;
+	s->handWay[0] &= 3;
+	s->handWay[1] &= 3;
 	s->swingLeft &= 15;
 	for (unsigned v = 0; v < 16; v++) {
 		s->voice[v].on = s->voice[v].on != 0;

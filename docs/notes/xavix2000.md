@@ -893,3 +893,36 @@ trying each code. The bit lengths are what each program waits between two looks 
 In arqPLUG X and Y are the usual swings (forehand and backhand, full and soft bat, full and soft club), L is the racket's
 button and the hard club, and R makes a racket's swing hard, throws the ball and swings a left-hander's club. How long a
 swing keeps sending, and the club's path across the sensor, are ours.
+
+## The camera
+
+Some twenty games watch a sticker, a glove or a ball that throws back the light of the unit's own lamp. The camera gives
+32 by 32 dots through the converter's channel 0. Its lines are on port 1 (port `0x7a01`) or, on the later boards, on
+extra port 1 (`0x7a31`):
+
+| Bit | Direction | What it does |
+| --- | --- | --- |
+| 1 | in | Low between pictures, high while one is sent. Its fall raises I/O event 1, which two of the later programs start from. |
+| 2 | in | The dots' clock. It rests high between pictures; every line is 33 falls, and the programs pass over the first. |
+| 5 | out | The lamp, lit when high. |
+
+- The programs take one picture without the lamp and one with it and subtract, so only what the lamp lights is left.
+- They tell the pause from a dot by reading bit 2 high four or five times running, 33 cycles from first to last at
+  the least, so a dot's high part is shorter than that. The pause is longer than 9344 cycles: two programs time their
+  capture that long after event 1.
+- The earlier programs start a conversion when bit 2 falls and read it at once. The later ones read the last
+  conversion at the rise and start the next.
+- What counts as an object is 8 or more over the dark picture (14 on one). The size of it is the player's distance:
+  one program asks for the player to step back from anything over about nine dots.
+- The dots' rate is ours; a picture has to be shorter than 255 of the timer's 512-cycle steps.
+
+The hands are ours too. The stick shows one hand and moves it. X, Y, L and R swing it across, down, back and up, or in
+the two-handed games swing the right and left hands inwards and up. A button kept down holds its hand still before the camera.
+
+## Buttons nobody lists
+
+MAME gives many sets' ports as unnamed switches. Those boards' buttons are port 0's low pins in order, high when pressed
+(extra port 0's on the later boards): confirm, back, previous, next. The karaoke consoles' are a grid instead. Port 0
+puts out a line, and port 1's bits 0 and 1 read back echo and effects (line 0), key down and up, backing down and up,
+tempo down and up, and select and cancel (line 4). The music console's grid has lines 1 to 4 and reads back on port 0's
+own low four bits. The drum console's two pads are on the converter's channels 0 and 1.

@@ -100,6 +100,9 @@ struct XavState {
 	uint8_t flashStep, flashCommand; // the drawing board's flash: how far a command is in, and the one set up
 	int8_t penMoved[2];               // the drawing board's pen: how far it moved since the program last cleared the axes
 	uint8_t matBit;                   // the mat's register: the bit on its data line
+	uint8_t handAt[2], handWay[2];    // before the camera: the pictures each hand has been moving for, and which way it goes
+	bool cameraLit;                   // the camera's picture was taken with its lamp on
+	uint32_t cameraClock;             // cycles into its picture
 	uint8_t radioLeft;                // the motion controllers' receiver: the bits still to come of what it is putting on its line
 	uint8_t swingLeft, swing;         // the frames a swing still has to go, and which it is
 	uint16_t swingKeys;               // last frame's buttons
@@ -157,6 +160,11 @@ struct Xavix {
 	bool fourKeys;   // four buttons on extra port 0's bits 0 to 3
 	bool mat;        // a mat's 40-bit register on extra port 2: bit 4 selects it, 3 is its clock, 5 its data
 	bool console0;   // the console cartridges that read those buttons on port 0 instead: bit 1 selects, 2 is the clock, 0 the data
+	uint8_t keyGrid;   // the buttons behind lines port 0 puts out: 1 the karaoke consoles', 2 the music console's
+	bool drums;        // two drum pads on the converter's channels 0 and 1
+	bool plainKeys;    // no port list has its buttons: they're port 0's pins in order
+	uint8_t hands;     // the hands it follows, 1 or 2
+	uint8_t camera;    // a 32x32 camera with a lamp of its own and the converter: 1 on port 1, 2 on extra port 1, 0 none
 	uint8_t radio;     // whose controllers its receiver on port 1 bit 0 hears: 1 rackets, 2 bat and ball, 3 the golf sensor
 	uint8_t stepBoard; // the number of the step sensor plugged into it, 1 (four pads) or 2 (six), whose pads follow the keys
 	bool romWindow;             // 5-6 MB is a window extra port 2 can move
