@@ -466,6 +466,13 @@ static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
 
 // ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
 
+// The console's buttons, a bit of their register at a time, in the order they come: enter and back (A, B), then
+// down, up, left and right
+static bool consoleKey(const struct Xavix* m) {
+	static const uint16_t keys[6] = { 0x10, 0x20, 0x02, 0x01, 0x04, 0x08 };
+	return m->s.matBit < 6 && (m->buttons & keys[m->s.matBit]);
+}
+
 // What the board puts on a port's pins: the set's resting levels, with each held button's bit flipped
 // The camera and motion boards' sensor lines, which MAME reads as noise: a hash of the clock, mixed well
 // enough that a program waiting for several highs in a row sees them, and a run repeats
@@ -489,6 +496,9 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	}
 	if (port == 1 && m->eeprom) {
 		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
+	}
+	if (port == 0 && m->console0) {
+		v = (uint8_t) ((v & ~1) | !consoleKey(m));
 	}
 	if (port == 1 && m->sensorBits) {
 		v = (uint8_t) ((v & ~m->sensorBits) | (sensorNoise(m) & m->sensorBits));
@@ -528,16 +538,15 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 		}
 	}
 	if (n == 2 && m->mat) {
-		// Its pads in the order they come, low when stood on: the front row's outer two (A, B), the two behind (down, up),
-		// and the row's middle two (left, right)
-		static const uint16_t pads[6] = { 0x10, 0x20, 0x02, 0x01, 0x04, 0x08 };
-		// The fitness units' step board follows from the eighth bit: its number, 2, in four bits, then its front row's
-		// four pads (left, L, R, right) and the two behind them (Y, X), which have two contacts each. Standing is both
+		// The console's own six keys first, low when held
+		// A step sensor follows from the eighth bit: its number in four bits, then its front row's four pads (left, L, R,
+		// right) and on the fitness units' the two behind them (Y, X), which have two contacts each. Standing is both
 		// middle pads at once, so those aren't the d-pad's.
 		static const uint16_t board[8] = { 0x04, 0x100, 0x200, 0x08, 0x80, 0x80, 0x40, 0x40 };
 		unsigned const bit = m->s.matBit;
-		bool const on = bit < 6 ? m->buttons & pads[bit]
-		              : m->stepBoard && (bit == 10 || (bit >= 12 && bit < 20 && (m->buttons & board[bit - 12])));
+		bool const on = bit < 6 ? consoleKey(m)
+		              : bit < 12 ? bit >= 8 && (m->stepBoard >> (11 - bit) & 1)
+		                       : bit < (m->stepBoard == 2 ? 20 : 16) && m->stepBoard && (m->buttons & board[bit - 12]);
 		input |= on ? 0 : 0x20;
 	}
 	if (n == 1 && m->sensorExtraBits) {
@@ -1111,7 +1120,17 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 			}
 		}
 		break;
-	case 0x7A00: case 0x7A01: s->portData[a & 1] = v; portLines(m); break;
+	case 0x7A00: case 0x7A01:
+		if (a == 0x7A00 && m->console0) {
+			if (!(v & 2)) {
+				s->matBit = 0;
+			} else if ((s->portData[0] & ~v & 4) && s->matBit < 40) {
+				s->matBit++;
+			}
+		}
+		s->portData[a & 1] = v;
+		portLines(m);
+		break;
 	case 0x7A02: case 0x7A03: s->portDir[a & 1] = v; portLines(m); break;
 	case 0x7A10: case 0x7A11: case 0x7A12: s->xioDir[a & 3] = v; xioLines(m); break;
 	case 0x7A20: case 0x7A21: case 0x7A22:
@@ -1817,7 +1836,7 @@ bool xavCart(struct Xavix* m, const uint8_t* rom, uint32_t size, unsigned eeprom
 	return true;
 }
 
-bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, uint32_t portsName,
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, uint32_t machine, uint32_t portsName,
              const struct PlugPorts* ports) {
 	memset(m, 0, sizeof *m);
 	m->ports = ports;
@@ -1838,9 +1857,26 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machin
 			memset(m->flash, 0xFF, XAV_FLASH);
 		}
 	}
-	// The mat boards, by their machine and port list
-	m->stepBoard = machine == plugNameCrc("superxavix_i2c_jmat_24c64", 25) && portsName == plugNameCrc("xavixp", 6);
-	m->mat = m->stepBoard ||
+	// The console's cartridges, whose own buttons, six on a register, no port list has; the fitness units are the same
+	// console. The first five with a number of their own keep it on port 0.
+	static const char* const console[] = {
+		"xavtenni", "xavtennij", "xavbaseb", "xavbasebj", "xavbassf", // port 0
+		"xavgolf", "xavgolfj", "xavbowl", "xavbowlj", "xavbox", "xavboxj", "xavjmat", "xavaero", "xavmusic", "xavmusicj",
+		"xavcheck", "xavpkjr", "xavpowrk",
+	};
+	bool cartridge = false;
+	for (size_t n = 0; n < sizeof console / sizeof *console; n++) {
+		if (plugNameCrc(console[n], strlen(console[n])) == set) {
+			cartridge = true;
+			m->console0 = n < 5;
+		}
+	}
+	if (machine == plugNameCrc("superxavix_i2c_jmat_24c64", 25)) {
+		// The two cartridges with a mat of their own don't look for one
+		bool const own = set == plugNameCrc("xavjmat", 7) || set == plugNameCrc("xavaero", 7);
+		m->stepBoard = portsName == plugNameCrc("xavixp", 6) ? 2 : cartridge && !own;
+	}
+	m->mat = m->stepBoard || (cartridge && !m->console0) ||
 	         (machine == plugNameCrc("superxavix_i2c_jmat", 19) && portsName == plugNameCrc("xavix_i2c", 9));
 	// The inputs MAME's port lists give a sensor nobody models: port 1's bits 1 and 2, or extra port 1's bit 2
 	static const char* const sensors[] = { "duelmast", "epo_hamc", "ttv_lotr", "xavix_bowl", "xavix_box", "ban_ult" };

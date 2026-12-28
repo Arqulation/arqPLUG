@@ -165,7 +165,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "the set has no program ROM");
 		}
 		p->xav = malloc(sizeof *p->xav);
-		if (!p->xav || !xavInit(p->xav, rom->data, rom->size, p->game.set->machine, p->game.set->ports,
+		if (!p->xav || !xavInit(p->xav, rom->data, rom->size, p->game.set->name, p->game.set->machine, p->game.set->ports,
 		                       &plugPorts[p->game.set->input])) {
 			free(p->xav);
 			p->xav = NULL;

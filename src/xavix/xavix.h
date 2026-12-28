@@ -151,7 +151,8 @@ struct Xavix {
 	bool drawing;               // the drawing board, whose flash the plotter reaches
 	bool fourKeys;   // four buttons on extra port 0's bits 0 to 3
 	bool mat;        // a mat's 40-bit register on extra port 2: bit 4 selects it, 3 is its clock, 5 its data
-	bool stepBoard;  // the step board plugged into it, whose pads follow the mat's
+	bool console0;   // the console cartridges that read those buttons on port 0 instead: bit 1 selects, 2 is the clock, 0 the data
+	uint8_t stepBoard; // the number of the step sensor plugged into it, 1 (four pads) or 2 (six), whose pads follow the keys
 	bool romWindow;             // 5-6 MB is a window extra port 2 can move
 	uint8_t mouseRest[4];       // what 0x7B00, 0x7B01, 0x7B10 and 0x7B11 read with the mouse still
 	uint32_t* picture;
@@ -160,7 +161,7 @@ struct Xavix {
 };
 
 // Takes the set's ROM and board (from its machine configuration's name CRC)
-bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t machine, uint32_t portsName,
+bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, uint32_t machine, uint32_t portsName,
              const struct PlugPorts* ports);
 // A cartridge, before the reset, with the EEPROM it carries (bytes, 0 for none)
 // A board's second ROM (its "extra" region)
