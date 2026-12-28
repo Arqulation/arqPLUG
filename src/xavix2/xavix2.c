@@ -743,8 +743,8 @@ static void maths(struct X2* m, uint8_t command) {
 	uint32_t const src = io16(m, 0xFFFFE860u), count = io16(m, 0xFFFFE85Au) + 1u;
 	uint32_t const dst = io16(m, 0xFFFFE862u), list = io16(m, 0xFFFFE864u);
 	switch (command & 0x3F) {
-	// 0C in its three steps. 1 leaves z, y and x in 16.16; 2 the depth, then how far up and left of the
-	// middle; 3 takes those from the middle
+	// 0C in its three steps. 1 leaves z, y and x in 16.16; 2 the depth, then how far down and right of
+	// the middle; 3 adds the middle
 	case 0x01:
 		for (uint32_t i = 0; i < count; i++) {
 			int32_t p[3];
@@ -759,8 +759,8 @@ static void maths(struct X2* m, uint8_t command) {
 	case 0x02:
 		for (uint32_t i = 0; i < count; i++) {
 			int32_t const z = (int32_t) rd(m, src + 12 * i, 4);
-			int64_t const y = -onScreen(m, (int32_t) rd(m, src + 12 * i + 4, 4), z);
-			int64_t const x = -onScreen(m, (int32_t) rd(m, src + 12 * i + 8, 4), z);
+			int64_t const y = onScreen(m, (int32_t) rd(m, src + 12 * i + 4, 4), z);
+			int64_t const x = onScreen(m, (int32_t) rd(m, src + 12 * i + 8, 4), z);
 			wr(m, dst + 8 * i, 4, (uint32_t) z);
 			wr(m, dst + 8 * i + 4, 2, (uint32_t) (y > 0x7FFF ? 0x7FFF : y < -0x8000 ? -0x8000 : y));
 			wr(m, dst + 8 * i + 6, 2, (uint32_t) (x > 0x7FFF ? 0x7FFF : x < -0x8000 ? -0x8000 : x));
@@ -770,8 +770,8 @@ static void maths(struct X2* m, uint8_t command) {
 		for (uint32_t i = 0; i < count; i++) {
 			int16_t const y = (int16_t) rd(m, src + 8 * i + 4, 2), x = (int16_t) rd(m, src + 8 * i + 6, 2);
 			wr(m, dst + 8 * i, 4, rd(m, src + 8 * i, 4));
-			wr(m, dst + 8 * i + 4, 2, placed(m, -y, 0xFFFFE84Au, CANVAS_H));
-			wr(m, dst + 8 * i + 6, 2, placed(m, -x, 0xFFFFE848u, CANVAS_W));
+			wr(m, dst + 8 * i + 4, 2, placed(m, y, 0xFFFFE84Au, CANVAS_H));
+			wr(m, dst + 8 * i + 6, 2, placed(m, x, 0xFFFFE848u, CANVAS_W));
 		}
 		break;
 	case 0x07: // directions turned by the nine-number matrix: z, y and x as 1.15, ready for the light's registers

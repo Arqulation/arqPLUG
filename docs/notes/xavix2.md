@@ -885,7 +885,7 @@ Where the core departs from MAME, and what running it showed:
   matrix for points is 8.8 with 16.16 moves.
 * **Projection.** E840 is the distance in dots, E848 and E84A the middle in half dots. C gives each point 8 bytes:
   the depth in 16.16, then y and x in half dots. 1, 2 and 3 are C in three steps (transform, divide, add the
-  middle); 2's y and x count up and left. 7 turns directions (signed 10-bit z, y, x) by
+  middle); 2's y and x count down and right (ban_naru's ground uses 2 alone). 7 turns directions (signed 10-bit z, y, x) by
   the nine-number matrix 0F uses and leaves z, y and x as three 1.15 numbers, six bytes each: ban_dbz copies them
   straight to E854, E852 and E850.
 * **Light.** E84C is the light's strength, E856 what is there without it, E850-E854 its direction. 31 is a
