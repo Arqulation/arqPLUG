@@ -567,6 +567,9 @@ How MAME draws it (marked "incomplete" in its own source):
   - Low-res: H = `0x46`; each pixel goes to columns 2X and 2X + 1.
   - Both H values are tuned per program, and one is known to be slightly off **(uncertain)**.
     MAME suspects the CRTC registers really set the position.
+- **In arqPLUG** the size field (bits 6-4) is the pixel's width less one, in quarter dots of the 512-wide line: 3 is one
+  dot, 7 two, and the baseball cartridge's 4 one and a quarter. Left and right count pixels of that width from a point
+  `0x240` quarter dots before the picture (`0x230` at 7), which is where both of MAME's values come from.
 - Colour: the pixel value indexes the 256-entry **bitmap palette** directly, with no palette
   bank. Transparent when that entry's hue field is 24-31, the same rule as the main palette.
 - Memory: with a second ROM the fetch uses the extra-region rules above. Otherwise it uses the
@@ -873,3 +876,20 @@ frame N, as with 1799 against 1800, to within the mouse pointer.
   banks, DMA and the plotter alike. The plotter writes it as 16-bit words, low byte first, with AMD's
   commands at words `0x555` and `0x2aa`, and `0x6f63` reads the byte at the plotter's address and
   moves on by 8 bits. The program polls bit 7 there. Its drawings are kept in the last sectors.
+
+## The console's motion controllers
+
+A receiver puts what it hears on port 1 bit 0. The line rests high; its fall raises I/O event 0, and the program turns
+the event off and times the bits with the timer. All of this comes from the cartridges' own receiving code and from
+trying each code. The bit lengths are what each program waits between two looks at the line, in 21.477 MHz cycles.
+
+| Controller | Bit | Frame |
+| --- | --- | --- |
+| Rackets | 7434 | Start (low), six bits high first, stop (high). 16 of the 64 values are valid. They stand for `0x10`-`0x17` (forehand) and `0xe0`-`0xe7` (backhand): bit 0 is the player, bits 1-2 the speed, and speed 0 on the `0xe0` side is the racket's button, which tosses the ball. The program wants a code twice before it takes it. |
+| Bat | 5650 | Start, a 0, then seven bits and seven bits, low first. With bits 0-2 of the first and 3-5 of the second changed over, one is the other's complement. The value's bits 0-1 are the swing's speed and bits 2-5 four buttons. |
+| Ball | 5650 | Start, a 1, then seven bits: `0x43`, `0x4a`, `0x51` or `0x58`. `0x4a` is a pitch. |
+| Golf sensor | 8455 | Two groups of ten bits, each with a low start bit, a one being a low line: where the club head is, six bits each way. The data come in pairs, one bit of each number; the pair in the middle is followed by a bit set when both are 0. Each group's parity is odd without those bits. The second group's last three bits are the sensor's four keys. A swing is the last positions it saw: past the ball in one direction for a right-hander, and the further apart they are the harder. |
+
+In arqPLUG X and Y are the usual swings (forehand and backhand, full and soft bat, full and soft club), L is the racket's
+button and the hard club, and R makes a racket's swing hard, throws the ball and swings a left-hander's club. How long a
+swing keeps sending, and the club's path across the sensor, are ours.

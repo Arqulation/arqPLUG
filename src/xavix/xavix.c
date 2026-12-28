@@ -486,6 +486,93 @@ static uint8_t sensorNoise(const struct Xavix* m) {
 	return (uint8_t) h;
 }
 
+// ---- The console's motion controllers, heard by a receiver on port 1 bit 0 ----
+
+// Each swing or throw is a short serial frame, sent again on every picture while it lasts. The line rests high; its
+// fall raises event 0, and the program then times the bits itself. X and Y are the usual swings and L and R the hard
+// ones; which each is comes from radioFrame.
+
+enum { RADIO_RACKET = 1, RADIO_BAT, RADIO_GOLF };
+
+// The pictures the club takes past the sensor on each swing: usual, soft, hard and a left-hander's
+static const uint8_t golfSwing[4] = { 6, 12, 4, 6 };
+
+// The cycles a bit lasts: what each program waits between two looks at the line, its interrupt's own time included
+static uint32_t radioBit(const struct Xavix* m) {
+	return m->radio == RADIO_RACKET ? 7434 : m->radio == RADIO_BAT ? 5650 : 8455;
+}
+
+// Put bits at the end of the line's, first bit first
+static void radioPut(struct Xavix* m, uint32_t bits, unsigned count) {
+	m->s.radioBits |= (uint64_t) bits << m->s.radioLeft;
+	m->s.radioLeft = (uint8_t) (m->s.radioLeft + count);
+}
+
+// The golf sensor's frame: where the club head is, six bits each way. Two groups of ten bits, each starting low; a
+// one is a low line. Each group's middle has a third bit that is one when the two before it are both zero, and its
+// parity is odd without those.
+static void golfFrame(struct Xavix* m, unsigned a, unsigned b) {
+#define A(n) (a >> (n) & 1)
+#define B(n) (b >> (n) & 1)
+	unsigned const odd1 = 1 ^ A(1) ^ B(1) ^ A(4) ^ B(4) ^ A(0) ^ B(0) ^ A(3) ^ B(3);
+	unsigned const odd2 = 1 ^ A(2) ^ B(2) ^ A(5) ^ B(5);
+	uint32_t const first = 1 | A(1) << 1 | B(1) << 2 | A(4) << 3 | B(4) << 4 | !(A(4) | B(4)) << 5 | A(0) << 6 | B(0) << 7 |
+	                       A(3) << 8 | B(3) << 9 | !(A(3) | B(3)) << 10 | odd1 << 11;
+	uint32_t const second = 1 | A(2) << 1 | B(2) << 2 | A(5) << 3 | B(5) << 4 | !(A(5) | B(5)) << 5 | odd2 << 6;
+#undef A
+#undef B
+	radioPut(m, ~first & 0xFFF, 12);
+	radioPut(m, 1, 1);
+	radioPut(m, ~second & 0x3FF, 10);
+	radioPut(m, 3, 2);
+}
+
+// What this picture's part of a swing sends
+static void radioFrame(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	if (m->radio == RADIO_RACKET) {
+		// The first player's codes: a forehand and a backhand, both harder with R held, and the racket's button, which tosses the ball
+		static const uint8_t codes[5] = { 0x25, 0x1B, 0x34, 0x16, 0x0A };
+		uint32_t bits = 1u << 7;
+		for (unsigned n = 0; n < 6; n++) {
+			bits |= (uint32_t) (codes[s->swing] >> (5 - n) & 1) << (n + 1);
+		}
+		radioPut(m, bits, 8);
+	} else if (m->radio == RADIO_BAT) {
+		if (s->swing >= 2) {
+			radioPut(m, (s->swing == 2 ? 0x51u : 0x4Au) << 2 | 2, 9);   // the ball: its two pitches
+		} else {
+			// The bat: its speed and the same upside down, with three bits of each changed over
+			unsigned const speed = s->swing ? 1 : 3, other = speed ^ 0x7F;
+			radioPut(m, ((other & 0x47) | (speed & 7) << 3) << 2 | ((speed & 0x78) | (other >> 3 & 7)) << 9, 16);
+		}
+	} else {
+		unsigned const all = golfSwing[s->swing & 3], at = all - s->swingLeft;
+		unsigned const way = 4 + at * 56 / (all - 1);
+		golfFrame(m, 32, s->swing == 3 ? way : 64 - way);
+	}
+	radioPut(m, 1, 1);
+}
+
+static void radioSwing(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	static const uint16_t keys[4] = { 0x40, 0x80, 0x100, 0x200 };
+	for (unsigned n = 0; n < (m->radio == RADIO_RACKET ? 3 : 4) && !s->swingLeft; n++) {
+		if (m->buttons & ~s->swingKeys & keys[n]) {
+			s->swing = (uint8_t) (m->radio == RADIO_RACKET && n < 2 && (m->buttons & 0x200) ? n + 3 : n);
+			s->swingLeft = m->radio == RADIO_GOLF ? golfSwing[n] : 8;
+		}
+	}
+	s->swingKeys = (uint16_t) m->buttons;
+	if (s->swingLeft && !s->radioLeft) {
+		s->radioBits = 0;
+		s->radioClock = 0;
+		radioPut(m, 1, 1);
+		radioFrame(m);
+		s->swingLeft--;
+	}
+}
+
 static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	const struct PlugPorts* const p = m->ports;
 	uint8_t v = (uint8_t) p->idle[port];
@@ -496,6 +583,9 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	}
 	if (port == 1 && m->eeprom) {
 		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
+	}
+	if (port == 1 && m->radio) {
+		v = (uint8_t) ((v & ~1) | (m->s.radioLeft ? m->s.radioBits & 1 : 1));
 	}
 	if (port == 0 && m->console0) {
 		v = (uint8_t) ((v & ~1) | !consoleKey(m));
@@ -1142,7 +1232,11 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 		s->xioOut[a & 3] = v;
 		xioLines(m);
 		break;
-	case 0x7A80: s->eventEnable = v; updateIrq(m); break;
+	case 0x7A80:
+		s->eventEnable = v;
+		s->eventStatus &= v;   // one turned off is dropped: a program doesn't acknowledge it otherwise
+		updateIrq(m);
+		break;
 	case 0x7A81: s->eventStatus &= (uint8_t) ~v; updateIrq(m); break;
 	case 0x7B10: case 0x7B11: s->penMoved[a & 1] = 0; break;
 	case 0x7B81:
@@ -1869,6 +1963,7 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 		if (plugNameCrc(console[n], strlen(console[n])) == set) {
 			cartridge = true;
 			m->console0 = n < 5;
+			m->radio = n < 2 ? RADIO_RACKET : n < 4 ? RADIO_BAT : n == 5 || n == 6 ? RADIO_GOLF : 0;
 		}
 	}
 	if (machine == plugNameCrc("superxavix_i2c_jmat_24c64", 25)) {
@@ -1981,6 +2076,21 @@ static void timerRun(struct Xavix* m, unsigned cycles) {
 	}
 }
 
+static void radioRun(struct Xavix* m, unsigned cycles) {
+	struct XavState* const s = &m->s;
+	if (!s->radioLeft || (s->radioClock += cycles) < radioBit(m)) {
+		return;
+	}
+	s->radioClock -= radioBit(m);
+	bool const was = s->radioBits & 1;
+	s->radioBits >>= 1;
+	bool const is = --s->radioLeft ? s->radioBits & 1 : true;
+	if (was && !is) {
+		s->eventStatus |= s->eventEnable & 1;
+		updateIrq(m);
+	}
+}
+
 size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t most) {
 	struct XavState* const s = &m->s;
 	m->picture = picture;
@@ -1999,6 +2109,9 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 			int const step = m->stick[i] * 48 / 32767, at = s->penMoved[i] + (i ? -step : step);
 			s->penMoved[i] = (int8_t) (at < -127 ? -127 : at > 127 ? 127 : at);
 		}
+	}
+	if (m->radio) {
+		radioSwing(m);
 	}
 	uint32_t const lineCycles = (uint32_t) (clock / fps / XAV_LINES + 0.5);
 	for (unsigned line = 0; line < XAV_LINES; line++) {
@@ -2023,6 +2136,7 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 			done += cycles;
 			s->clock += cycles;
 			timerRun(m, cycles);
+			radioRun(m, cycles);
 			soundUntil(m, cycles);
 		}
 		if (line >= XAV_FIRST_LINE && line < XAV_FIRST_LINE + XAV_HEIGHT) {
@@ -2044,6 +2158,9 @@ void xavLoaded(struct Xavix* m) {
 	s->cpu.jammed = s->cpu.jammed != 0;
 	s->highXUsed = s->highXUsed != 0;
 	s->timerRunning = s->timerRunning != 0;
+	s->swing = (uint8_t) (s->swing < 5 ? s->swing : 0);
+	s->radioLeft &= 63;
+	s->swingLeft &= 15;
 	for (unsigned v = 0; v < 16; v++) {
 		s->voice[v].on = s->voice[v].on != 0;
 		s->voice[v].mode &= 3;

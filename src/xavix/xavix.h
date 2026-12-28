@@ -100,6 +100,11 @@ struct XavState {
 	uint8_t flashStep, flashCommand; // the drawing board's flash: how far a command is in, and the one set up
 	int8_t penMoved[2];               // the drawing board's pen: how far it moved since the program last cleared the axes
 	uint8_t matBit;                   // the mat's register: the bit on its data line
+	uint8_t radioLeft;                // the motion controllers' receiver: the bits still to come of what it is putting on its line
+	uint8_t swingLeft, swing;         // the frames a swing still has to go, and which it is
+	uint16_t swingKeys;               // last frame's buttons
+	uint32_t radioClock;              // cycles into the bit on the line
+	uint64_t radioBits;               // those bits, lowest first; the line rests high
 	uint8_t romBank;        // the PC-style boards: extra port 2 bit 2 turns 5-6 MB onto the ROM's 7-8 MB
 	uint8_t pltMode, pltHas, pltByte; // the plotter: pixels per write less one, and the byte it is filling
 	uint32_t pltAddress;    // the plotter's bit address
@@ -152,6 +157,7 @@ struct Xavix {
 	bool fourKeys;   // four buttons on extra port 0's bits 0 to 3
 	bool mat;        // a mat's 40-bit register on extra port 2: bit 4 selects it, 3 is its clock, 5 its data
 	bool console0;   // the console cartridges that read those buttons on port 0 instead: bit 1 selects, 2 is the clock, 0 the data
+	uint8_t radio;     // whose controllers its receiver on port 1 bit 0 hears: 1 rackets, 2 bat and ball, 3 the golf sensor
 	uint8_t stepBoard; // the number of the step sensor plugged into it, 1 (four pads) or 2 (six), whose pads follow the keys
 	bool romWindow;             // 5-6 MB is a window extra port 2 can move
 	uint8_t mouseRest[4];       // what 0x7B00, 0x7B01, 0x7B10 and 0x7B11 read with the mouse still
