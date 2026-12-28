@@ -877,13 +877,21 @@ Where the core departs from MAME, and what running it showed:
   middle); 2's y and x count up and left. 7 is 1 without the matrix's moves.
 * **Light.** E84C is the light's strength, E856 what is there without it, E850-E854 its direction. 31 is a
   colour's full brightness: this scale is a reading of the numbers, not checked against a real unit.
-* **Depth.** Both lists share one depth. A list 0 entry's 12 bits cover distances up to 128, and a sprite's 7 or 8
+* **See-through colours.** Bit 15 lets what's behind through. The lowest bits of blue (4), green (2) and red (1) say
+  how many sevenths; the rest of the colour is added. 8421 is nothing at all. From domfitad's own fade code at
+  0187aa-01890e, which makes these colours, and its palettes at 907aaa, which hold each flag both ways.
+* **Writes to the ROM read back.** domfitad stores a palette's address into a record in the ROM (02170b) and
+  fetches it at 021743. Without that its flags take the wrong colours. A cache would do it; ours keeps 16 bytes.
+* **Depth.** Both lists share one depth, so they're drawn together from the back. A list 0 entry's 12 bits cover distances up to 128, and a sprite's 7 or 8
   are their top bits.
 * **mfhr sets N and Z:** each set's angle code branches on a remainder right after fetching it.
 * **Textured entries.** First colour: bits 0-7 the second corner's weight, 10-14 the light. Second: the pixels'
   place, as a sprite's bank (10-15) and offset in 32 bytes (0-9). Third: bits 0-5 the size's number, 7-14 the
   third corner's weight. Weights have six bits of fraction and hold the perspective.
 * **Textures** are two triangles, each folded to half its height: the part past the middle line is turned round
-  beside the rest. A 64-bit word is a block of 8 x 4 dots at 2 bits. The blocks at other depths are inferred.
+  beside the rest. With the entry's bit 125 set, a 64-bit word is a block of 8 x 4 dots at 2 bits; the blocks at
+  other depths are inferred. With it clear, as in epo_ssk2, the lines are plain and 1, 2, 4, 8... bytes long.
+* **E859 bit 5** must read 0 when the unit is done: epo_ssk2 waits for it after writing 20 there.
+* **epo_ssk2, epo_sskj and epo_dtcj** have the 24C08 on pins 16 (data) and 17 (clock).
 * **Pins.** epo_dabj, epo_dab2j and epo_pabj have a letter pad on pins 0-12, a key joining two pins; the program
   drives one at a time. The buttons found are in setKeys in src/xavix2/xavix2.c.

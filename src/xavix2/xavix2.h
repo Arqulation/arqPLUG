@@ -43,21 +43,23 @@ struct X2State {
 	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
 	uint32_t frameRest;          // the part-cycles carried between frames, in parts of a second's frames
 	uint16_t active, enable, nmi; // the interrupt controller's levels
-	struct I2cMem eeprom;        // the Bandai boards' 24C08
+	uint32_t romAt[16];          // where the last bytes written to the ROM went, 0 for none
+	uint8_t romByte[16], romNext;
+	struct I2cMem eeprom;        // the Bandai boards' 24C08, and the Epoch sports sets'
 	struct I2cMem64 eeprom64;    // the fitness cartridges' 24C64
 };
 
 struct X2 {
 	struct X2State s;
 	uint8_t* rom;    // 16 MB, the set's ROM from offset 0, zeros after it
-	uint8_t board;   // 0 plain, 1 the Bandai boards, 2 the fitness cartridges
+	uint8_t board;   // 0 plain, 1 the Bandai boards, 2 the fitness cartridges, 3 the Epoch sports sets
 	uint8_t sdaPin, sclPin;
 	const struct X2Keys* keys; // the set's own buttons, NULL for the board's list
 	uint16_t buttons;
 	unsigned width, height;              // the picture's size, as last shown
 	uint32_t screen[X2_MAX_WIDTH * X2_MAX_HEIGHT]; // the visible part, cleared each vblank, so not kept
-	uint16_t depth[X2_MAX_WIDTH * X2_MAX_HEIGHT];  // each dot's depth, 12 bits, the same way
-	uint32_t order[0x10000];             // a draw list's sort keys
+	uint32_t order[0x20000];             // the draw lists' sort keys
+	uint8_t lists;                       // which lists wait to be drawn, none between frames
 	bool debug;                          // print the debug port's text to stderr (XAVIX2_DEBUG set)
 };
 
