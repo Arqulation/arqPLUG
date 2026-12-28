@@ -909,6 +909,21 @@ Where the core departs from MAME, and what running it showed:
 * **Pins.** epo_dabj, epo_dab2j and epo_pabj have a letter pad on pins 0-12, a key joining two pins; the program
   drives one at a time. The buttons found are in setKeys in src/xavix2/xavix2.c.
 
+### The wireless controllers (epo_dtcj, epo_ssk2, epo_sskj)
+
+* An infrared receiver on pin 7, high at rest. E268 bit 3 lets its edges interrupt on level 2, E269 bit 3 picks the
+  falling one, and writing 8 to E26A acknowledges. epo_ssk2 only turns E269's bit round, which must do the same.
+* A cell is about 40000 cycles (406 us), from the times epo_dtcj and epo_sskj sample at and the lengths epo_ssk2 takes.
+* **Six inputs** (epo_ssk2, epo_sskj): low for two and a half cells, then 14 cells: 1, /b0, /b1, b1 and (b0 or b2), /b2,
+  /b3, /b4, b4 and (b3 or b5), /b5, b0^b2^b5, /(b0^b3^b4), b1^b2^b4^b5, /(b1^b3^b4^b5), 1. b0 and b1 are the bar
+  being shaken, b2 its right grip (down in the menus), b3 its left (up). b4 and b5 aren't known.
+* **Four inputs** (epo_dtcj): low for a cell, high for two and a half, then 12 cells: 0, /b0, b0 and b1, /b1, /b2,
+  b2 and b3, /b3, b0^b2, /(b0^b3), b1^b2, /(b1^b3), 1. The inputs are leaning forward, back, left and right; holding
+  forward chooses in the menus.
+* How often a real controller repeats its code isn't known. Once a picture is enough for all three.
+* **Timers.** E214 and E21C count up through the period. Writing the control with bits 0 and 1 set starts the period
+  afresh.
+
 ### The hands' sensor (ban_naru, ban_bldj, ban_dbz, ban_db2j)
 
 Each picture the program sets E235 bit 2, writes 2 to E241 and pulses pins 6 and 16. The chip records the sensor's

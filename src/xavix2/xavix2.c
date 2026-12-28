@@ -14,10 +14,10 @@
 enum { F_Z = 1, F_N = 2, F_C = 4, F_V = 8, F_I = 16 };
 
 // The interrupt levels the board raises
-enum { IRQ_TIMER2 = 5, IRQ_MATHS = 6, IRQ_VBLANK = 7, IRQ_SENSOR = 8, IRQ_TIMER = 10, IRQ_DMA = 12 };
+enum { IRQ_EDGE = 2, IRQ_TIMER2 = 5, IRQ_MATHS = 6, IRQ_VBLANK = 7, IRQ_SENSOR = 8, IRQ_TIMER = 10, IRQ_DMA = 12 };
 
 // The two timers: periods at 0xFFFFE210 and E218, controls at E220 and E221, whose bit 0 runs the timer,
-// bit 1 acknowledges it, bit 2 lets it interrupt and bit 3 makes the interrupt acknowledge itself
+// bit 1 acknowledges it and starts its period afresh, bit 2 lets it interrupt and bit 3 makes the interrupt acknowledge itself
 // The capture's 128 samples at E232's 42 cycles by eight, just inside the 50000 the sets wait
 enum { SENSOR_TIME = 128 * 42 * 8 };
 
@@ -182,11 +182,15 @@ static void pioLines(struct X2* m) {
 }
 
 // The sets whose buttons are known, each found by pressing its pins one by one at its menus
+enum { GRIP_NONE, GRIP_4, GRIP_6 };
+
 struct X2Keys {
 	const char* set;
 	bool eeprom; // it has the Bandai boards' EEPROM, on pins 16 and 17
 	bool hands;  // the sensor watches the player's hands
 	struct { uint16_t button; uint8_t pin; } key[8];
+	uint8_t grip;        // the wireless controller: how many inputs its code carries
+	uint16_t inputs[6];  // its buttons, lowest first
 };
 
 static const struct X2Keys setKeys[] = {
@@ -196,11 +200,14 @@ static const struct X2Keys setKeys[] = {
 	{"ban_naru", false, true, {{0, 0}}},
 	{"epo_dab2j", false, false, {{PLUG_A, 12}, {PLUG_B, 13}, {PLUG_X, 16}, {PLUG_START, 17}, {PLUG_Y, 18}, {PLUG_LEFT, 19}, {PLUG_RIGHT, 20}}},
 	{"epo_dabj", false, false, {{PLUG_A, 13}, {PLUG_B, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}}},
-	{"epo_dtcj", true, false, {{PLUG_A, 14}}},
+	{"epo_dtcj", true, false, {{PLUG_A, 14}}, GRIP_4, {PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT}},
 	{"epo_pabj", false, false, {{PLUG_A, 13}, {PLUG_START, 14}, {PLUG_RIGHT, 15}, {PLUG_LEFT, 16}, {PLUG_B, 17}, {PLUG_X, 18}}},
-	{"epo_ssk2", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}},
-	{"epo_sskj", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}},
+	{"epo_ssk2", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}, GRIP_6, {PLUG_X, PLUG_Y, PLUG_DOWN, PLUG_UP, PLUG_LEFT, PLUG_RIGHT}},
+	{"epo_sskj", true, false, {{PLUG_A, 14}, {PLUG_B, 15}}, GRIP_6, {PLUG_X, PLUG_Y, PLUG_DOWN, PLUG_UP, PLUG_LEFT, PLUG_RIGHT}},
 };
+
+// The infrared receiver's pin, and the length of a cell of its signal: 406 us, from the times the programs sample at
+enum { GRIP_PIN = 7, GRIP_CELL = 40000 };
 
 // What the input pins read: the pad's buttons where the board's port list puts them, active high
 static uint32_t inputs(const struct X2* m) {
@@ -227,11 +234,61 @@ static uint32_t inputs(const struct X2* m) {
 			in |= (b & pad[i]) ? 1u << i : 0;
 		}
 	}
+	if (m->keys && m->keys->grip) {
+		in = (in & ~(1u << GRIP_PIN)) | (uint32_t) m->s.gripLine << GRIP_PIN;
+	}
 	if (m->board) {
 		in &= ~(1u << m->sdaPin | 1u << m->sclPin);
 		in |= (uint32_t) eepromOut(m) << m->sdaPin;
 	}
 	return in;
+}
+
+// ---- The wireless controllers ----
+
+// A code is a run of cells: the inputs upside down, a filler where three in a row could be alike, and checks.
+// Worked out from the codes the programs accept: epo_sskj lists 64, epo_ssk2 takes the same by their pulses'
+// lengths, and epo_dtcj lists 16 of the shorter kind
+static uint16_t gripCode(const struct X2* m) {
+	unsigned b[6], n = 0;
+	uint16_t cells = 0;
+	for (unsigned i = 0; i < 6; i++) {
+		b[i] = (m->buttons & m->keys->inputs[i]) != 0;
+	}
+	if (m->keys->grip == GRIP_6) {
+		unsigned const c[] = { 1, !b[0], !b[1], b[1] & (b[0] | b[2]), !b[2], !b[3], !b[4], b[4] & (b[3] | b[5]), !b[5],
+			b[0] ^ b[2] ^ b[5], 1 ^ b[0] ^ b[3] ^ b[4], b[1] ^ b[2] ^ b[4] ^ b[5], 1 ^ b[1] ^ b[3] ^ b[4] ^ b[5], 1 };
+		for (; n < sizeof c / sizeof *c; n++) {
+			cells |= (uint16_t) (c[n] << n);
+		}
+	} else {
+		unsigned const c[] = { 1, 0, !b[0], b[0] & b[1], !b[1], !b[2], b[2] & b[3], !b[3],
+			b[0] ^ b[2], 1 ^ b[0] ^ b[3], b[1] ^ b[2], 1 ^ b[1] ^ b[3], 1 };
+		for (; n < sizeof c / sizeof *c; n++) {
+			cells |= (uint16_t) (c[n] << n);
+		}
+	}
+	return cells;
+}
+
+// The next change: the line falls to start, then come the cells, then it rests high. The long code's start is two
+// and a half cells low; the short one's is one low, with its first cell two and a half long. A falling edge
+// interrupts while E268's bit 3 is set, or a rising one with E269's clear
+static void gripRun(struct X2* m) {
+	struct X2State* const s = &m->s;
+	bool const six = m->keys->grip == GRIP_6;
+	unsigned const count = six ? 14 : 13, at = s->gripStep++;
+	uint8_t const was = s->gripLine;
+	if (!at) {
+		s->gripCells = gripCode(m);
+		s->gripLine = 0;
+	} else {
+		s->gripLine = at > count ? 1 : s->gripCells >> (at - 1) & 1;
+	}
+	s->gripAt = at > count ? 0 : s->gripAt + (at == (six ? 0 : 1) ? GRIP_CELL * 5 / 2 : GRIP_CELL);
+	if (was != s->gripLine && (s->io[0x268] & 8) && s->gripLine != (s->io[0x269] >> 3 & 1)) {
+		irqRaise(m, IRQ_EDGE);
+	}
 }
 
 // ---- The hands' sensor ----
@@ -475,7 +532,8 @@ static uint16_t texel(struct X2* m, const struct Texture* t, unsigned x, unsigne
 static uint16_t textured(struct X2* m, const struct Texture* t, const int e[3], uint32_t w1, uint32_t w2,
 		unsigned lit) {
 	int64_t const a = (int64_t) e[1] * w1, b = (int64_t) e[2] * w2, sum = (int64_t) e[0] * 64 + a + b;
-	unsigned x = (unsigned) (a * t->w / sum), y = (unsigned) (b * t->h / sum);
+	// Corners far enough off weigh nothing, and then the edge between them has no sum
+	unsigned x = sum ? (unsigned) (a * t->w / sum) : 0, y = sum ? (unsigned) (b * t->h / sum) : 0;
 	x = x < t->w ? x : t->w - 1;
 	y = y < t->h ? y : t->h - 1;
 	uint16_t const c = texel(m, t, x, y);
@@ -845,6 +903,14 @@ static uint8_t ioRead(struct X2* m, uint32_t a) {
 		uint32_t const v = (inputs(m) & ~out) | (io32(m, 0xFFFFE208u) & out);
 		return (uint8_t) (v >> 8 * (a & 3));
 	}
+	// How far into its period a timer is
+	case 0xFFFFE214u: case 0xFFFFE215u: case 0xFFFFE216u: case 0xFFFFE217u:
+	case 0xFFFFE21Cu: case 0xFFFFE21Du: case 0xFFFFE21Eu: case 0xFFFFE21Fu: {
+		unsigned const t = a >> 3 & 1;
+		uint64_t const left = m->s.timerAt[t] > m->s.clock ? m->s.timerAt[t] - m->s.clock : 0;
+		uint32_t const period = io32(m, 0xFFFFE210u + 8 * t);
+		return m->s.timerAt[t] && left < period ? (uint8_t) ((period - (uint32_t) left) >> 8 * (a & 3)) : 0;
+	}
 	case 0xFFFFE238u: return 0;
 	// The capture's place comes back to where it began
 	case 0xFFFFE24Au: case 0xFFFFE24Bu: return m->s.io[a - 0xFFFFE000u - 6];
@@ -915,7 +981,7 @@ static void timerWritten(struct X2* m, unsigned t) {
 	}
 	if (!(c & 1) || !period) {
 		s->timerAt[t] = 0;
-	} else if (!s->timerAt[t]) {
+	} else if (!s->timerAt[t] || (c & 2)) {
 		s->timerAt[t] = s->clock + period;
 	}
 }
@@ -936,8 +1002,8 @@ static void timersRun(struct X2* m) {
 // When the next timer or DMA is due, or the frame's end
 static uint64_t nextEvent(const struct X2State* s, uint64_t end) {
 	uint64_t at = end;
-	uint64_t const due[] = { s->dmaAt, s->sensorAt, s->timerAt[0], s->timerAt[1] };
-	for (unsigned i = 0; i < 4; i++) {
+	uint64_t const due[] = { s->dmaAt, s->sensorAt, s->timerAt[0], s->timerAt[1], s->gripAt };
+	for (unsigned i = 0; i < sizeof due / sizeof *due; i++) {
 		at = due[i] && due[i] < at ? due[i] : at;
 	}
 	return at;
@@ -1115,6 +1181,10 @@ static void ioWritten(struct X2* m, uint32_t a, unsigned size, uint32_t v) {
 	}
 	if (a < 0xFFFFE20Cu && a + size > 0xFFFFE200u) {
 		pioLines(m);
+	}
+	// The receiver's edge is acknowledged at E26A; epo_ssk2 only turns the edge round
+	if ((touches(a, size, 0xFFFFE26Au) && (s->io[0x26A] & 8)) || touches(a, size, 0xFFFFE269u)) {
+		s->active &= (uint16_t) ~(1u << IRQ_EDGE);
 	}
 	if (touches(a, size, 0xFFFFE238u) && m->debug) {
 		uint8_t const c = s->io[0x238];
@@ -1514,7 +1584,8 @@ void x2Reset(struct X2* m) {
 	s->io[0x60E] = s->io[0x60F] = 0;
 	memset(s->voice, 0, sizeof s->voice);
 	s->active = 0;
-	s->sensorAt = 0;
+	s->sensorAt = s->gripAt = 0;
+	s->gripLine = 1;
 	s->handX = s->handY = 32 * 256;
 	s->handShown = s->swing = s->push = 0;
 	s->dmaAt = s->timerAt[0] = s->timerAt[1] = 0;
@@ -1546,6 +1617,10 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 	if (x2Hands(m)) {
 		handsRun(m);
 	}
+	if (m->keys && m->keys->grip && !s->gripAt) {
+		s->gripStep = 0;
+		s->gripAt = s->clock + GRIP_CELL; // once a picture: how often a real one repeats isn't known
+	}
 	m->sound = sound;
 	m->soundDone = 0;
 	m->soundFrames = X2_SOUND_RATE / rate < max ? X2_SOUND_RATE / rate : (uint32_t) max;
@@ -1559,6 +1634,9 @@ size_t x2RunFrame(struct X2* m, uint32_t* picture, int16_t* sound, size_t max) {
 		}
 		if (s->sensorAt && s->clock >= s->sensorAt) {
 			sensorDone(m);
+		}
+		if (s->gripAt && s->clock >= s->gripAt) {
+			gripRun(m);
 		}
 		timersRun(m);
 		if (c->wait) {

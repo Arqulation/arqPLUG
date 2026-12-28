@@ -55,6 +55,9 @@ struct X2State {
 	int16_t handX, handY;        // the pad's hand, in 256ths of the sensor's dots
 	uint8_t handShown, swing, swingWay, push; // pictures left in view; how far a swing or a push has gone
 	uint16_t handKeys;           // the buttons at the last picture
+	uint64_t gripAt;             // when the grip's signal changes next, 0 while it says nothing
+	uint16_t gripCells;          // what it is sending, first level lowest
+	uint8_t gripStep, gripLine;  // how far it has got; the receiver's line, 1 at rest
 	uint64_t timerAt[2];         // when each timer is due, 0 while stopped
 	uint32_t frameRest;          // the part-cycles carried between frames, in parts of a second's frames
 	uint16_t active, enable, nmi; // the interrupt controller's levels
