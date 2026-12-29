@@ -1258,7 +1258,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 		m->nandPage = 4096;
 		m->nandSpare = 128;
 	}
-	m->cortex = nand && nandSize > 0x1000 && !memcmp(nand, "NAND\x12\x05", 6);
+	m->cortex = nand && cmFirstStage(m) != 0;
 	if (nand) {
 		m->nandPoolSize = GPARM_NAND_POOL * 64 * (m->nandPage + m->nandSpare);
 		m->nandPool = malloc(m->nandPoolSize);
@@ -1364,17 +1364,10 @@ void gpArmReset(struct GpArm* m) {
 		}
 	}
 	if (m->cortex) {
-		// The later header: at 0x10 the pages of the first stage, which is at the first block to begin with a Cortex-M's
-		// vectors: a stack and handlers in SDRAM, the handlers' addresses odd
-		unsigned const stride = m->nandPage + m->nandSpare, count = m->nand[0x10] | m->nand[0x11] << 8;
-		for (unsigned b = 1; b < 64 && (size_t) (b + 1) * 64 * stride <= m->nandSize; b++) {
-			uint8_t const* const p = m->nand + (size_t) b * 64 * stride;
-			if (p[3] || (p[0] & 3) || !p[2] || !(p[4] & 1) || p[7] || !(p[8] & 1) || p[11] || !(p[12] & 1) || p[15] || p[6] != p[10]) continue;
-			start = (uint32_t) p[6] << 16;
-			for (unsigned pg = 0; pg < count && pg < 512; pg++) memcpy(m->sdram + start + pg * m->nandPage, nandPageRead(m, b * 64 + pg), m->nandPage);
-			if (m->debug) fprintf(stderr, "gp: nand first stage at block %u, %u pages to %08x\n", b, count, start);
-			break;
-		}
+		unsigned const stride = m->nandPage + m->nandSpare, count = m->nand[0x10] | m->nand[0x11] << 8, b = cmFirstStage(m);
+		start = (uint32_t) m->nand[(size_t) b * 64 * stride + 6] << 16;
+		for (unsigned pg = 0; pg < count && pg < 512; pg++) memcpy(m->sdram + start + pg * m->nandPage, nandPageRead(m, b * 64 + pg), m->nandPage);
+		if (m->debug) fprintf(stderr, "gp: nand first stage at block %u, %u pages to %08x\n", b, count, start);
 		cmReset(m, start);
 		cmTv(m);
 		*regAt(m, 0xD0200194) = GPARM_SDRAM - 0x100;   // (where isn't known: the program puts back what was there)

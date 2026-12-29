@@ -149,7 +149,8 @@ A Cortex-M4 with its floating point unit in place of the ARM9, most of the same 
 There's no documentation for the chip here: all of this is from the two programs.
 
 - Interrupts go through the Cortex's own controller. The clock settings are written through a port of their own.
-- The first stage is at NAND block 16 and goes to `0x800000`.
+- The first stage is at NAND block 8 or 16 and goes to `0xC30000` or `0x800000`, by the address in its own vectors.
+  Those vectors are how the chip is told apart: ARM9 boards have the same boot header.
 - `leapland`'s flash has 12 correctable errors for each 516 bytes, in 20 bytes of parity with the last 4 bits unused.
   The dump has flipped bits, and one of them cuts a resource list short.
 - The pad is wireless. The receiver's register `0x50` gives 12-byte packets: the length, the pad's ID (`41 52 51 31`),

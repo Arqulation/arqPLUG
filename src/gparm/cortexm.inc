@@ -1193,6 +1193,19 @@ static __attribute__((noinline)) void cmRun(struct GpArm* m, unsigned n) {
 	m->steps += n;
 }
 
+// The block of the first stage, 0 if there's none and so no Cortex-M: the first to begin with its vectors, a stack and
+// handlers in SDRAM, the handlers' addresses odd. The header (its pages at 0x10) doesn't tell: ARM9 boards have the same
+static unsigned cmFirstStage(const struct GpArm* m) {
+	size_t const stride = m->nandPage + m->nandSpare;
+	if (m->nandSize < 64 * stride || memcmp(m->nand, "NAND\x12\x05", 6)) return 0;
+	unsigned const pages = m->nand[0x10] | m->nand[0x11] << 8;
+	for (unsigned b = 1; b < 64 && (size_t) (b * 64 + pages) * stride <= m->nandSize; b++) {
+		uint8_t const* const p = m->nand + b * 64 * stride;
+		if (!p[3] && !(p[0] & 3) && p[2] && (p[4] & 1) && !p[7] && (p[8] & 1) && !p[11] && (p[12] & 1) && !p[15] && p[6] == p[10]) return b;
+	}
+	return 0;
+}
+
 static void cmReset(struct GpArm* m, uint32_t vectors) {
 	m->s.cm.fpContext = 0xC0000000;
 	memset(&m->s.cm, 0, sizeof m->s.cm);
