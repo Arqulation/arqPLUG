@@ -1158,9 +1158,11 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 		m->nandPage = 4096;
 		m->nandSpare = 256;
 	}
-	// or 4096 with 128, on a board with the older boot header
-	m->oldNand = nand && nandSize > 0x1000 && !memcmp(nand, "PGandnandn", 10) && nand[0x203] == 0xE5;
-	if (m->oldNand && nandSize % 4224 == 0) {
+	// or 4096 with 128, on a board with the older boot header. Chips with 2048 and 64 have that too, and their sizes divide
+	// by 4224 as well, but the header's copy is three pages on
+	m->oldNand = nand && nandSize > 0x4000 && nandSize % 4224 == 0 && !memcmp(nand, "PGandnandn", 10) && nand[0x203] == 0xE5 &&
+	             memcmp(nand + 3 * 2112, "PGandnandn", 10);
+	if (m->oldNand) {
 		m->nandPage = 4096;
 		m->nandSpare = 128;
 	}
