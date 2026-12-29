@@ -323,15 +323,30 @@ bool plugGameLoad(struct PlugGame* g, const char* path) {
 			if (s->flags & PLUG_ROM_NODUMP) {
 				break;
 			}
+			// A file that is all of its region becomes the region: the largest is over 2 GB, too much to hold twice
+			bool const whole = !(s->flags & ~(unsigned) PLUG_ROM_BADDUMP) && !s->skip && !s->offset && s->length == region->size &&
+			                   s->fileSize == region->size && (i + 1 == g->set->count || s[1].op == PLUG_STEP_REGION);
+			if (whole) {
+				free(region->data);
+				region->data = NULL;
+			}
 			for (int z = 0; z < 2 && !file; z++) {
 				int const at = archives[z].count ? archiveFind(&archives[z], s->crc, s->fileSize) : -1;
 				file = at >= 0 ? archiveRead(&archives[z], at) : NULL;
 			}
 			if (!file) {
 				missing++;
+				if (whole) {
+					region->size = 0;
+				}
 				break;
 			}
 			g->badDumps += (s->flags & PLUG_ROM_BADDUMP) != 0;
+			if (whole) {
+				region->data = file;
+				file = NULL;
+				break;
+			}
 			fileSize = s->fileSize;
 			spread(region, s, file, 0, fileSize);
 			position = s->length;
