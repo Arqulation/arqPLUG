@@ -16,6 +16,7 @@
 #include "monkey/monkey.h"
 #include "titan/titan.h"
 #include "gparm/gparm.h"
+#include "w90/w90.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -341,6 +342,16 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		p->keyboard = true;
 		p->fps = 60.0;
+	} else if (p->family == PLUG_FAMILY_GPARM && p->game.set->name == plugNameCrc("kidizmb", 7)) {   // listed there, but another chip
+		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
+		p->w90 = malloc(sizeof *p->w90);
+		if (!p->w90 || !w90Init(p->w90, nand->data, nand->size)) {
+			bool const none = !p->w90;
+			free(p->w90);
+			p->w90 = NULL;
+			return loadFail(p, none ? "out of memory" : "the set has no program ROM");
+		}
+		p->fps = 60.0;
 	} else if (p->family == PLUG_FAMILY_GPARM) {
 		struct PlugRegionData const* const spi = &p->game.region[PLUG_R_SPI];
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
@@ -414,6 +425,8 @@ void plugUnload(struct Plug* p) {
 	if (p->titan) titanFree(p->titan);
 	free(p->titan);
 	p->titan = NULL;
+	free(p->w90);
+	p->w90 = NULL;
 	free(p->trk);
 	p->trk = NULL;
 	if (p->gparm) {
@@ -456,6 +469,11 @@ void plugReset(struct Plug* p) {
 	}
 	if (p->trk) {
 		trkReset(p->trk);
+	}
+	if (p->w90) {
+		w90Reset(p->w90);
+		p->width = W90_WIDTH;
+		p->height = W90_HEIGHT;
 	}
 	if (p->gparm) {
 		gpArmReset(p->gparm);
@@ -561,6 +579,14 @@ void plugRunFrame(struct Plug* p) {
 		p->soundFrames = s29RunFrame(p->s29, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->s29->width;
 		p->height = p->s29->height;
+		p->frame++;
+		return;
+	}
+	if (p->w90) {
+		w90Buttons(p->w90, p->buttons);
+		p->soundFrames = w90RunFrame(p->w90, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->width = W90_WIDTH;
+		p->height = W90_HEIGHT;
 		p->frame++;
 		return;
 	}
@@ -687,6 +713,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = p->s29->ramSize;
 		return p->s29->ram;
 	}
+	if (p->w90 && which != PLUG_MEMORY_SAVE) {
+		*size = W90_SDRAM;
+		return p->w90->s.sdram;
+	}
 	if (p->monkey && which != PLUG_MEMORY_SAVE) {
 		*size = p->monkey->sdramSize;
 		return p->monkey->sdram;
@@ -730,7 +760,7 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
 	       (p->trk ? sizeof p->trk->s : 0) + (p->monkey ? sizeof p->monkey->s + p->monkey->sdramSize + MONKEY_VRAM : 0) +
-	       (p->titan ? sizeof p->titan->s + p->titan->sdramSize : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
+	       (p->w90 ? sizeof p->w90->s : 0) + (p->titan ? sizeof p->titan->s + p->titan->sdramSize : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
 	                                                                    + (p->gparm->card ? sizeof *p->gparm->card : 0) : 0);
 }
 
@@ -801,6 +831,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	if (p->trk) {
 		memcpy(data + STATE_SIZE, &p->trk->s, sizeof p->trk->s);
 	}
+	if (p->w90) {   // its flash as well, as written
+		memcpy(data + STATE_SIZE, &p->w90->s, sizeof p->w90->s);
+	}
 	if (p->gparm) {   // the flash too: these programs write their saves to it
 		memcpy(data + STATE_SIZE, &p->gparm->s, sizeof p->gparm->s);
 		memcpy(data + STATE_SIZE + sizeof p->gparm->s, p->gparm->sdram, GPARM_SDRAM);
@@ -860,6 +893,9 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	if (p->x2) {
 		memcpy(&p->x2->s, data + STATE_SIZE, sizeof p->x2->s);
 		x2Loaded(p->x2);
+	}
+	if (p->w90) {
+		memcpy(&p->w90->s, data + STATE_SIZE, sizeof p->w90->s);
 	}
 	if (p->gparm) {
 		memcpy(&p->gparm->s, data + STATE_SIZE, sizeof p->gparm->s);
