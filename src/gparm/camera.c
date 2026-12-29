@@ -1,5 +1,6 @@
-// The camera some GeneralPlus ARM handhelds carry: an OmniVision OV2643 whose registers sit at 60 on the I2C bus the
-// settings chip is on (ID 26 43 at 0A), and the chip's camera interface at D0500240, which puts each frame in memory at
+// The cameras some GeneralPlus ARM handhelds carry: an OmniVision OV2643 whose registers sit at 60 on the I2C bus the
+// settings chip is on (ID 26 43 at 0A), or a GalaxyCore GC6153 at 80 on two lines of its own, the data on port G bit 15
+// and the clock on port H bit 6 (ID 61 at F0); and the chip's camera interface at D0500240, which puts each frame in memory at
 // +0x278, +0x284 pixels wide and +0x288 high, and raises bit 6 of the display controller's interrupts.
 // Nothing is in front of it yet: a plain grey picture, lighter towards the top. Not done: the interface's cut region,
 // cells, blue screen and motion detection.
@@ -9,12 +10,17 @@
 #include <string.h>
 
 #define CAMERA_DEVICE 0x60
+#define CAMERA_BESIDE 0x80
 
 static uint32_t reg(const struct GpArm* m, unsigned off) {
 	return m->s.ppu[off / 4];
 }
 
-static void cameraFixed(struct I2cMem* c) {   // what the program can't write
+static void cameraFixed(const struct GpArm* m, struct I2cMem* c) {   // what the program can't write
+	if (m->cameraBeside) {
+		c->data[0xF0] = 0x61;
+		return;
+	}
 	c->data[0x0A] = 0x26;
 	c->data[0x0B] = 0x43;
 	c->data[0x12] &= 0x7F;   // a reset, done at once
@@ -23,12 +29,12 @@ static void cameraFixed(struct I2cMem* c) {   // what the program can't write
 void gpArmCameraReset(struct GpArm* m) {
 	i2cMemReset(&m->s.camera, 256);
 	memset(m->s.camera.data, 0, sizeof m->s.camera.data);
-	cameraFixed(&m->s.camera);
+	cameraFixed(m, &m->s.camera);
 }
 
 void gpArmCameraLines(struct GpArm* m, bool scl, bool sda) {
-	i2cChipLines(&m->s.camera, CAMERA_DEVICE, scl, sda);
-	cameraFixed(&m->s.camera);
+	i2cChipLines(&m->s.camera, m->cameraBeside ? CAMERA_BESIDE : CAMERA_DEVICE, scl, sda);
+	cameraFixed(m, &m->s.camera);
 }
 
 // A frame, once every two of the screen's (30 a second): true when one has been put in memory

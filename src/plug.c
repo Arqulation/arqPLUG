@@ -353,13 +353,14 @@ bool plugLoad(struct Plug* p, const char* path) {
 		                                p->game.set->portChip & PLUG_CHIP_CARD, p->game.set->portChip & PLUG_CHIP_ON_ITS_SIDE,
 		                                p->game.set->portChip & PLUG_CHIP_OTHER_SIDE, p->game.set->portChip & PLUG_CHIP_CELL,
 		                                p->game.set->portChip & PLUG_CHIP_LOCK, p->game.set->portChip & PLUG_CHIP_FRAME_PULSE,
-		                                p->game.set->portChip & PLUG_CHIP_LENS,
+		                                p->game.set->portChip & (PLUG_CHIP_LENS | PLUG_CHIP_LENS_BESIDE),
 		                                p->game.set->pen ? &plugPens[p->game.set->pen] : NULL,
 		                                p->game.set->pins ? &plugPins[p->game.set->pins] : NULL)) {
 			free(p->gparm);
 			p->gparm = NULL;
 			return loadFail(p, "out of memory");
 		}
+		p->gparm->cameraBeside = p->game.set->portChip & PLUG_CHIP_LENS_BESIDE;
 		p->touch = p->game.set->pen || (p->gparm->pins && p->gparm->pins->chip >= 4 && p->gparm->pins->chip != 7);
 		p->keyboard = p->gparm->typing;
 		p->fps = 60.0;

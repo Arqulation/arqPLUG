@@ -28,7 +28,8 @@ struct GpArmCpu {
 };
 
 enum { GPARM_SDRAM = 32 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
-enum { GPARM_NAND_BLOCKS = 4096, GPARM_NAND_STRIDE = 4096 + 256, GPARM_NAND_POOL = 64 };
+#define GPARM_IN_SDRAM(a) (!((a) >> 28 & ~2u))   // from 0 and again from 0x20000000
+enum { GPARM_NAND_BLOCKS = 8192, GPARM_NAND_STRIDE = 4096 + 256, GPARM_NAND_POOL = 64 };
 
 // The motion sensor (sensor.c): the bus's lines, where the transfer stands, and the registers written
 enum { SENSOR_IDLE, SENSOR_ADDRESS, SENSOR_INDEX, SENSOR_WRITE, SENSOR_READ };
@@ -102,6 +103,8 @@ struct GpArmState {
 	uint32_t spiCount, spiAddr;
 	bool spiWel;                   // the flash's write enable latch
 	uint8_t spiFifo[8], spiFill;   // the port's receive FIFO, for a program that moves bytes itself
+	uint8_t tiltFifo[8], tiltFill, tiltCmd, tiltReg[32]; // and the second port's, with the motion sensor on it: its command and registers
+	bool tiltData;                 // the command is in
 	// The interrupt controller at D0100000: source n (1-32) is bit 32-n of the lines and of the mask
 	uint32_t irqLines, irqMask;
 	bool irqOff;                   // +0x38 bit 0
@@ -153,12 +156,15 @@ struct GpArmState {
 	struct I2cMem eeprom;            // the NAND boards' settings chip, on port C
 	struct I2cMem clock;             // some boards' clock chip, on the same two pins
 	uint32_t clockPart;              // 2048ths into its second
+	uint8_t dayReg[16];              // the other clock inside, on its own supply: seconds, minutes, hours, days (two), and from 8 on control, status and what may interrupt
+	uint16_t dayPart;                // 2048ths into its second
 	struct I2cMem camera;            // the camera's registers, on the same two pins (camera.c)
 	uint32_t cameraPart;             // the screen's frames since it was switched on
 	struct GpArmPanel panel;
 	struct GpArmJpeg jpeg;
 	uint32_t rtcStatus, rtcPart, rtcBeats;   // the real-time clock's interrupts raised, and its 2048 Hz beat
 	uint32_t lockStep;             // the questions the lock chip has been asked
+	bool powerHeld, powerCut;      // the program holds its own power on, and has let it go
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
 };
 
@@ -169,6 +175,7 @@ struct GpArm {
 	uint32_t spiSize;
 	const uint8_t* nand;
 	uint32_t nandSize;
+	bool oldNand;                  // it starts with the older boot header
 	uint8_t* nandPool;             // the written blocks, GPARM_NAND_POOL of them
 	uint32_t nandPoolSize;
 	struct NandEcc* ecc;           // the pages' error correction, on the boards that use this code
@@ -183,6 +190,7 @@ struct GpArm {
 	const struct PlugPins* pins;   // the keys, NULL when they aren't known
 	const struct PlugPen* pen;     // the touch panel, NULL without one
 	uint16_t touched[2];           // where the stick points, as the touch panel's controller measures it
+	bool penDown;                  // as of the last frame
 	int16_t tilt[2];               // the stick while the pen is up, for the units with a motion sensor on the expander's bus
 	uint8_t cell[2];               // the touch cell A presses, across and down, on the units that have a grid of them
 	bool turnLeft;                 // the upright picture's quarter turn is to the left
@@ -191,6 +199,8 @@ struct GpArm {
 	bool handheld;                 // a pocket unit with four keys on port D (its flash has the GPNV header)
 	uint32_t busData, busClock;    // port C's pins for the settings and clock chips' bus
 	bool camera;                   // it has a camera
+	bool cameraBeside;             // on lines of its own, not the settings chip's
+	bool keepFlash;                // while it's switched off and on: the flash keeps what was written
 	bool clockChip;                // it has a clock chip, and no 32768 Hz crystal for the clock inside
 	bool debug;
 	uint32_t warned;               // debug notes already given

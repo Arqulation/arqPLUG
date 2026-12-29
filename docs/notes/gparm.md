@@ -38,6 +38,8 @@ code and from the register names in GeneralPlus's published driver headers. Each
 ## Camera (`0xD0500240`, `camera.c`)
 
 - The sensor is an OmniVision OV2643 at `0x60` on the I2C bus on port C, data on pin 1 and the clock on pin 2.
+- `airobo` has a GalaxyCore GC6153 at `0x80` instead, on two lines of its own: data on port G pin 15, clock on port H
+  pin 6. Its program reads register `0xF0` and goes on only if it is `0x61` (GC6153) or `0xBA` (GC6133).
 - Control bit 0 turns the interface on. `+0x278` is the buffer, `+0x284` the width and `+0x288` the height.
 - Bit 6 of the picture unit's interrupts comes with each frame.
 
@@ -107,3 +109,36 @@ the wirings in a table.
 ## NAND flash with 4096-byte pages
 
 - The boot header's seventh byte is a page's size in kilobytes. A dump with 4096-byte pages has 256 bytes after each.
+- `airobo`'s pages are corrected in four chunks of 1024 bytes and 6 more, each with 42 bytes of the 24-bit code, all
+  after the 4096 bytes. In the first 6000 pages of its dump 170 had wrong bits, and all of those came right. The first
+  1024 are in another format and are left as they are.
+
+## The older boot header (`pdcm2`)
+
+- The first page starts `PGandnandn` and has `0xE5` (the top byte of an ARM instruction) at `0x203`. Newer dumps start
+  the same way and don't have it there.
+- The chip has 4096-byte pages with 128 bytes after each, and 128 pages to a block. Boot code uses only 2048 bytes of
+  a page; its correction code follows at `0x824`.
+- `0x14` is the address the code from `0x200` on goes to. That code isn't the program: it only corrects read errors for
+  the boot ROM. Running it leads nowhere.
+- `0x20` is the block the program starts at (5), and it runs from address 0. Four more copies follow, a block apart.
+- The program reaches its SDRAM at `0x20000000` as well as at 0.
+- A second SPI port at `0xC0090000` (`+8` data out, `+10` data in) has a motion sensor: select on port B pin 13, ready on
+  port G pin 1. Registers 6 to 8 are the pull along each axis, 64 to a g. Which way each axis points isn't checked.
+- A clock chip like the DS1337 is at I2C address `0xD0`, on port D pins 14 (clock) and 15 (data).
+- The touch panel: port F pin 5 is low while touched, and its fall raises external interrupt 6 (`0xD0100020`, on in
+  bits 0 and 1, seen in 6 and 7). A timer then reads across on ADC channel 1 and down on channel 0, in the top ten bits.
+  The program's limits are 52 to 917 across and 719 to 99 down, which it takes as 5 and 230 on both.
+- Sprite format 3 is RGB565 and 15 is a colour with an opacity. Palette banks are 512 colours apart.
+
+## The unit with its own power switch (`airobo`)
+
+- Port G pin 14 holds the power on. The program lets it go to switch off, after saving to flash. Here the unit then
+  starts again with its flash, its settings and its clock as they were.
+- `0xC0090000` is a clock on its own supply, reached a register at a time: `+8` takes the register's number in bits 3
+  and up, with bit 0 set for a write, `+C` the data, `+0` bit 0 starts it, `+4` is the busy flag, `+10` the data read.
+  Registers 0 to 2 are seconds, minutes and hours, 3 and 4 the day count, 8 control, 9 status (written ones clear) and
+  10 the enables. That's inferred from this program alone.
+- Status bit 4 is the alarm: the program looks at it as it starts, to tell an alarm from the power key.
+- Port F pin 8 is the power key, B8 goes right and confirms, B9 goes left and back. The date and time are asked for
+  until every page of that is done, and only then does the settings file say so.

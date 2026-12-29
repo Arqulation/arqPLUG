@@ -164,6 +164,10 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - `mobigof`'s menu answers touches, but which way down goes isn't checked, nor any cartridge in it. `mobigos` is
       black: its second flash isn't dumped.
     - `pocketmr`: its camera gives no picture, and which of its three keys does what beyond the power key isn't known.
+    - `pdcm2`: which way its motion sensor's axes point isn't checked, its camera is untried, and three of its keys (port D
+      pins 3, 4 and 12) have no button.
+    - `airobo` is set up and opens its first page. It listens for speech, and what its camera and microphone should give
+      it isn't checked. The keys on port A pins 8 and 9, B 12 and F 9 aren't identified.
     - The cartridge handheld's touch screen and keyboard work; its other buttons and its sound aren't checked. The
       cartridge dump of 2 MB, where the others have 8, is probably short.
     - Turned layers (control bits 5 and 6) come from one game, which sets both pairs of points the same. Which pair is

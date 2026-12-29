@@ -87,7 +87,7 @@ static bool dataAt(struct Decoder* d, uint32_t i, uint8_t* b) {
 	i -= j->kept;
 	if (i >= j->length) return false;
 	uint32_t const a = j->from + i;
-	*b = a < 0x10000000 ? d->m->sdram[a & (GPARM_SDRAM - 1)] : 0;
+	*b = GPARM_IN_SDRAM(a) ? d->m->sdram[a & (GPARM_SDRAM - 1)] : 0;
 	return true;
 }
 
@@ -208,11 +208,11 @@ static bool restartFind(struct Decoder* d) {
 }
 
 static uint8_t get8(const struct GpArm* m, uint32_t a) {
-	return a < 0x10000000 ? m->sdram[a & (GPARM_SDRAM - 1)] : 0;
+	return GPARM_IN_SDRAM(a) ? m->sdram[a & (GPARM_SDRAM - 1)] : 0;
 }
 
 static void put8(struct GpArm* m, uint32_t a, unsigned v) {
-	if (a < 0x10000000) m->sdram[a & (GPARM_SDRAM - 1)] = (uint8_t) v;
+	if (GPARM_IN_SDRAM(a)) m->sdram[a & (GPARM_SDRAM - 1)] = (uint8_t) v;
 }
 
 // The tables as the program loaded them

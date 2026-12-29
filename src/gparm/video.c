@@ -30,7 +30,7 @@ static inline uint32_t reg(const struct GpArm* m, unsigned off) {
 }
 
 static inline uint8_t gfxByte(const struct GpArm* m, uint32_t a) {
-	return a < 0x10000000 ? m->sdram[a & (GPARM_SDRAM - 1)] : 0;
+	return GPARM_IN_SDRAM(a) ? m->sdram[a & (GPARM_SDRAM - 1)] : 0;
 }
 
 static inline uint16_t gfxHalf(const struct GpArm* m, uint32_t a) {
@@ -493,8 +493,8 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		                      : number == 1 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_RGB555
 		                      : number == 5 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_ARGB32
 		                      : number == 7 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_YUYV
-		                      : number == 3 && effects                     ? SPRITE_RGB565
-		                      : number == 9 && effects                     ? SPRITE_BLEND
+		                      : number == 3 && (effects || m->oldNand)      ? SPRITE_RGB565
+		                      : (number == 9 && effects) || (number == 15 && m->oldNand) ? SPRITE_BLEND
 		                                                                   : SPRITE_PALETTE;
 		unsigned const bytesPerRow = format == SPRITE_ARGB32 ? w * 4 : format ? w * 2 : bpp * w / 8;
 		// Direct addressing (control bit 4): the character number is the picture's offset from the

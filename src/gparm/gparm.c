@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "gparm.h"
+#include "../pcf8563.h"
 #include "arm.h"
 #include "../plug.h"
 
@@ -88,35 +89,26 @@ static void timeBaseBeat(struct GpArm* m) {
 	if (raised) timeBaseIrqUpdate(m);
 }
 
-// The clock chip some boards have on port C, a PCF8563 (device byte A2): registers 2 to 8 are the seconds, minutes,
-// hours, day, weekday, month and year, in BCD. A second further:
-static uint8_t bcdNext(uint8_t v) {
-	return (uint8_t) ((v & 15) == 9 ? (v & 0xF0) + 0x10 : v + 1);
-}
-
-static void clockSecond(struct GpArm* m) {
-	static uint8_t const days[] = { 0x31, 0x28, 0x31, 0x30, 0x31, 0x30, 0x31, 0x31, 0x30, 0x31, 0x30, 0x31 };
-	uint8_t* const r = m->s.clock.data;
-	if (r[0] & 0x20) return;   // stopped, to be set
-	if ((r[2] & 0x7F) < 0x59) { r[2] = bcdNext(r[2] & 0x7F) | (r[2] & 0x80); return; }
-	r[2] &= 0x80;   // (bit 7: the time isn't to be trusted, set as the chip gets its power)
-	if ((r[3] & 0x7F) < 0x59) { r[3] = bcdNext(r[3] & 0x7F); return; }
-	r[3] = 0;
-	if ((r[4] & 0x3F) < 0x23) { r[4] = bcdNext(r[4] & 0x3F); return; }
-	r[4] = 0;
-	r[6] = (r[6] & 7) < 6 ? (r[6] & 7) + 1 : 0;
-	unsigned const month = (r[7] >> 4 & 1) * 10u + (r[7] & 15), year = (r[8] >> 4) * 10u + (r[8] & 15);
-	uint8_t const last = month == 2 && !(year & 3) ? 0x29 : days[month >= 1 && month <= 12 ? month - 1 : 0];
-	if ((r[5] & 0x3F) < last) { r[5] = bcdNext(r[5] & 0x3F); return; }
-	r[5] = 1;
-	if ((r[7] & 0x1F) < 0x12) { r[7] = bcdNext(r[7] & 0x1F) | (r[7] & 0x80); return; }
-	r[7] = 1 | (r[7] & 0x80);
-	r[8] = r[8] < 0x99 ? bcdNext(r[8]) : 0;
+// The clock on its own supply, a second further. Its registers are reached one at a time through C0090000 on
+static void daySecond(struct GpArm* m) {
+	uint8_t* const r = m->s.dayReg;
+	r[9] |= 2;
+	if (++r[0] < 60) return;
+	r[0] = 0;
+	r[9] |= 4;
+	if (++r[1] < 60) return;
+	r[1] = 0;
+	r[9] |= 8;
+	if (++r[2] < 24) return;
+	r[2] = 0;
+	if (!++r[3]) r[4] = (uint8_t) ((r[4] + 1) & 15);
 }
 
 static void rtcBeat(struct GpArm* m) {
+	if (!(++m->s.dayPart & 2047)) daySecond(m);
+	if (m->oldNand && !(++m->s.clockPart & 2047)) ds1337Second(m->s.clock.data);
 	if (m->clockChip) {   // nothing drives the clock inside
-		if (!(++m->s.clockPart & 2047)) clockSecond(m);
+		if (!(++m->s.clockPart & 2047)) pcf8563Second(m->s.clock.data);
 		return;
 	}
 	uint32_t const beats = ++m->s.rtcBeats;
@@ -212,6 +204,23 @@ static void spiErase(struct GpArm* m, uint32_t a, uint32_t n) {
 	a &= ~(n - 1);
 	if (a < m->spiSize) memset(m->spi + a, 0xFF, a + n <= m->spiSize ? n : m->spiSize - a);
 	m->s.spiWel = false;
+}
+
+// The motion sensor on the second SPI port: a register's number in bits 1 to 6 with bit 7 for a write, then its data.
+// 6 to 8 are the pull along each axis, 64 to a g, and 0x16 the mode. It lies flat until the stick tilts it
+static uint8_t tiltByte(struct GpArm* m, uint8_t out) {
+	struct GpArmState* const s = &m->s;
+	s->tiltData = !s->tiltData;
+	if (s->tiltData) {
+		s->tiltCmd = out;
+		return 0xFF;
+	}
+	unsigned const r = s->tiltCmd >> 1 & 31;
+	if (s->tiltCmd & 0x80) {
+		s->tiltReg[r] = out;
+		return 0xFF;
+	}
+	return r == 6 || r == 7 ? (uint8_t) (m->tilt[r - 6] / 512) : r == 8 ? 64 : s->tiltReg[r];
 }
 
 // The SPI flash: a byte out, a byte back. Commands: 03 read, 0B fast read (a dummy byte after the
@@ -458,8 +467,9 @@ static void ppuWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 static uint8_t nandId(const struct GpArm* m, unsigned i) {
 	static const uint8_t small[6] = { 0x98, 0xF1, 0x80, 0x15, 0x72, 0x16 }, big[6] = { 0x01, 0xDA, 0x90, 0x95, 0x44, 0x00 };
 	static const uint8_t huge[6] = { 0xEC, 0xDC, 0x10, 0x95, 0x54, 0x00 }, wide[6] = { 0x98, 0xDC, 0x90, 0x26, 0x76, 0x16 };
+	static const uint8_t twoLevel[6] = { 0xEC, 0xD5, 0x14, 0xB6, 0x74, 0x00 };   // 16 Gbit, two bits a cell
 	uint64_t const pages = m->nandSize / (m->nandPage + m->nandSpare);
-	uint8_t const* const id = m->nandPage == 4096 ? wide : pages <= 65536 ? small : pages <= 131072 ? big : huge;
+	uint8_t const* const id = m->nandPage == 4096 ? (m->nandSpare == 128 ? twoLevel : wide) : pages <= 65536 ? small : pages <= 131072 ? big : huge;
 	return i < 6 ? id[i] : 0;
 }
 
@@ -486,13 +496,20 @@ static uint8_t const* nandPageRead(struct GpArm* m, uint32_t row) {
 	return m->eccPage;
 }
 
-static void nandErase(struct GpArm* m, uint32_t row) {
+static void nandEraseHalf(struct GpArm* m, uint32_t row) {
 	uint32_t const stride = m->nandPage + m->nandSpare, block = row / 64;
 	m->s.nandFailed = false;
 	if (block >= GPARM_NAND_BLOCKS) return;
 	uint8_t const slot = m->s.nandSlot[block];
 	if (slot && slot != 0xFF) memset(m->nandPool + (slot - 1u) * 64 * stride, 0xFF, 64 * stride);
 	else m->s.nandSlot[block] = 0xFF;
+}
+
+// A block is 64 pages, or 128 on the chip with two bits a cell
+static void nandErase(struct GpArm* m, uint32_t row) {
+	bool const twice = m->nandPage == 4096 && m->nandSpare == 128;
+	if (twice) nandEraseHalf(m, row | 64);
+	nandEraseHalf(m, twice ? row & ~64u : row);
 }
 
 // The page buffer into the chip: bits only go from 1 to 0
@@ -624,8 +641,18 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		v = *regAt(m, a + 4);
 		if (a == 0xC0000040 && !m->s.sensor.out) v &= ~0x40u;   // the motion sensor holding its data line low
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
-		if (a == 0xC0000040 && m->nand && (!m->s.eeprom.out || !m->s.clock.out || !m->s.camera.out)) v &= ~m->busData;   // the settings chip, clock chip or camera holding the data line low
-		else if (a == 0xC0000040 && m->nand && (m->s.eeprom.phase || m->s.clock.phase || m->s.camera.phase) && !(*regAt(m, 0xC0000048) & m->busData)) v |= m->busData;
+		if (a == 0xC0000040 && m->nand && (!m->s.eeprom.out || !m->s.clock.out || (!m->s.camera.out && !m->cameraBeside))) v &= ~m->busData;   // the settings chip, clock chip or camera holding the data line low
+		else if (a == 0xC0000040 && m->nand && (m->s.eeprom.phase || m->s.clock.phase || (m->s.camera.phase && !m->cameraBeside)) && !(*regAt(m, 0xC0000048) & m->busData)) v |= m->busData;
+		if (m->oldNand && a == 0xC0000060 && !(*regAt(m, 0xC0000068) & 0x8000)) {   // its clock chip on pins 14 and 15
+			if (!m->s.clock.out) v &= ~0x8000u;
+			else if (m->s.clock.phase) v |= 0x8000;
+		}
+		if (m->oldNand && m->pen && a == 0xC00000A0) v = (m->buttons & PLUG_A) ? v & ~0x20u : v | 0x20;   // low while the panel's touched
+		if (m->oldNand && a == 0xC00000C0) v |= 2;   // the motion sensor always has a reading ready
+		if (m->cameraBeside && a == 0xC00000C0 && !(*regAt(m, 0xC00000C8) & 0x8000)) {
+			if (!m->s.camera.out) v &= ~0x8000u;
+			else if (m->s.camera.phase) v |= 0x8000;
+		}
 		if (m->nand && (m->s.powerKey || ((m->buttons & PLUG_START) && !(m->pins && m->pins->pin[10])))) {   // the power key, low when held, on some boards:
 			if (a == 0xC0000040) v &= ~0x400u;   // on port C
 			if (a == 0xC00000A0) v &= ~4u;       // on port F
@@ -711,6 +738,16 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	case 0xC00C0008: v = m->s.adcData; break;
 	case 0xC00D0008: case 0xC00D0028: v = (v & ~0x8000u) | (m->s.dacFill[(a >> 5) & 1] >= 16 ? 0x8000 : 0); break;
 	case 0xC00D002C: v &= ~0x100u; break;   // (the reference is ready: not muted)
+	case 0xC009000C: if (m->oldNand) v = (v & ~7u) | m->s.tiltFill; break;
+	case 0xC0090004: v = 0; break;   // the clock on its own supply is never busy
+	case 0xC0090010:
+		if (m->oldNand) {
+			v = m->s.tiltFill ? m->s.tiltFifo[0] : 0xFF;
+			if (m->s.tiltFill) memmove(m->s.tiltFifo, m->s.tiltFifo + 1, --m->s.tiltFill);
+		} else {
+			v = m->s.dayReg[*regAt(m, 0xC0090008) >> 3 & 15];
+		}
+		break;
 	case 0xC0060010: v = 0; break;   // the debug port's status: bit 5, busy sending
 	case 0xD0100030: v = m->s.irqMask; break;
 	case 0xC008000C: v = (v & ~7u) | m->s.spiFill; break;   // the receive FIFO's fill
@@ -760,6 +797,17 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		if (m->card) sdRegWrite(m->card, a & 0x1F, v);
 		*r = a == 0xC00A0008 ? v & ~0xC0u : v;
 		return;
+	}
+	if (m->oldNand && a == 0xC0090008) {
+		uint8_t const in = tiltByte(m, (uint8_t) v);
+		if (m->s.tiltFill < 7) m->s.tiltFifo[m->s.tiltFill++] = in;
+		return;
+	}
+	if (m->oldNand && a == 0xC0000024 && (v & 0x2000)) m->s.tiltData = false;   // its chip select
+	if (!m->oldNand && a == 0xC0090000 && (v & 1) && (*regAt(m, 0xC0090008) & 1)) {   // a register of the clock's written, a set bit clearing one of its status
+		unsigned const at = *regAt(m, 0xC0090008) >> 3 & 15;
+		uint8_t const w = (uint8_t) *regAt(m, 0xC009000C);
+		m->s.dayReg[at] = at == 9 ? (uint8_t) (m->s.dayReg[9] & ~w) : w;
 	}
 	if (a == 0xC0060000 && m->debug) {   // the debug port: a byte out, shown a line at a time
 		char const ch = (char) v;
@@ -904,7 +952,19 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		uint32_t const pins = *regAt(m, 0xC0000044) | ~*regAt(m, 0xC0000048);   // high unless driven low
 		i2cMemLines(&m->s.eeprom, pins & m->busClock, pins & m->busData);
 		if (m->clockChip) i2cChipLines(&m->s.clock, 0xA2, pins & m->busClock, pins & m->busData);
-		if (m->camera) gpArmCameraLines(m, pins & m->busClock, pins & m->busData);
+		if (m->camera && !m->cameraBeside) gpArmCameraLines(m, pins & m->busClock, pins & m->busData);
+	}
+	if (m->cameraBeside && a == 0xC00000C4 && (*regAt(m, 0xC00000C8) & 0x4000)) {   // pin 14 of port G holds the unit's power on
+		if (v & 0x4000) m->s.powerHeld = true;
+		else if (m->s.powerHeld) m->s.powerCut = true;
+	}
+	if (m->oldNand && a >= 0xC0000064 && a < 0xC000006C) {
+		uint32_t const lines = *regAt(m, 0xC0000064) | ~*regAt(m, 0xC0000068);
+		i2cChipLines(&m->s.clock, 0xD0, lines & 0x4000, lines & 0x8000);
+	}
+	if (m->cameraBeside && a >= 0xC00000C0 && a < 0xC00000EC) {
+		uint32_t const data = *regAt(m, 0xC00000C4) | ~*regAt(m, 0xC00000C8), clock = *regAt(m, 0xC00000E4) | ~*regAt(m, 0xC00000E8);
+		gpArmCameraLines(m, clock & 0x40, data & 0x8000);
 	}
 	if (m->pins && m->pins->mouse && a == 0xC0000024) gpArmMousePins(m);
 	if (m->pins && m->pins->chip >= 3 && m->pins->chip < 6 && a >= 0xC0000004 && a < 0xC0000100 && (a & 31) == 4) gpArmKeyPinsLines(m);
@@ -936,10 +996,10 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	}
 }
 
-// Memory: SDRAM from 0 (32 MB, the most any set uses, mirrored up to 0x10000000), internal RAM at
-// 0xF8000000
+// Memory: SDRAM from 0 (32 MB, the most any set uses, mirrored up to 0x10000000) and again from 0x20000000, internal
+// RAM at 0xF8000000
 static uint8_t* memAt(struct GpArm* m, uint32_t a) {
-	if (a < 0x10000000) return m->sdram + (a & (GPARM_SDRAM - 1));
+	if (GPARM_IN_SDRAM(a)) return m->sdram + (a & (GPARM_SDRAM - 1));
 	if ((a & 0xFFF00000) == 0xF8000000) return m->s.iram + (a & (GPARM_IRAM - 1));
 	return NULL;
 }
@@ -1049,7 +1109,7 @@ static void nandEccFind(struct GpArm* m) {
 	if (!m->ecc) return;
 	for (unsigned kind = 0; kind < NAND_ECC_KINDS; kind++) {
 		nandEccInit(m->ecc, (enum NandEccKind) kind);
-		if (stride < nandEccBytes(m->ecc) || m->nandPage != 2048) continue;
+		if (stride < nandEccBytes(m->ecc) || m->nandPage != nandEccPage(m->ecc)) continue;
 		unsigned clean = 0, tried = 0;
 		for (uint32_t i = 0; i < 256; i++) {
 			uint8_t const* const page = m->nand + (size_t) (rows / 256 * i) * stride;
@@ -1098,6 +1158,12 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 		m->nandPage = 4096;
 		m->nandSpare = 256;
 	}
+	// or 4096 with 128, on a board with the older boot header
+	m->oldNand = nand && nandSize > 0x1000 && !memcmp(nand, "PGandnandn", 10) && nand[0x203] == 0xE5;
+	if (m->oldNand && nandSize % 4224 == 0) {
+		m->nandPage = 4096;
+		m->nandSpare = 128;
+	}
 	if (nand) {
 		m->nandPoolSize = GPARM_NAND_POOL * 64 * (m->nandPage + m->nandSpare);
 		m->nandPool = malloc(m->nandPoolSize);
@@ -1130,7 +1196,7 @@ void gpArmFree(struct GpArm* m) {
 void gpArmReset(struct GpArm* m) {
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
-	if (m->nandPool) memset(m->nandPool, 0, m->nandPoolSize);
+	if (m->nandPool && !m->keepFlash) memset(m->nandPool, 0, m->nandPoolSize);
 	if (m->card) sdReset(m->card);
 	i2cMemReset(&m->s.eeprom, 256);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // blank: no set has a dump of one
@@ -1139,6 +1205,10 @@ void gpArmReset(struct GpArm* m) {
 	m->s.clock.data[2] = 0x80;   // just powered: the first of January 2000, not to be trusted
 	m->s.clock.data[5] = m->s.clock.data[7] = 1;
 	m->s.clock.data[6] = 6;
+	if (m->oldNand) {   // the other clock chip: the first of January 2009, a Thursday
+		static uint8_t const start[9] = { 0, 0, 0, 5, 1, 1, 9 };
+		memcpy(m->s.clock.data, start, sizeof start);
+	}
 	uint32_t start = 0;
 	if (m->spi && m->spiSize > 0x1000 && !memcmp(m->spi, "GPNV", 4)) {
 		// The later chips' header: the first stage after 0x800 bytes of it, its size at 0x10 and where it
@@ -1167,6 +1237,22 @@ void gpArmReset(struct GpArm* m) {
 			for (unsigned i = 0; i < 5; i++) *regAt(m, 0xD0200040 + 4 * i) = i & 1 ? w[7 + i / 2] >> 16 : w[7 + i / 2] & 0xFFFF;
 			for (unsigned i = 10; i + 1 < 32 && (w[i] >> 28 == 0xC || w[i] >> 28 == 0xD); i += 2) *regAt(m, w[i]) = w[i + 1];
 		}
+	} else if (m->oldNand) {
+		// The older header. From 0x200 on it carries the boot ROM's own error correction, which goes to the address at
+		// 0x14; the program starts at the block at 0x20 and runs from 0. Both have 2048 bytes to a page, then their
+		// correction code, whatever the chip's pages are
+		uint32_t const stride = m->nandPage + m->nandSpare;
+		uint32_t to = 0;
+		m->s.powerKey = 150;
+		for (unsigned i = 0; i < 4; i++) to |= (uint32_t) m->nand[0x14 + i] << (8 * i);
+		for (unsigned pg = 0; pg < 16; pg++) {
+			uint8_t const* const p = m->nand + (size_t) pg * stride;
+			if (pg && !memcmp(p, "PGandnandn", 10)) break;
+			for (uint32_t i = pg ? 0 : 0x200; i < 2048; i++) m->sdram[to++ & (GPARM_SDRAM - 1)] = p[i];
+		}
+		unsigned const pages = m->nandPage == 4096 ? 128 : 64;
+		size_t const from = (size_t) m->nand[0x20] * pages * stride;
+		for (unsigned pg = 0; pg < pages && from + (pg + 1) * stride <= m->nandSize; pg++) memcpy(m->sdram + pg * 2048, m->nand + from + pg * stride, 2048);
 	} else if (m->nand) {
 		// A NAND board: the first block of the first 64 to begin with the ARM vectors (ldr pc, [pc, #24]),
 		// the first stage, copied without its spare bytes to 0 as the boot ROM would; the stage reads the
@@ -1191,6 +1277,24 @@ void gpArmReset(struct GpArm* m) {
 	gparm_stepReset(m);
 }
 
+// The program has switched the unit off: on again at once, with the flash, the settings chip and the clock as they were
+static void switchedOn(struct GpArm* m) {
+	static uint8_t slots[GPARM_NAND_BLOCKS];
+	memcpy(slots, m->s.nandSlot, sizeof slots);
+	uint8_t const used = m->s.nandSlots;
+	struct I2cMem const eeprom = m->s.eeprom, clock = m->s.clock;
+	uint8_t day[16];
+	memcpy(day, m->s.dayReg, sizeof day);
+	m->keepFlash = true;
+	gpArmReset(m);
+	m->keepFlash = false;
+	memcpy(m->s.nandSlot, slots, sizeof slots);
+	m->s.nandSlots = used;
+	m->s.eeprom = eeprom;
+	m->s.clock = clock;
+	memcpy(m->s.dayReg, day, sizeof day);
+}
+
 // A pad's A presses the panel where the stick points, as a touch does; with the pen up both channels read nothing
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
@@ -1207,6 +1311,11 @@ void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	const struct PlugPen* const p = m->pen;
 	if (!p) return;
 	bool const down = buttons & PLUG_A;
+	if (m->oldNand && down && !m->penDown) {   // the panel's line falls
+		*regAt(m, 0xD0100020) |= 0x40;
+		gpArmPinIrqUpdate(m);
+	}
+	m->penDown = down;
 	int16_t const turned[2] = { m->turnLeft ? ~stick[1] : stick[1], m->turnLeft ? stick[0] : ~stick[0] };
 	if (m->turned) stick = turned;
 	m->adc[p->swapped] = (uint16_t) (down ? p->left + (int64_t) (stick[0] + 32768) * (p->right - p->left) / 65536 : 0);
@@ -1320,6 +1429,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 		fprintf(stderr, "gp: ram used to %08x\n", top);
 	}
 	if (m->s.powerKey) m->s.powerKey--;
+	if (m->s.powerCut) switchedOn(m);
 	if (m->debug) {
 		char const* const dump = getenv("GPARM_DUMP");
 		char const* const at = getenv("GPARM_DUMP_AT");
@@ -1349,6 +1459,7 @@ void gpArmLoaded(struct GpArm* m) {
 	// A crafted state's fills and places brought into range
 	struct GpArmState* const s = &m->s;
 	if (s->spiFill > 7) s->spiFill = 7;
+	if (s->tiltFill > 7) s->tiltFill = 7;
 	if (s->nandSlots > GPARM_NAND_POOL) s->nandSlots = GPARM_NAND_POOL;
 	for (unsigned i = 0; i < GPARM_NAND_BLOCKS; i++) if (s->nandSlot[i] > GPARM_NAND_POOL) s->nandSlot[i] = 0xFF;
 	for (unsigned c = 0; c < 2; c++) if (s->dacFill[c] > 16) s->dacFill[c] = 16;

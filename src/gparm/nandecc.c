@@ -30,6 +30,9 @@ static const struct NandEccCode codes[NAND_ECC_KINDS] = {
 	{.order = 16383, .field = 0x5803, .errors = 24, .chunks = 2, .data = 1024, .spare = 6, .parity = 42,
 	 .spareStep = 48, .spareAt = 2048, .parityStep = 48, .parityAt = 2054,
 	 .generator = {0x37171A00D80321A7, 0x1C81C2D7B67DCFBB, 0x0F2DDF6EC63EDE98, 0x2303C4889114ADEA, 0x1A4111058FD9F3F4, 0x000000000000A0F4}},
+	{.order = 16383, .field = 0x5803, .errors = 24, .chunks = 4, .data = 1024, .spare = 6, .parity = 42,
+	 .spareStep = 48, .spareAt = 4096, .parityStep = 48, .parityAt = 4102,
+	 .generator = {0x37171A00D80321A7, 0x1C81C2D7B67DCFBB, 0x0F2DDF6EC63EDE98, 0x2303C4889114ADEA, 0x1A4111058FD9F3F4, 0x000000000000A0F4}},
 };
 
 void nandEccInit(struct NandEcc* e, enum NandEccKind kind) {
@@ -58,7 +61,11 @@ void nandEccInit(struct NandEcc* e, enum NandEccKind kind) {
 
 unsigned nandEccBytes(const struct NandEcc* e) {
 	struct NandEccCode const* const c = e->code;
-	return 2048 + (c->data * c->chunks - 2048) + (c->spare + c->parity) * c->chunks;
+	return (c->data + c->spare + c->parity) * c->chunks;
+}
+
+unsigned nandEccPage(const struct NandEcc* e) {
+	return e->code->chunks * e->code->data & ~2047u;
 }
 
 // A chunk as the code runs through it: its bytes, its spare ones, its parity

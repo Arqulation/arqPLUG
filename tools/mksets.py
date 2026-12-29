@@ -709,6 +709,7 @@ VOICES = {"rad_jib"}
 # The ones with a pen on a resistive touch panel (docs/notes/pen-panel.md): what the ADC reads at the picture's left,
 # right, top and bottom edges, and whether port B pin 2 makes channel 0 tell if the pen is down
 PENS = {
+	"pdcm2": (2368, 62912, 59840, 4224, 0, 1),
 	"banpear": (7374, 54114, 53526, 7162, 0),
 	"banaquap": (5426, 54206, 55263, 4033, 0),
 	"froz2dct": (4725, 60391, 9448, 57680, 0),
@@ -761,6 +762,8 @@ PINS = {
 	"kidizmp": pins(up="A15/A8", down="A14/A8", left="A15/A10", right="A14/A10", a="A13/A8",
 		b="A12/A8", x="A12/A10", y="A14/A11", l="A12/A9", r="A13/A9", start="A13/A10", select="A15/A9"),   # (x the shutter, y effects, start the menu; A14/A9 does something unknown)
 	"arcadege": pins(x="E2", y="E3", select="H5"),   # (volume and menu; the rest are on the lock chip)
+	"pdcm2": pins(up="D13", down="D10", left="D11", right="D8", b="D2", x="D7", y="D1", l="D9", r="D0", start="D6", select="D5"),   # (its own A is on B, as a press of A touches; D3, D4 and D12 are three more)
+	"airobo": pins(up="B10", down="B11", left="B9", right="B8", a="B8", b="B9", x="A9", y="A8", l="B12", start="F9", select="F8"),   # (right goes on and left goes back; F8 is the power key)
 	"zippity": pins(a="A6"), "zippityuk": pins(a="A6"),
 }
 PIN_ORDER = sorted(set(PINS.values()))
@@ -794,6 +797,8 @@ LOCKED = {"arcadege"}
 FRAME_PULSES = {"kidizmp"}
 # Those with a camera (an OV2643)
 LENSES = {"kidizmp"}
+# And with one on two lines of its own (a GC6153)
+LENSES_BESIDE = {"airobo"}
 # Those that measure a rechargeable cell and switch off when it's empty
 CELLS = {"banpear"}
 # Those held upright with the picture turned the other way
@@ -997,7 +1002,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), MOVED.get(name, (family_of(path),))[0], crc(OWN_MACHINES.get(name, machine)), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES) | 524288 * (name in LENSES_BESIDE),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
 				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
 				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0,
