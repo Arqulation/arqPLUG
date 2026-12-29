@@ -25,8 +25,9 @@ struct NandEcc {
 void nandEccInit(struct NandEcc* e, enum NandEccKind kind);
 // The bytes a page needs to have for the code
 unsigned nandEccBytes(const struct NandEcc* e);
+// How many of them are its data
+unsigned nandEccPage(const struct NandEcc* e);
 // Whether every chunk of the page matches its parity
-unsigned nandEccPage(const struct NandEcc* e); // and how many of them are its data
 bool nandEccClean(const struct NandEcc* e, const uint8_t* page);
 // Corrects a page in place and returns the bits put right. A chunk with more wrong than the code can place is left
 // as it is

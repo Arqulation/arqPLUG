@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// The NAND pages' error correction against the parity chips wrote for pages of zeros, for each of the three
+// The NAND pages' error correction against the parity chips wrote for pages of zeros, for each of the
 // codes: the page as it is, then with one bit flipped a chunk up to as many as the code corrects, the parity's
 // own among them, and with one more, which must not come out as the good page. Prints each failure and exits 1 if
 // there was one.
@@ -13,7 +13,7 @@
 
 #include "gparm/nandecc.h"
 
-enum { PAGE = 2048 + 128 };
+enum { PAGE = 4096 + 192 };
 
 static struct NandEcc ecc;
 static uint8_t good[PAGE], page[PAGE];
@@ -34,14 +34,20 @@ int main(void) {
 		{"ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd"
 		 "ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd",
 		 24, 2, 1024, 6, 42},
+		{"ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd"
+		 "ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd"
+		 "ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd"
+		 "ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd",
+		 24, 4, 1024, 6, 42},
 	};
 	int failures = 0;
 	uint32_t seed = 1;
 	for (unsigned k = 0; k < NAND_ECC_KINDS; k++) {
 		memset(good, 0, sizeof good);
-		hex(good + 2048, kinds[k].spare);
 		nandEccInit(&ecc, (enum NandEccKind) k);
-		if (nandEccBytes(&ecc) != 2048 + strlen(kinds[k].spare) / 2 || !nandEccClean(&ecc, good)) {
+		unsigned const data = nandEccPage(&ecc);
+		hex(good + data, kinds[k].spare);
+		if (nandEccBytes(&ecc) != data + strlen(kinds[k].spare) / 2 || !nandEccClean(&ecc, good)) {
 			printf("code %u: the good page isn't clean\n", k);
 			failures++;
 		}
@@ -54,7 +60,7 @@ int main(void) {
 					seed = seed * 1103515245 + 12345;
 					unsigned const bit = (seed >> 8) % (bytes * 8), in = bit / 8;
 					unsigned const at = in < kinds[k].data ? chunk * kinds[k].data + in :
-						k ? 2048 + chunk * each + in - kinds[k].data : 2060 + (3 - chunk) * 13 + in - kinds[k].data;
+						k ? data + chunk * each + in - kinds[k].data : 2060 + (3 - chunk) * 13 + in - kinds[k].data;
 					uint8_t const one = (uint8_t) (1u << (bit & 7));
 					if ((page[at] ^ good[at]) & one) continue;
 					page[at] ^= one;
