@@ -11,10 +11,10 @@ struct NandEccCode {
 	unsigned order, field;             // the field: its elements but 0, and its polynomial from a codeword's first bit on
 	unsigned errors;                   // the bits a chunk's code corrects
 	unsigned chunks, data, spare;      // a page's chunks, and a chunk's bytes from the page and from its spare part
-	unsigned parity;
+	unsigned parity, unused;           // the parity's bytes, and the bits at their end that aren't any of it
 	int spareStep, parityStep;         // the chunks' spare bytes and parities: from the first one's place to the next
 	unsigned spareAt, parityAt;
-	uint8_t mask[13];                  // XORed onto the parity
+	uint8_t mask[20];                  // XORed onto the parity
 	uint64_t generator[WORDS];         // its coefficients below the highest, the higher ones first
 };
 
@@ -33,6 +33,10 @@ static const struct NandEccCode codes[NAND_ECC_KINDS] = {
 	{.order = 16383, .field = 0x5803, .errors = 24, .chunks = 4, .data = 1024, .spare = 6, .parity = 42,
 	 .spareStep = 48, .spareAt = 4096, .parityStep = 48, .parityAt = 4102,
 	 .generator = {0x37171A00D80321A7, 0x1C81C2D7B67DCFBB, 0x0F2DDF6EC63EDE98, 0x2303C4889114ADEA, 0x1A4111058FD9F3F4, 0x000000000000A0F4}},
+	{.order = 8191, .field = 0x25AF, .errors = 12, .chunks = 8, .data = 516, .spare = 0, .parity = 20, .unused = 4,
+	 .spareStep = 0, .spareAt = 0, .parityStep = -20, .parityAt = 4128 + 7 * 20,
+	 .mask = {0x82, 0xA5, 0x16, 0xEF, 0xA3, 0x22, 0xCD, 0x1C, 0x44, 0xBE, 0x16, 0x4C, 0xF5, 0x6A, 0x80, 0x97, 0x87, 0x2E, 0x04, 0x04},
+	 .generator = {0x28FC83FFACAC6CFD, 0xA3BB0E37E8CC8BDD, 0x000000000BE7CFDC, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000}},
 };
 
 void nandEccInit(struct NandEcc* e, enum NandEccKind kind) {
@@ -95,6 +99,7 @@ static bool difference(const struct NandEcc* e, const uint8_t* page, unsigned ch
 	uint8_t const* const parity = page + c->parityAt + (int) chunk * c->parityStep;
 	for (unsigned i = 0; i < c->parity; i++) {
 		out[i] = (uint8_t) ((r[i / 8] >> (8 * (i & 7))) ^ parity[i] ^ (i < sizeof c->mask ? c->mask[i] : 0));
+		if (i == c->parity - 1) out[i] &= 0xFF >> c->unused;
 		any |= out[i];
 	}
 	return any;

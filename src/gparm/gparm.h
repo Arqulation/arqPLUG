@@ -27,6 +27,31 @@ struct GpArmCpu {
 	bool halted;
 };
 
+// What the Cortex-M4 has besides (cortexm.inc): exceptions by number, the board's interrupts from 16
+enum { CM_LINES = 256 };
+struct GpArmCortex {
+	uint32_t vectors, control, otherSp, grouping;
+	uint32_t enabled[CM_LINES / 32], pending[CM_LINES / 32], activeBits[CM_LINES / 32], lines[CM_LINES / 32];
+	uint8_t priority[CM_LINES];
+	uint32_t tickPart;             // of a beat of the crystal
+	uint32_t sources;              // the board's lines as last passed on
+	uint64_t clock;                // its clock: a count of 32768 a second
+	uint8_t clockReg[256];
+	uint16_t radio[128];           // the radio chip's registers
+	struct I2cMem tv;              // what the TV says of itself
+	uint8_t radioCmd, radioCount;  // the transfer's first byte and how many have passed
+	uint8_t padPacket[14];         // what the pad sent last, with its length first, and how far it's been read
+	uint8_t padRead, padSent;      // (and how many it has sent)
+	uint32_t padFrom;              // when the radio began to listen
+	bool padKnown, padCalled;      // the console has answered it, and has read its call
+	uint32_t fp[32], fpStatus, fpContext, fpAccess;
+	uint32_t active, tickControl, tickReload, tick;
+	uint16_t exception;
+	uint8_t it, ge, basepri;
+	bool fpUsed;                   // since the last exception: its registers are part of what is kept
+	bool primask, faultmask, process, exclusive, look, tuning;
+};
+
 enum { GPARM_SDRAM = 32 << 20, GPARM_IRAM = 64 << 10, GPARM_LINE_MAX = 1024 };
 #define GPARM_IN_SDRAM(a) (!((a) >> 28 & ~2u))   // from 0 and again from 0x20000000
 enum { GPARM_NAND_BLOCKS = 8192, GPARM_NAND_STRIDE = 4096 + 256, GPARM_NAND_POOL = 64 };
@@ -93,6 +118,7 @@ struct GpArmJpeg {
 
 struct GpArmState {
 	struct GpArmCpu cpu;
+	struct GpArmCortex cm;
 	uint32_t control;     // CP15 register 1
 	uint32_t ttb, dac;    // CP15 registers 2 and 3
 	uint8_t iram[GPARM_IRAM];
@@ -170,6 +196,7 @@ struct GpArmState {
 
 struct GpArm {
 	struct GpArmState s;
+	bool cortex;                   // a Cortex-M4, in place of the ARM926
 	uint8_t* sdram;
 	uint8_t* spi;                  // the SPI flash, a copy the program can write
 	uint32_t spiSize;

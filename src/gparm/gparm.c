@@ -6,6 +6,7 @@
 #include "arm.h"
 #include "../plug.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,6 +106,7 @@ static void daySecond(struct GpArm* m) {
 }
 
 static void rtcBeat(struct GpArm* m) {
+	m->s.cm.clock += 16;
 	if (!(++m->s.dayPart & 2047)) daySecond(m);
 	if (m->oldNand && !(++m->s.clockPart & 2047)) ds1337Second(m->s.clock.data);
 	if (m->clockChip) {   // nothing drives the clock inside
@@ -279,6 +281,13 @@ static uint8_t spiByte(struct GpArm* m, uint8_t out) {
 }
 
 static uint32_t busRead(struct GpArm* m, uint32_t a, int size);
+static uint32_t cmSystemRead(struct GpArm* m, uint32_t a, int size);
+static void cmLine(struct GpArm* m, unsigned irq, bool on);
+static uint8_t cmClockGet(struct GpArm* m, unsigned at);
+static uint8_t cmRadio(struct GpArm* m, uint8_t v);
+static bool cmRadioReady(const struct GpArm* m);
+static void cmClockPut(struct GpArm* m, unsigned at, uint8_t v);
+static void cmSystemWrite(struct GpArm* m, uint32_t a, uint32_t v, int size);
 static void busWrite(struct GpArm* m, uint32_t a, uint32_t v, int size);
 
 static inline bool dacPort(uint32_t a) {
@@ -331,6 +340,7 @@ static void dmaStart(struct GpArm* m, unsigned ch) {
 	uint32_t const ctrl = *c;
 	uint32_t src = *regAt(m, 0xD0300004 + ch * 0x40), dst = *regAt(m, 0xD0300008 + ch * 0x40);
 	uint32_t const count = *regAt(m, 0xD030000C + ch * 0x40);
+	if (m->cortex && (dst & ~0x20u) == 0xC00E0004) dst -= 0x10000;   // the DAC
 	if (m->debug) fprintf(stderr, "gp: dma%u %08x -> %08x x%u ctrl %08x\n", ch, src, dst, count, ctrl);
 	if (dst == 0xC0080008) {   // feeding the SPI port: the channel draining it runs alongside
 		int rx = -1;
@@ -407,6 +417,16 @@ static void dacRun(struct GpArm* m) {
 				memmove(s->dacFifo[c], s->dacFifo[c] + 1, --s->dacFill[c] * sizeof s->dacFifo[c][0]);
 			}
 			dacFeed(m, c);
+			if (m->cortex && !c) {   // both sides' samples in turn through the one FIFO, or one for both
+				if (*regAt(m, 0xC00D0020) & 0x400) {
+					s->dacOut[1] = s->dacOut[0];
+				} else if (s->dacFill[0]) {
+					int16_t const v = s->dacFifo[0][0];
+					s->dacOut[1] = (ctrlA & 0x800) ? v : (int16_t) (v ^ 0x8000);
+					memmove(s->dacFifo[0], s->dacFifo[0] + 1, --s->dacFill[0] * sizeof s->dacFifo[0][0]);
+					dacFeed(m, 0);
+				}
+			}
 			if (!s->dacFill[c]) *ctrl |= 0x8000;   // empty
 		}
 		dacIrqUpdate(m);
@@ -442,6 +462,12 @@ static void ppuWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		unsigned const shift = (a & 3) * 8;
 		uint32_t const mask = (size == 2 ? 0xFFFFu : 0xFFu) << shift;
 		v = (*r & ~mask) | (v << shift & mask);
+	}
+	// The later chip's palette memory is twice its window here, palette control bit 2 picking the half. What takes its
+	// colours from the second half isn't known: nothing has been seen to fill it
+	if (m->cortex && (off & 0x7000) == 0x1000 && (m->s.ppu[0xE8 / 4] & 4)) {
+		if (m->debug && v) fprintf(stderr, "gp: second palette half %04x = %08x\n", off, v);
+		return;
 	}
 	switch (off) {
 	case 0x188: m->s.tvIrqOn = v; tvIrqUpdate(m); break;
@@ -617,12 +643,25 @@ static uint32_t divided(struct GpArm* m, bool rest) {
 	return (uint32_t) (rest ? n % d : n / d);
 }
 
+// Whether the debug log takes this access: with GPARM_FEW=n only the first n from a place to an address
+static bool logged(const struct GpArm* m, uint32_t a) {
+	static uint8_t seen[1 << 16];
+	static int few = -1;
+	if (!m->debug) return false;
+	if (few < 0) few = getenv("GPARM_FEW") ? atoi(getenv("GPARM_FEW")) : 0;
+	uint8_t* const at = &seen[(a * 2654435761u ^ m->s.cpu.r[15] * 40503u) >> 8 & 0xFFFF];
+	return !few || (*at < few && ++*at);
+}
+
 static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
+	if (m->cortex && a >> 28 == 0xE) return cmSystemRead(m, a, size);
+	if (m->cortex && (a & 0xFFFFFFC0) == 0xC00E0000) a -= 0x10000;   // its DAC's place
+	else if (m->cortex && (a & 0xFFFFFFC0) == 0xC00D0000) a += 0x10000;
 	if (a == 0xF60040AC || a == 0xF60040B0) return divided(m, a == 0xF60040B0);
 	if ((a & 0xFFFFE000) == 0xD0400000) return gpArmSoundGet(m, a & 0x1FFF);
 	if ((a & 0xFFFF8000) == 0xD0500000) {
 		uint32_t const v = ppuRead(m, a) >> ((a & 3) * 8);
-		if (m->debug && (a & 0x7FFF) < 0x1000) fprintf(stderr, "gp: io read%d %08x = %08x at %08x\n", size * 8, a, v, m->s.cpu.r[15]);
+		if (logged(m, a) && (a & 0x7FFF) < 0x1000) fprintf(stderr, "gp: io read%d %08x = %08x at %08x\n", size * 8, a, v, m->s.cpu.r[15]);
 		return v;
 	}
 	uint32_t v = *regAt(m, a);
@@ -643,6 +682,14 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		else if (a == 0xC0000040 && m->s.sensor.phase != SENSOR_IDLE && !(*regAt(m, 0xC0000048) & 0x40)) v |= 0x40;
 		if (a == 0xC0000040 && m->nand && (!m->s.eeprom.out || !m->s.clock.out || (!m->s.camera.out && !m->cameraBeside))) v &= ~m->busData;   // the settings chip, clock chip or camera holding the data line low
 		else if (a == 0xC0000040 && m->nand && (m->s.eeprom.phase || m->s.clock.phase || (m->s.camera.phase && !m->cameraBeside)) && !(*regAt(m, 0xC0000048) & m->busData)) v |= m->busData;
+		if (m->cortex && a == 0xC0000020) {   // port B: a TV is plugged in, and its data line
+			v |= 0x100;
+			if (!(*regAt(m, 0xC0000028) & 0x20)) v = m->s.cm.tv.out ? v | 0x20 : v & ~0x20u;
+		}
+		if (m->cortex && a == 0xC0000060) {   // a packet has come
+			uint32_t const pin = m->nandPage == 4096 ? 0x200 : 0x4000;
+			v = cmRadioReady(m) ? v | pin : v & ~pin;
+		}
 		if (m->oldNand && a == 0xC0000060 && !(*regAt(m, 0xC0000068) & 0x8000)) {   // its clock chip on pins 14 and 15
 			if (!m->s.clock.out) v &= ~0x8000u;
 			else if (m->s.clock.phase) v |= 0x8000;
@@ -702,6 +749,8 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		}
 	}
 	switch (a) {
+	case 0xC0050010: if (m->cortex) v |= 1; break;   // its clock's port: done at once
+	case 0xC0050014: if (m->cortex) v = cmClockGet(m, *regAt(m, 0xC0050004) & 0xFF); break;
 	case 0xD0900000: v &= ~1u; break;   // NAND DMA: done at once
 	case 0xD0900140: v |= 0x8000; break;   // the NAND chip ready
 	case 0xD0900150: v = nandByte(m); break;
@@ -722,9 +771,13 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		break;
 	}
 	case 0xD0100034: v = m->s.fiqMask; break;
+	case 0xD020011C: if (m->cortex) v = (v & ~0x100u) | (v & 0x10) << 4; break;   // the SDRAM looks after itself: as soon as it's told to
+	case 0xD0200190: if (m->cortex) v &= ~1u; break;
+	case 0xD02001CC: if (m->cortex) v = 0x1010; break;
 	case 0xC0040054: v = m->s.rtcStatus; break;
 	case 0xC004005C: v = 0; break;   // the clock's registers written: never busy
 	case 0xC00A0004: case 0xC00A0010:
+		if (m->cortex && a == 0xC00A0010) *regAt(m, 0xC00A000C) &= ~7u;   // the radio's byte taken
 		if (m->card) v = sdRegRead(m->card, a & 0x1F);
 		break;
 	case 0xC00A0014:
@@ -757,7 +810,7 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 		break;
 	default: break;
 	}
-	if (m->debug) fprintf(stderr, "gp: io read%d %08x = %08x at %08x\n", size * 8, a, v, m->s.cpu.r[15]);
+	if (logged(m, a)) fprintf(stderr, "gp: io read%d %08x = %08x at %08x\n", size * 8, a, v, m->s.cpu.r[15]);
 	if (m->debug && a >= 0xC0000000 && a < 0xC0000100 && !(a & 0x1F)) {   // who reads a port, and for which pin
 		uint32_t const* const r = m->s.cpu.r;
 		fprintf(stderr, "gp: port %c at %08x from %08x r %x %x %x %x %x\n", 'A' + (int) (a >> 5 & 7), r[15], r[14], r[0], r[1], r[2], r[3], r[12]);
@@ -766,7 +819,13 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 }
 
 static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
-	if (m->debug && ((a & 0xFFFF8000) != 0xD0500000 || (a & 0x7FFF) < 0x1000)) fprintf(stderr, "gp: io write%d %08x = %08x at %08x\n", size * 8, a, v, m->s.cpu.r[15]);
+	if (m->cortex && a >> 28 == 0xE) {
+		cmSystemWrite(m, a, v, size);
+		return;
+	}
+	if (m->cortex && (a & 0xFFFFFFC0) == 0xC00E0000) a -= 0x10000;   // its DAC's place
+	else if (m->cortex && (a & 0xFFFFFFC0) == 0xC00D0000) a += 0x10000;
+	if (logged(m, a) && ((a & 0xFFFF8000) != 0xD0500000 || (a & 0x7FFF) < 0x1000)) fprintf(stderr, "gp: io write%d %08x = %08x at %08x\n", size * 8, a, v, m->s.cpu.r[15]);
 	if ((a & 0xFFFF8000) == 0xD0500000) {
 		ppuWrite(m, a, v, size);
 		return;
@@ -793,7 +852,7 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		*r = v;
 		return;
 	}
-	if ((a & 0xFFFFFFE0) == 0xC00A0000) {   // the SD card controller: a command and a stop are done at once
+	if (!m->cortex && (a & 0xFFFFFFE0) == 0xC00A0000) {   // the SD card controller: a command and a stop are done at once
 		if (m->card) sdRegWrite(m->card, a & 0x1F, v);
 		*r = a == 0xC00A0008 ? v & ~0xC0u : v;
 		return;
@@ -855,6 +914,16 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		return;
 	}
 	if ((a == 0xC00D0008 || a == 0xC00D0028) && (v & 0x100)) m->s.dacFill[(a >> 5) & 1] = 0;   // FIFO reset
+	// The SDRAM's timing being found: a start puts a pattern at the address in D0200194, and the program moves the delay
+	// (D0200140 bits 8-11, bit 11 half a step) until it no longer reads back, then goes halfway. Here it doesn't from 4 on
+	if (m->cortex && ((a == 0xD0200190 && (v & 1)) || (a == 0xD0200140 && m->s.cm.tuning) || a == 0xD0000010)) {
+		m->s.cm.tuning = a != 0xD0000010;
+		if (m->s.cm.tuning) {
+			uint32_t const at = *regAt(m, 0xD0200194), late = a == 0xD0200140 && (v & 0x400) ? ~0u : 0;
+			busWrite(m, at, 0x55AAAA55 ^ late, 4);
+			busWrite(m, at + 4, 0x99666699 ^ late, 4);
+		}
+	}
 	if (a == 0xC00C0004) {   // the ADC's manual conversion: bits 0-2 the channel, 6 starts, 14 interrupts
 		uint32_t c = (m->s.adcCtrl & ~0x4007u) | (v & 0x4007);
 		if (v & 0x8000) c &= ~0x8000u;   // done, written 1 to clear
@@ -930,6 +999,21 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	if (a == 0xD0900148 && m->s.nandMode == 4) m->s.nandCol = v & 0xFFFF;
 	if (a == 0xD090014C && m->s.nandMode == 4) m->s.nandRow = v;
 	if (a == 0xD0900150 && m->nand && m->s.nandMode == 4) nandPut(m, (uint8_t) v);
+	if (m->cortex && a == 0xD0900000 && (v & 9)) {   // bit 2 lets its interrupt through, bit 3 says it's done (written 1 to clear)
+		*r = (v & ~9u) | (v & 1) << 3;
+		cmLine(m, 47, (v & 5) == 5);
+	}
+	// The radio let go, and reset: port D's pins 10 and 15, or on the board with 4096-byte flash pages port C's 8 and 7
+	bool const second = m->nandPage == 4096;
+	if (m->cortex && a == (second ? 0xC0000044 : 0xC0000064)) {
+		if (v & (second ? 0x100 : 0x400)) m->s.cm.radioCount = 0;
+		if (!(v & (second ? 0x80 : 0x8000))) m->s.cm.padKnown = m->s.cm.padCalled = false;
+	}
+	if (m->cortex && a == 0xC00A0008) {
+		*regAt(m, 0xC00A0010) = cmRadio(m, (uint8_t) v);
+		*regAt(m, 0xC00A000C) = (*regAt(m, 0xC00A000C) & ~7u) | 1;
+	}
+	if (m->cortex && a == 0xC005000C && (v & 1)) cmClockPut(m, *regAt(m, 0xC0050004) & 0xFF, (uint8_t) *regAt(m, 0xC0050008));
 	if (a == 0xD0900000 && (v & 1) && m->nand) {   // NAND DMA: the length's bytes from the chip into memory, or with bit 1 back
 		uint32_t const to = *regAt(m, 0xD0900004), n = *regAt(m, 0xD0900008) & 0xFFFF;
 		for (uint32_t i = 0; i < n; i++) {
@@ -957,6 +1041,10 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	if (m->cameraBeside && a == 0xC00000C4 && (*regAt(m, 0xC00000C8) & 0x4000)) {   // pin 14 of port G holds the unit's power on
 		if (v & 0x4000) m->s.powerHeld = true;
 		else if (m->s.powerHeld) m->s.powerCut = true;
+	}
+	if (m->cortex && a >= 0xC0000024 && a < 0xC000002C) {
+		uint32_t const lines = *regAt(m, 0xC0000024) | ~*regAt(m, 0xC0000028);
+		i2cMemLines(&m->s.cm.tv, lines & 0x10, lines & 0x20);
 	}
 	if (m->oldNand && a >= 0xC0000064 && a < 0xC000006C) {
 		uint32_t const lines = *regAt(m, 0xC0000064) | ~*regAt(m, 0xC0000068);
@@ -999,6 +1087,8 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 // Memory: SDRAM from 0 (32 MB, the most any set uses, mirrored up to 0x10000000) and again from 0x20000000, internal
 // RAM at 0xF8000000
 static uint8_t* memAt(struct GpArm* m, uint32_t a) {
+	if (m->cortex && a >> 28 == 8) return m->sdram + (a & (GPARM_SDRAM - 1));   // past the cache
+	if (m->cortex && a - 0x1FFF0000 < 0x20000) return m->s.iram + (a & (GPARM_IRAM - 1));   // its own RAM lies across 20000000
 	if (GPARM_IN_SDRAM(a)) return m->sdram + (a & (GPARM_SDRAM - 1));
 	if ((a & 0xFFF00000) == 0xF8000000) return m->s.iram + (a & (GPARM_IRAM - 1));
 	return NULL;
@@ -1102,6 +1192,8 @@ static bool cp15Write(struct GpArm* m, uint32_t opcode, uint32_t value) {
 
 // The code of the dump's pages, if nandecc.c knows it: most of the written ones among 256 spread over it match.
 // Some boards have another on their first pages
+#include "cortexm.inc"
+
 static void nandEccFind(struct GpArm* m) {
 	uint32_t const stride = m->nandPage + m->nandSpare, rows = m->nandSize / stride;
 	m->eccRow = ~0u;
@@ -1166,6 +1258,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 		m->nandPage = 4096;
 		m->nandSpare = 128;
 	}
+	m->cortex = nand && nandSize > 0x1000 && !memcmp(nand, "NAND\x12\x05", 6);
 	if (nand) {
 		m->nandPoolSize = GPARM_NAND_POOL * 64 * (m->nandPage + m->nandSpare);
 		m->nandPool = malloc(m->nandPoolSize);
@@ -1270,6 +1363,25 @@ void gpArmReset(struct GpArm* m) {
 			break;
 		}
 	}
+	if (m->cortex) {
+		// The later header: at 0x10 the pages of the first stage, which is at the first block to begin with a Cortex-M's
+		// vectors: a stack and handlers in SDRAM, the handlers' addresses odd
+		unsigned const stride = m->nandPage + m->nandSpare, count = m->nand[0x10] | m->nand[0x11] << 8;
+		for (unsigned b = 1; b < 64 && (size_t) (b + 1) * 64 * stride <= m->nandSize; b++) {
+			uint8_t const* const p = m->nand + (size_t) b * 64 * stride;
+			if (p[3] || (p[0] & 3) || !p[2] || !(p[4] & 1) || p[7] || !(p[8] & 1) || p[11] || !(p[12] & 1) || p[15] || p[6] != p[10]) continue;
+			start = (uint32_t) p[6] << 16;
+			for (unsigned pg = 0; pg < count && pg < 512; pg++) memcpy(m->sdram + start + pg * m->nandPage, nandPageRead(m, b * 64 + pg), m->nandPage);
+			if (m->debug) fprintf(stderr, "gp: nand first stage at block %u, %u pages to %08x\n", b, count, start);
+			break;
+		}
+		cmReset(m, start);
+		cmTv(m);
+		*regAt(m, 0xD0200194) = GPARM_SDRAM - 0x100;   // (where isn't known: the program puts back what was there)
+		gpArmSoundReset(m);
+		gpArmSensorReset(m);
+		return;
+	}
 	struct GpArmCpu* const c = &m->s.cpu;
 	c->mode = MODE_SUPERVISOR;
 	c->cpsr = MODE_SUPERVISOR | PSR_I | PSR_F;
@@ -1324,6 +1436,15 @@ void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]) {
 	m->adc[!p->swapped] = (uint16_t) (down ? p->top + (int64_t) (stick[1] + 32768) * (p->bottom - p->top) / 65536 : 0);
 }
 
+// The registers and the top of the stack, for GPARM_STOP
+static void logStop(struct GpArm* m) {
+	fprintf(stderr, "gp: stop frame %u step %llu cpsr %08x regs", m->frames, (unsigned long long) m->steps, m->s.cpu.cpsr);
+	for (int r = 0; r < 16; r++) fprintf(stderr, " %08x", m->s.cpu.r[r]);
+	fprintf(stderr, "\ngp: stack");
+	for (uint32_t r = 0; r < 40; r++) fprintf(stderr, " %08x", busRead(m, m->s.cpu.r[13] + 4 * r, 4));
+	fprintf(stderr, "\n");
+}
+
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max) {
 	static unsigned long long traceFrom = ~0ull, traceTo = 0;
 	if (m->debug && traceFrom == ~0ull && getenv("GPARM_TRACE")) {
@@ -1355,6 +1476,20 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	// CPU at twice the bus clock, an instruction a CPU cycle)
 	for (int i = 0; i < 1600000 / 32; i++) {
 		for (int k = 0; k < 32; k++) {
+			if (m->cortex) {
+				if (m->s.irqLines != m->s.cm.sources) cmSources(m);
+				if (m->s.cm.look) cmInterrupts(m);
+				if (m->s.cpu.halted) break;
+				if (m->steps >= traceFrom && m->steps < traceTo) fprintf(stderr, "gp: t %llu %08x %08x r0 %08x r1 %08x r2 %08x r3 %08x sp %08x lr %08x\n", (unsigned long long) m->steps, m->s.cpu.r[15], m->s.cpu.cpsr, m->s.cpu.r[0], m->s.cpu.r[1], m->s.cpu.r[2], m->s.cpu.r[3], m->s.cpu.r[13], m->s.cpu.r[14]);
+				if (m->s.cpu.r[15] + 4 == stopAt && stops < 40) {
+					stops++;
+					logStop(m);
+				}
+				if (hist) hist[(m->s.cpu.r[15] >> 4) & 0xFFFFF]++;
+				cmStep(m);
+				m->steps++;
+				continue;
+			}
 			if (m->s.cpu.halted) {
 				if (irqLine(m) || fiqLine(m)) m->s.cpu.halted = false;
 				else break;
@@ -1368,16 +1503,13 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 			if (m->steps >= traceFrom && m->steps < traceTo) fprintf(stderr, "gp: t %llu %08x %08x r0 %08x r1 %08x r2 %08x r3 %08x sp %08x lr %08x\n", (unsigned long long) m->steps, m->s.cpu.r[15], m->s.cpu.cpsr, m->s.cpu.r[0], m->s.cpu.r[1], m->s.cpu.r[2], m->s.cpu.r[3], m->s.cpu.r[13], m->s.cpu.r[14]);
 			if (m->s.cpu.r[15] == stopAt && stops < 8) {
 				stops++;
-				fprintf(stderr, "gp: stop frame %u step %llu cpsr %08x regs", m->frames, (unsigned long long) m->steps, m->s.cpu.cpsr);
-				for (int r = 0; r < 16; r++) fprintf(stderr, " %08x", m->s.cpu.r[r]);
-				fprintf(stderr, "\ngp: stack");
-				for (uint32_t r = 0; r < 40; r++) fprintf(stderr, " %08x", busRead(m, m->s.cpu.r[13] + 4 * r, 4));
-				fprintf(stderr, "\n");
+				logStop(m);
 			}
 			if (hist) hist[(m->s.cpu.r[15] >> 4) & 0xFFFFF]++;
 			gparm_stepInstruction(m);
 			m->steps++;
 		}
+		if (m->cortex) cmTick(m, 32);
 		timersRun(m, 32);
 		if (m->s.timerOverflows[4] != m->s.dacTicks) dacRun(m);
 		m->s.soundPart += 32 * 3;
@@ -1407,7 +1539,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 			m->s.line = line;
 			if (line == 480) {
 				// (each only with its output on: a program with both handlers would hand the other a buffer it keeps)
-				m->s.tvIrq |= (m->s.ppu[0xF0 / 4] & 1 ? 0x800 : 0) | (m->s.ppu[0x140 / 4] & 1 ? 0x2000 : 0)
+				m->s.tvIrq |= (m->s.ppu[0xF0 / 4] & 1 ? 0x800 : 0) | (m->cortex && (m->s.ppu[0x2C0 / 4] & 1) ? 0x80000 : 0) | (m->s.ppu[0x140 / 4] & 1 ? 0x2000 : 0)
 				            | (m->s.ppu[0x1FC / 4] & 0x80 ? 0 : 1);
 				if (m->camera && gpArmCameraFrame(m)) m->s.tvIrq |= 0x40;
 				tvIrqUpdate(m);
@@ -1462,6 +1594,7 @@ void gpArmLoaded(struct GpArm* m) {
 	struct GpArmState* const s = &m->s;
 	if (s->spiFill > 7) s->spiFill = 7;
 	if (s->tiltFill > 7) s->tiltFill = 7;
+	if (s->cm.padRead > 13) s->cm.padRead = 13;
 	if (s->nandSlots > GPARM_NAND_POOL) s->nandSlots = GPARM_NAND_POOL;
 	for (unsigned i = 0; i < GPARM_NAND_BLOCKS; i++) if (s->nandSlot[i] > GPARM_NAND_POOL) s->nandSlot[i] = 0xFF;
 	for (unsigned c = 0; c < 2; c++) if (s->dacFill[c] > 16) s->dacFill[c] = 16;
@@ -1471,6 +1604,7 @@ void gpArmLoaded(struct GpArm* m) {
 	s->keyPins.bits &= 15;
 	i2cMemLoaded(&s->eeprom);
 	i2cMemLoaded(&s->clock);
+	i2cMemLoaded(&s->cm.tv);
 	i2cMemLoaded(&s->camera);
 	if (m->card) sdLoaded(m->card);
 	if (s->panel.shownX + s->panel.shownW > GPARM_PANEL || s->panel.shownY + s->panel.shownH > GPARM_PANEL) s->panel.shownW = 0;

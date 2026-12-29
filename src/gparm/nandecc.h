@@ -7,12 +7,12 @@
 #include <stdint.h>
 
 // The error correction of the NAND boards' pages. A dump holds the flash as it was read, bits that had
-// flipped included, and the chip puts them right from the parity in the spare bytes. Three BCH codes, worked
+// flipped included, and the chip puts them right from the parity in the spare bytes. Four BCH codes, worked
 // out from the dumps; each takes a page's 2048 bytes in chunks, some of the spare ones with them:
 // eight bits in each of four chunks of 515 bytes, sixteen in each of two of 1024 and 4, or twenty-four in
-// each of two of 1024 and 6, or of four in a page of 4096.
+// each of two of 1024 and 6, or of four in a page of 4096, or twelve in each of eight of 516 in such a page.
 
-enum NandEccKind { NAND_ECC_8, NAND_ECC_16, NAND_ECC_24, NAND_ECC_24_LARGE, NAND_ECC_KINDS };
+enum NandEccKind { NAND_ECC_8, NAND_ECC_16, NAND_ECC_24, NAND_ECC_24_LARGE, NAND_ECC_12_LARGE, NAND_ECC_KINDS };
 
 struct NandEccCode;
 

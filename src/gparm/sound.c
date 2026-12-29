@@ -52,7 +52,12 @@ uint32_t gpArmSoundGet(struct GpArm* m, uint32_t o) {
 
 void gpArmSoundPut(struct GpArm* m, uint32_t o, uint32_t v) {
 	int const i = soundIndex(o);
-	if (i >= 0) gpSoundWrite(m, (unsigned) i, (uint16_t) v);
+	if (i < 0) return;
+	if (m->cortex && i < 0x200) {   // the later chip has the high bits in 0x0E: the sample's, and from bit 6 the loop's, taken as the same
+		if ((i & 15) == 15) return;
+		if ((i & 15) == 14) gpSoundWrite(m, (unsigned) i + 1, v & 0x3F);
+	}
+	gpSoundWrite(m, (unsigned) i, (uint16_t) v);
 }
 
 void gpArmSoundSample(struct GpArm* m) {

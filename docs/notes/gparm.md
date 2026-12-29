@@ -15,7 +15,7 @@ code and from the register names in GeneralPlus's published driver headers. Each
 - There are 512 sprites, and a count of 0 is all of them. The memory past them is free: one program keeps sound there.
 - A layer with control bit 0 is one picture without tiles, its rows as wide as the screen, in the palette's colours or
   with bit 7 in 16 bits.
-- Sprites turn in 64ths of a full turn and zoom in 32nds.
+- Sprites turn in 64ths of a full turn. Their zoom is in 32nds up to 32, full size, and in quarters above: 33 is 1.25, 36 is 2, 63 is 8.75.
 - YUYV pairs are in memory as V, Y0, U, Y1 in pixel order 3 and scaler format 4.
 
 ## JPEG unit (`0xD0700000`, interrupt 23, `jpeg.c`)
@@ -142,3 +142,22 @@ the wirings in a table.
 - Status bit 4 is the alarm: the program looks at it as it starts, to tell an alarm from the power key.
 - Port F pin 8 is the power key, B8 goes right and confirms, B9 goes left and back. The date and time are asked for
   until every page of that is done, and only then does the settings file say so.
+
+## The units with the later chip (`leappawp`, `leapland`)
+
+A Cortex-M4 with its floating point unit in place of the ARM9, most of the same devices, and an HDMI picture of 720 by 405.
+There's no documentation for the chip here: all of this is from the two programs.
+
+- Interrupts go through the Cortex's own controller. The clock settings are written through a port of their own.
+- The first stage is at NAND block 16 and goes to `0x800000`.
+- `leapland`'s flash has 12 correctable errors for each 516 bytes, in 20 bytes of parity with the last 4 bits unused.
+  The dump has flipped bits, and one of them cuts a resource list short.
+- The pad is wireless. The receiver's register `0x50` gives 12-byte packets: the length, the pad's ID (`41 52 51 31`),
+  `61 32 7A`, then `7A` until the unit has answered and `70` after, the buttons' low and high byte, a running count and a
+  check byte. Port D (`0xC0000060`) says a packet is there on bit 14, or bit 9 on `leapland`.
+- Buttons: select `1`, up `2`, right `4`, left `8`, down `10`, B `20`, A `40`, X `80`, start `100`.
+- Sound channel register `0x0E` holds the address's high bits, 0-5 for the sample and 6-11 for its loop. `0x0F`, where
+  the earlier chip has them, is written 0.
+- The palette has one colour to a word, 256 to a bank. Its memory is 8 KB seen through 4 KB at `0x1000`: register `0xE8`
+  bit 2 picks the half. What uses the second half isn't known. Both programs leave it empty.
+- 32-bit pixels have blue first. Sprite formats 3 and 15 are as `pdcm2`'s.

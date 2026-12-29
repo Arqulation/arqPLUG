@@ -13,7 +13,7 @@
 
 #include "gparm/nandecc.h"
 
-enum { PAGE = 4096 + 192 };
+enum { PAGE = 4096 + 256 };
 
 static struct NandEcc ecc;
 static uint8_t good[PAGE], page[PAGE];
@@ -26,7 +26,7 @@ static void hex(uint8_t* to, const char* from) {
 }
 
 int main(void) {
-	static struct { const char* spare; unsigned errors, chunks, data, spareBytes, parity; } const kinds[NAND_ECC_KINDS] = {
+	static struct { const char* spare; unsigned errors, chunks, data, spareBytes, parity, unused; } const kinds[NAND_ECC_KINDS] = {
 		{"ffff66ffffffffffffffffff8d572f0367c3601bb3c571b6f24e8c9d522d6c7ccbc3121419374e8c9d522d6c7ccbc3121419374e8c9d522d6c7ccbc312141937",
 		 8, 4, 515, 0, 13},
 		{"ffff66fff5db1e2eea8087f958784579c12db7b40b3277488a20417985fab2d2ffffffffc47061e56fdb6ea663ea97050ae02fe4c9c5bfb2fd652f6bb6e34ee8",
@@ -39,6 +39,12 @@ int main(void) {
 		 "ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd"
 		 "ffffffffffffc69a95042c2e4206fe5eab609951aab2d6238c6de39ca1859f19d3852a3d0a86234fa334dc3c5006dcdd",
 		 24, 4, 1024, 6, 42},
+		{"fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa2b8245390e35bb"
+		 "c34df3e614f30e267041f7fd82a516efa322cd1c44be164cf56a8097872e04f482a516efa322cd1c"
+		 "44be164cf56a8097872e04f482a516efa322cd1c44be164cf56a8097872e04f482a516efa322cd1c"
+		 "44be164cf56a8097872e04f482a516efa322cd1c44be164cf56a8097872e04f482a516efa322cd1c"
+		 "44be164cf56a8097872e04f482a516efa322cd1c44be164cf56a8097872e04f4",
+		 12, 8, 516, 0, 20, 4},
 	};
 	int failures = 0;
 	uint32_t seed = 1;
@@ -58,9 +64,10 @@ int main(void) {
 			for (unsigned chunk = 0; chunk < kinds[k].chunks; chunk++) {
 				for (unsigned n = 0; n < flips;) {
 					seed = seed * 1103515245 + 12345;
-					unsigned const bit = (seed >> 8) % (bytes * 8), in = bit / 8;
+					unsigned const bit = (seed >> 8) % (bytes * 8 - kinds[k].unused), in = bit / 8;
 					unsigned const at = in < kinds[k].data ? chunk * kinds[k].data + in :
-						k ? data + chunk * each + in - kinds[k].data : 2060 + (3 - chunk) * 13 + in - kinds[k].data;
+						kinds[k].spareBytes ? data + chunk * each + in - kinds[k].data :
+						kinds[k].chunks * kinds[k].data + (kinds[k].chunks - 1 - chunk) * each + in - kinds[k].data;
 					uint8_t const one = (uint8_t) (1u << (bit & 7));
 					if ((page[at] ^ good[at]) & one) continue;
 					page[at] ^= one;

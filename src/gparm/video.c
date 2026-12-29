@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "gparm.h"
+#include "../plug.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,7 @@
 
 enum {
 	P_BLEND = 0xA8, P_FADE = 0xC0, P_PAL_CTRL = 0xE8, P_TV_CTRL = 0xF0, P_SPRITE_CTRL = 0x108, P_TFT_CTRL = 0x140,
-	P_FBI = 0x1E0, P_FBO = 0x1E8, P_GO = 0x1F0, P_MISC = 0x1F8, P_ENABLE = 0x1FC, P_TFT_FBI = 0x33C, P_FREE_SIZE = 0x36C,
+	P_FBI = 0x1E0, P_FBO = 0x1E8, P_GO = 0x1F0, P_MISC = 0x1F8, P_ENABLE = 0x1FC, P_TFT_FBI = 0x33C, P_HDMI = 0x2C0, P_FREE_SIZE = 0x36C,
 	P_SPRITE_SEGMENT = 0x88,
 };
 
@@ -69,9 +70,10 @@ static uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
 }
 
 // A colour of the palette's 2048 (four banks of 512): two to a word, or with MISC bit 15 one to a word
-// in its low half, 256 a bank. (That bit isn't documented; the sets that set it fill their palettes so)
+// in its low half, 256 a bank, as the later chip's always are. (That bit isn't documented; the sets that set
+// it fill their palettes so)
 static inline uint16_t colour(const struct GpArm* m, unsigned i) {
-	if (m->s.ppu[P_MISC / 4] & 0x8000) return (uint16_t) m->s.ppu[0x1000 / 4 + (i >> 9) * 256 + (i & 0xFF)];
+	if ((m->s.ppu[P_MISC / 4] & 0x8000) || m->cortex) return (uint16_t) m->s.ppu[0x1000 / 4 + (i >> 9) * 256 + (i & 0xFF)];
 	return (uint16_t) (m->s.ppu[0x1000 / 4 + i / 2] >> (i & 1) * 16);
 }
 
@@ -131,7 +133,8 @@ static uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, int fad
 static void alphaPixel32(const struct GpArm* m, uint16_t* to, uint32_t at) {
 	unsigned const level = (gfxByte(m, at) * 32 + 127) / 255;
 	if (!level) return;
-	uint16_t const rgb = (uint16_t) ((gfxByte(m, at + 1) >> 3) << 10 | (gfxByte(m, at + 2) >> 3) << 5 | gfxByte(m, at + 3) >> 3);
+	unsigned const red = m->cortex ? 3 : 1;   // the later chip has blue first
+	uint16_t const rgb = (uint16_t) ((gfxByte(m, at + red) >> 3) << 10 | (gfxByte(m, at + 2) >> 3) << 5 | gfxByte(m, at + 4 - red) >> 3);
 	*to = level == 32 ? rgb : rgbMix((*to & 0x8000) ? 0 : *to, rgb, level);
 }
 
@@ -493,8 +496,8 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		                      : number == 1 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_RGB555
 		                      : number == 5 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_ARGB32
 		                      : number == 7 && (reg(m, P_MISC) & 0x8008)  ? SPRITE_YUYV
-		                      : number == 3 && (effects || m->oldNand)      ? SPRITE_RGB565
-		                      : (number == 9 && effects) || (number == 15 && m->oldNand) ? SPRITE_BLEND
+		                      : number == 3 && (effects || m->oldNand || m->cortex) ? SPRITE_RGB565
+		                      : (number == 9 && effects) || (number == 15 && (m->oldNand || m->cortex)) ? SPRITE_BLEND
 		                                                                   : SPRITE_PALETTE;
 		unsigned const bytesPerRow = format == SPRITE_ARGB32 ? w * 4 : format ? w * 2 : bpp * w / 8;
 		// Direct addressing (control bit 4): the character number is the picture's offset from the
@@ -515,7 +518,7 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		}
 		// Control bit 6 turns sprites and bit 7 zooms them (a zoom of 0 is taken as none: not known)
 		unsigned const turn = (ctrl & 0x40) ? w0 >> 26 : 0, zoomed = (ctrl & 0x80) ? w1 >> 10 & 63 : 32;
-		unsigned const zoom = zoomed ? zoomed : 32;
+		unsigned const zoom = !zoomed ? 32 : zoomed <= 32 ? zoomed : 32 + (zoomed - 32) * 8;   // 32nds to full size, then quarters
 		int x = (int) (w0 >> 16 & 0x3FF), y = (int) (w1 & 0x3FF);
 		x = x >= 0x200 ? x - 0x400 : x;
 		y = y >= 0x200 ? y - 0x400 : y;
@@ -629,6 +632,17 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 	unsigned w, h;
 	gpArmPpuSize(m, &w, &h);
 	bool const ppu = reg(m, P_ENABLE) & 1, tv = reg(m, P_TV_CTRL) & 1, tft = reg(m, P_TFT_CTRL) & 1;
+	if (m->cortex) {   // the later chip's HDMI, which brings the buffer up to the TV's size itself
+		m->width = w;
+		m->height = h > PLUG_MAX_HEIGHT ? PLUG_MAX_HEIGHT : h;
+		bool const on = reg(m, P_HDMI) & 1, yuv = yuvBuffer(m);
+		int const fade = (int) (reg(m, P_FADE) & 0xFF);
+		for (unsigned y = 0; y < m->height; y++) {
+			uint32_t const row = reg(m, P_FBI) + y * w * 2;
+			for (unsigned x = 0; x < w; x++) picture[y * w + x] = !on ? 0 : yuv ? readYuv(m, row, x, fade) : rgb888(m, gfxHalf(m, row + x * 2));
+		}
+		return;
+	}
 	if (!ppu && tft) {
 		// The panel's own size, from its period registers (a size less 1), for a program that draws
 		// without the picture unit
