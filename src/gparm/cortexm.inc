@@ -1153,20 +1153,44 @@ static void cmNarrow(struct GpArm* m, uint32_t at, uint32_t op, bool flags) {   
 	}
 }
 
+// The two halfwords at an address: where the program was fetched from last is kept, a page at a time
+static inline uint32_t cmFetch(struct GpArm* m, uint32_t at) {
+	if (at >> 12 != m->codePage || !m->code) {
+		m->code = memAt(m, at & ~0xFFFu);
+		m->codePage = at >> 12;
+	}
+	if (!m->code || (at & 0xFFF) > 0xFFC) return busRead(m, at, 2) << 16 | busRead(m, at + 2, 2);
+	uint16_t half[2];
+	memcpy(half, m->code + (at & 0xFFF), 4);
+	return (uint32_t) half[0] << 16 | half[1];
+}
+
 static inline void cmStep(struct GpArm* m) {
 	struct GpArmCpu* const c = &m->s.cpu;
-	uint32_t const at = c->r[15];
-	uint32_t const op = busRead(m, at, 2);
-	bool const wide = op >> 11 > 0x1C;
+	uint32_t const at = c->r[15], op = cmFetch(m, at);
+	bool const wide = op >> 27 > 0x1C;
 	uint8_t const it = m->s.cm.it;
 	c->r[15] = at + (wide ? 4 : 2);
-	uint32_t const low = wide ? busRead(m, at + 2, 2) : 0;
 	if (it) {
 		m->s.cm.it = it & 7 ? (uint8_t) ((it & 0xE0) | (it << 1 & 0x1F)) : 0;
 		if (!cmCond(m, it >> 4)) return;
 	}
-	if (wide) cmWide(m, at, op << 16 | low);
-	else cmNarrow(m, at, op, !it);
+	if (wide) cmWide(m, at, op);
+	else cmNarrow(m, at, op >> 16, !it);
+}
+
+// n instructions, or fewer if it halts
+static __attribute__((noinline)) void cmRun(struct GpArm* m, unsigned n) {
+	for (unsigned i = 0; i < n; i++) {
+		if (m->s.irqLines != m->s.cm.sources) cmSources(m);
+		if (m->s.cm.look) cmInterrupts(m);
+		if (m->s.cpu.halted) {
+			n = i;
+			break;
+		}
+		cmStep(m);
+	}
+	m->steps += n;
 }
 
 static void cmReset(struct GpArm* m, uint32_t vectors) {

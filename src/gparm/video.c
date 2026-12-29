@@ -34,6 +34,12 @@ static inline uint8_t gfxByte(const struct GpArm* m, uint32_t a) {
 	return GPARM_IN_SDRAM(a) ? m->sdram[a & (GPARM_SDRAM - 1)] : 0;
 }
 
+// Four bytes in a row, zeroes from outside it
+static inline uint8_t const* gfxWord(const struct GpArm* m, uint32_t a) {
+	static uint8_t const none[4];
+	return GPARM_IN_SDRAM(a) && (a & (GPARM_SDRAM - 1)) <= GPARM_SDRAM - 4 ? m->sdram + (a & (GPARM_SDRAM - 1)) : none;
+}
+
 static inline uint16_t gfxHalf(const struct GpArm* m, uint32_t a) {
 	return (uint16_t) (gfxByte(m, a) | gfxByte(m, a + 1) << 8);
 }
@@ -119,22 +125,37 @@ static uint8_t clip8(int v) {
 // Where a pair's bytes are: Y of the first and second pixels, U and V
 static uint8_t const yuvOrder[4][4] = { { 0, 2, 1, 3 }, { 1, 3, 0, 2 }, { 0, 2, 3, 1 }, { 1, 3, 2, 0 } };
 
+static inline uint32_t yuvColour(int y, int u, int v, int fade) {
+	int const ch[3] = { y + (359 * v + 128) / 256, y - (88 * u + 183 * v) / 256, y + (454 * u + 128) / 256 };
+	return (uint32_t) clip8(clip8(ch[0]) - fade) << 16 | (uint32_t) clip8(clip8(ch[1]) - fade) << 8 | clip8(clip8(ch[2]) - fade);
+}
+
 static uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, int fade) {
 	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
 	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
-	uint32_t const pair = row + (x & ~1u) * 2;
-	int const y = gfxByte(m, pair + order[x & 1]), u = (int) (gfxByte(m, pair + order[2]) ^ sign) - 128,
-	          v = (int) (gfxByte(m, pair + order[3]) ^ sign) - 128;
-	int ch[3] = { y + (359 * v + 128) / 256, y - (88 * u + 183 * v) / 256, y + (454 * u + 128) / 256 };
-	return (uint32_t) clip8(clip8(ch[0]) - fade) << 16 | (uint32_t) clip8(clip8(ch[1]) - fade) << 8 | clip8(clip8(ch[2]) - fade);
+	uint8_t const* const p = gfxWord(m, row + (x & ~1u) * 2);
+	return yuvColour(p[order[x & 1]], (int) (p[order[2]] ^ sign) - 128, (int) (p[order[3]] ^ sign) - 128, fade);
+}
+
+// A row of them
+static void readYuvRow(const struct GpArm* m, uint32_t row, unsigned w, int fade, uint32_t* to) {
+	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
+	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
+	for (unsigned x = 0; x < w; x += 2) {
+		uint8_t const* const p = gfxWord(m, row + 2 * x);
+		int const u = (int) (p[order[2]] ^ sign) - 128, v = (int) (p[order[3]] ^ sign) - 128;
+		to[x] = yuvColour(p[order[0]], u, v, fade);
+		if (x + 1 < w) to[x + 1] = yuvColour(p[order[1]], u, v, fade);
+	}
 }
 
 // A 32-bit pixel, a byte each of alpha, red, green and blue, over what's on the line
 static void alphaPixel32(const struct GpArm* m, uint16_t* to, uint32_t at) {
-	unsigned const level = (gfxByte(m, at) * 32 + 127) / 255;
+	uint8_t const* const p = gfxWord(m, at);
+	unsigned const level = (p[0] * 32 + 127) / 255;
 	if (!level) return;
 	unsigned const red = m->cortex ? 3 : 1;   // the later chip has blue first
-	uint16_t const rgb = (uint16_t) ((gfxByte(m, at + red) >> 3) << 10 | (gfxByte(m, at + 2) >> 3) << 5 | gfxByte(m, at + 4 - red) >> 3);
+	uint16_t const rgb = (uint16_t) ((p[red] >> 3) << 10 | (p[2] >> 3) << 5 | p[4 - red] >> 3);
 	*to = level == 32 ? rgb : rgbMix((*to & 0x8000) ? 0 : *to, rgb, level);
 }
 
@@ -462,13 +483,14 @@ static void drawTurned(struct GpArm* m, unsigned line, int cx, int cy, unsigned 
 	}
 }
 
-static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
+// The sprites as their registers have them, worked out before a picture is drawn: nothing changes them while it is
+static void readSprites(struct GpArm* m) {
+	memset(m->spriteCount, 0, sizeof m->spriteCount);
 	uint32_t const ctrl = reg(m, P_SPRITE_CTRL);
 	if (!(ctrl & 1)) return;
 	uint32_t const segment = reg(m, P_SPRITE_SEGMENT);
 	// Fours of sprites, 0 all 512 of them. The memory past those is free: one program keeps sound in it
 	unsigned const count = (ctrl >> 8 & 0xFF) ? (ctrl >> 8 & 0xFF) * 4 : 512;
-	unsigned const wrap = 0x3FF;
 	// With control bit 16 (special effects) an entry is twice as long, its second half the effect's (not drawn).
 	// The chip that has it also counts its palette banks in 256 colours, not 512, and has two more formats
 	bool const effects = ctrl & 0x10000;
@@ -483,7 +505,7 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		bool const later = reg(m, P_MISC) & 0x8000, mode25 = reg(m, P_ENABLE) & 0x200;
 		unsigned const attr = w1 >> 16 ^ (corners ? (later ? 4u : 0u) : (later || mode25) ? 12u : 0u);
 		uint32_t tile = (w0 & 0xFFFF) | (uint32_t) (extra & 0x7F) << 16;
-		if (!tile || (attr >> 12 & 3) != depth) continue;
+		if (!tile) continue;
 		// The extended entry's large size bit (bit 2 of its second halfword): sizes four times as big. Only with
 		// the extended entries on: a program that leaves them off may have anything in that RAM
 		unsigned const large = (ctrl & 0x7C0000) && (m->s.ppu[0x6000 / 4 + n] >> 16 & 4) ? 2 : 0;
@@ -510,10 +532,12 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 		if (reg(m, P_PAL_CTRL) & 1) base |= (reg(m, P_MISC) & 0x8000) ? 0x100 : 0x200;
 		base |= ((attr >> 15 & 1) << 1 | (extra >> 7 & 1)) * (effects ? 256 : 512);
 		unsigned const level = ((extra >> 8 & 0x3F) + 1) / 2;
+		struct GpArmSprite* const s = &m->sprites[attr >> 12 & 3][m->spriteCount[attr >> 12 & 3]++];
+		*s = (struct GpArmSprite) { .n = n, .at = at, .w = w, .h = h, .bpp = bpp, .bytesPerRow = bytesPerRow, .attr = attr,
+		                            .base = base, .level = level, .format = format, .rows = 0x400 };
 		// 2.5D sprites; one whose corner words are clear is a plain one
 		if (mode25 && corners) {
-			drawSprite25(m, line, &m->s.ppu[0x2000 / 4 + 4 * n], ctrl, at, w, h, bpp, bytesPerRow, attr, base, level,
-			             format);
+			s->tilted = true;
 			continue;
 		}
 		// Control bit 6 turns sprites and bit 7 zooms them (a zoom of 0 is taken as none: not known)
@@ -526,24 +550,50 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 			x = (int) m->lineWidth / 2 + x - (int) w / 2;
 			y = middleLine(m) - 1 - y - (int) h / 2;
 		}
-		if (turn || zoom != 32) {
-			drawTurned(m, line, x + (int) w / 2, y + (int) h / 2, turn, zoom, at, w, h, bpp, bytesPerRow, attr, base, level,
-			           format);
-			continue;
-		}
-		unsigned const row = (line - (unsigned) y) & wrap;
-		if (row >= h) continue;
-		if (format) {
-			for (unsigned i = 0; i < w; i++) {
-				unsigned const sx = ((unsigned) x + i) & wrap;
-				unsigned const px = (attr & 4) ? w - 1 - i : i, py = (attr & 8) ? h - 1 - row : row;
-				if (sx < m->lineWidth) directPixel(m, &m->line[sx], at + bytesPerRow * py, px, format, base, attr & 0x4000, level);
+		s->x = x;
+		s->y = y;
+		if (turn || zoom != 32) {   // about its middle
+			int const reach = (int) ((w + h) * zoom / 64) + 2;
+			s->turn = turn;
+			s->zoom = zoom;
+			if (2 * reach < 0x400) {   // (not across the screen's own wrap: drawTurned has none)
+				s->top = y + (int) h / 2 - reach;
+				s->rows = 2 * (unsigned) reach;
 			}
+		} else {
+			s->top = y;
+			s->rows = h;
+		}
+	}
+}
+
+static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
+	unsigned const wrap = 0x3FF;
+	for (unsigned i = 0; i < m->spriteCount[depth]; i++) {
+		struct GpArmSprite const* const s = &m->sprites[depth][i];
+		if (s->rows < 0x400 && ((line - (unsigned) s->top) & wrap) >= s->rows) continue;
+		unsigned const w = s->w, h = s->h, attr = s->attr;
+		bool const blend = attr & 0x4000;
+		if (s->tilted) {
+			drawSprite25(m, line, &m->s.ppu[0x2000 / 4 + 4 * s->n], reg(m, P_SPRITE_CTRL), s->at, w, h, s->bpp, s->bytesPerRow,
+			             attr, s->base, s->level, s->format);
 			continue;
 		}
-		unsigned const r = (attr & 8) ? h - 1 - row : row;
-		strip(m, (int) ((unsigned) x & wrap), w, at + bytesPerRow * r, bpp, attr & 4, base,
-		      attr & 0x4000, level, wrap);
+		if (s->zoom) {
+			drawTurned(m, line, s->x + (int) w / 2, s->y + (int) h / 2, s->turn, s->zoom, s->at, w, h, s->bpp, s->bytesPerRow,
+			           attr, s->base, s->level, s->format);
+			continue;
+		}
+		unsigned const row = (line - (unsigned) s->y) & wrap;
+		uint32_t const from = s->at + s->bytesPerRow * ((attr & 8) ? h - 1 - row : row);
+		if (!s->format) {
+			strip(m, (int) ((unsigned) s->x & wrap), w, from, s->bpp, attr & 4, s->base, blend, s->level, wrap);
+			continue;
+		}
+		for (unsigned i = 0; i < w; i++) {
+			unsigned const sx = ((unsigned) s->x + i) & wrap;
+			if (sx < m->lineWidth) directPixel(m, &m->line[sx], from, (attr & 4) ? w - 1 - i : i, s->format, s->base, blend, s->level);
+		}
 	}
 }
 
@@ -563,17 +613,23 @@ static inline uint16_t rgb565(uint16_t c) {
 static void writeYuvLine(struct GpArm* m, uint32_t at, unsigned w) {
 	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
 	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
+	static uint8_t const full[32] = { 0, 8, 16, 24, 32, 41, 49, 57, 65, 74, 82, 90, 98, 106, 115, 123,
+	                                  131, 139, 148, 156, 164, 172, 180, 189, 197, 205, 213, 222, 230, 238, 246, 255 };
 	for (unsigned x = 0; x + 1 < w; x += 2) {
 		int y[2], u = 0, v = 0;
 		for (unsigned i = 0; i < 2; i++) {
 			unsigned const c = m->line[x + i];
-			int const r = (int) ((c >> 10 & 31) * 255 / 31), g = (int) ((c >> 5 & 31) * 255 / 31), b = (int) ((c & 31) * 255 / 31);
+			int const r = full[c >> 10 & 31], g = full[c >> 5 & 31], b = full[c & 31];
 			y[i] = (77 * r + 150 * g + 29 * b + 128) >> 8;
 			u += -43 * r - 85 * g + 128 * b;
 			v += 128 * r - 107 * g - 21 * b;
 		}
-		uint8_t const bytes[4] = { clip8(y[0]), clip8(y[1]), (uint8_t) (clip8(u / 512 + 128) ^ sign), (uint8_t) (clip8(v / 512 + 128) ^ sign) };
-		for (unsigned i = 0; i < 4; i++) m->sdram[(at + 2 * x + order[i]) & (GPARM_SDRAM - 1)] = bytes[i];
+		uint8_t bytes[4];
+		bytes[order[0]] = clip8(y[0]);
+		bytes[order[1]] = clip8(y[1]);
+		bytes[order[2]] = (uint8_t) (clip8(u / 512 + 128) ^ sign);
+		bytes[order[3]] = (uint8_t) (clip8(v / 512 + 128) ^ sign);
+		for (unsigned i = 0; i < 4; i++) m->sdram[(at + 2 * x + i) & (GPARM_SDRAM - 1)] = bytes[i];
 	}
 }
 
@@ -593,6 +649,7 @@ void gpArmPpuDraw(struct GpArm* m) {
 	}
 	bool const yuv = yuvBuffer(m);
 	uint32_t const to = reg(m, P_FBO);
+	readSprites(m);
 	for (unsigned line = first; line < h; line += step) {
 		composeLine(m, line);
 		uint32_t const at = to + line * w * 2;
@@ -639,7 +696,11 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 		int const fade = (int) (reg(m, P_FADE) & 0xFF);
 		for (unsigned y = 0; y < m->height; y++) {
 			uint32_t const row = reg(m, P_FBI) + y * w * 2;
-			for (unsigned x = 0; x < w; x++) picture[y * w + x] = !on ? 0 : yuv ? readYuv(m, row, x, fade) : rgb888(m, gfxHalf(m, row + x * 2));
+			if (on && yuv) {
+				readYuvRow(m, row, w, fade, picture + y * w);
+				continue;
+			}
+			for (unsigned x = 0; x < w; x++) picture[y * w + x] = on ? rgb888(m, gfxHalf(m, row + x * 2)) : 0;
 		}
 		return;
 	}
@@ -662,6 +723,7 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 	if (ppu && !(reg(m, P_ENABLE) & 0x80)) {   // line mode: drawn as shown
 		m->lineWidth = w;
 		m->lineHeight = h;
+		readSprites(m);
 		for (unsigned y = 0; y < outH; y++) {
 			composeLine(m, y * h / outH);
 			for (unsigned x = 0; x < outW; x++) picture[y * outW + x] = rgb888(m, rgb565(m->line[x * w / outW]));
@@ -671,6 +733,10 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 	uint32_t const from = tv ? reg(m, P_FBI) : reg(m, P_TFT_FBI);
 	for (unsigned y = 0; y < outH; y++) {
 		uint32_t const row = from + (y * h / outH) * w * 2;
+		if (ppu && outW == w && yuvBuffer(m)) {
+			readYuvRow(m, row, w, (int) (reg(m, P_FADE) & 0xFF), picture + y * outW);
+			continue;
+		}
 		for (unsigned x = 0; x < outW; x++) {
 			unsigned const px = x * w / outW;
 			picture[y * outW + x] = ppu && yuvBuffer(m) ? readYuv(m, row, px, (int) (reg(m, P_FADE) & 0xFF)) : rgb888(m, gfxHalf(m, row + px * 2));

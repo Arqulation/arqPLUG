@@ -1475,7 +1475,8 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	// A frame of a 96 MHz bus at 60 frames a second, taking an instruction as two bus cycles (the
 	// CPU at twice the bus clock, an instruction a CPU cycle)
 	for (int i = 0; i < 1600000 / 32; i++) {
-		for (int k = 0; k < 32; k++) {
+		if (m->cortex && !m->debug) cmRun(m, 32);
+		else for (int k = 0; k < 32; k++) {
 			if (m->cortex) {
 				if (m->s.irqLines != m->s.cm.sources) cmSources(m);
 				if (m->s.cm.look) cmInterrupts(m);

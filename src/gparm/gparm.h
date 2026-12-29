@@ -194,6 +194,16 @@ struct GpArmState {
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
 };
 
+// A sprite as the registers have it, for one picture (video.c)
+struct GpArmSprite {
+	uint32_t at;                   // its pixels
+	unsigned n, w, h, bpp, bytesPerRow, attr, base, level, format;
+	unsigned turn, zoom;           // zoom 0: neither
+	int x, y, top;
+	unsigned rows;                 // the lines from top it can be on, 0x400 for any
+	bool tilted;                   // a 2.5D one
+};
+
 struct GpArm {
 	struct GpArmState s;
 	bool cortex;                   // a Cortex-M4, in place of the ARM926
@@ -239,6 +249,10 @@ struct GpArm {
 	size_t soundFrames, soundMax;
 	unsigned lineWidth, lineHeight;   // the size the picture unit draws at
 	uint16_t line[GPARM_LINE_MAX];    // a line as the picture unit draws it, RGB555 (bit 15 clear)
+	struct GpArmSprite sprites[4][512];   // by depth, for the picture being drawn
+	unsigned spriteCount[4];
+	uint8_t* code;                 // where the later chip's program was last fetched from, and its page (addresses' upper 20 bits)
+	uint32_t codePage;
 };
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
