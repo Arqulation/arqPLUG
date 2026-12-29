@@ -148,13 +148,22 @@ bool plugLoad(struct Plug* p, const char* path) {
 		if (cart->size >= 2) {
 			gplCart(p->gpl, (const uint16_t*) cart->data, cart->size / 2);
 		}
+		p->gpl->motionUnit = p->game.set->name == plugNameCrc("pocketmr", 8);
 		p->gpl->wiredGun = p->game.set->name == plugNameCrc("lazertag", 8);
-		p->touch = p->touch || p->gpl->wiredGun;
+		p->touch = p->touch || p->gpl->wiredGun || p->gpl->motionUnit;
 		if (p->game.set->machine == plugNameCrc("mobigo", 6) || p->game.set->machine == plugNameCrc("mobigo2", 7)) {
-			p->gpl->handheld = p->touch = p->keyboard = true;
+			p->gpl->handheld = p->game.set->machine == plugNameCrc("mobigo2", 7) ? 3 : p->game.set->name == plugNameCrc("mobigof", 7) ? 2 : 1;
+			p->touch = p->keyboard = true;
 		}
 		if (nand) {
 			gplNand(p->gpl, pages->data, pages->size, (const uint16_t*) p->bootRom);
+			if (p->gpl->handheld == 3) {   // it hands a chosen game over through the flash
+				p->gpl->nandPoolSize = GPL_NAND_POOL * 64 * (p->gpl->board->flags & PLUG_BOARD_NAND_128 ? 2176 : 2112);
+				p->gpl->nandPool = calloc(1, p->gpl->nandPoolSize);
+				if (!p->gpl->nandPool) {
+					p->gpl->nandPoolSize = 0;
+				}
+			}
 		}
 		if (spi) {
 			gplSpi(p->gpl, rom->data, rom->size, (const uint16_t*) p->bootRom);
@@ -508,6 +517,12 @@ void plugRunFrame(struct Plug* p) {
 		p->soundFrames = gplRunFrame(p->gpl, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->gpl->width;
 		p->height = p->gpl->height;
+		if (p->gpl->motionUnit && p->width == 320 && p->height == 240) {   // a quarter turn to the left
+			memcpy(p->gpl->turned, p->picture, sizeof p->gpl->turned);
+			for (unsigned y = 0; y < 240; y++) for (unsigned x = 0; x < 320; x++) p->picture[(319 - x) * 240 + y] = p->gpl->turned[y * 320 + x];
+			p->width = 240;
+			p->height = 320;
+		}
 		p->frame++;
 		return;
 	}
@@ -709,7 +724,7 @@ enum { STATE_VERSION = 3, STATE_SIZE = 4 + 4 + 4 + 8 + 8 };
 
 size_t plugStateSize(const struct Plug* p) {
 	return STATE_SIZE + (p->spg ? sizeof p->spg->s + p->spg->board->ramWords * 2 : 0) +
-	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) : 0) +
+	       (p->gpl ? sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0) + p->gpl->nandPoolSize : 0) +
 	       (p->xav ? sizeof p->xav->s + p->xav->extRamSize : 0) + (p->vt ? sizeof p->vt->s + (p->vt->flash ? VT_FLASH : 0) : 0) +
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
@@ -743,6 +758,9 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 		memcpy(data + STATE_SIZE, &p->gpl->s, sizeof p->gpl->s);
 		if (p->gpl->csRam) {
 			memcpy(data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRam, p->gpl->csRamWords * 2);
+		}
+		if (p->gpl->nandPool) {
+			memcpy(data + STATE_SIZE + sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0), p->gpl->nandPool, p->gpl->nandPoolSize);
 		}
 	}
 	if (p->xav) {
@@ -814,6 +832,9 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 		memcpy(&p->gpl->s, data + STATE_SIZE, sizeof p->gpl->s);
 		if (p->gpl->csRam) {
 			memcpy(p->gpl->csRam, data + STATE_SIZE + sizeof p->gpl->s, p->gpl->csRamWords * 2);
+		}
+		if (p->gpl->nandPool) {
+			memcpy(p->gpl->nandPool, data + STATE_SIZE + sizeof p->gpl->s + (p->gpl->csRam ? p->gpl->csRamWords * 2 : 0), p->gpl->nandPoolSize);
 		}
 		gplLoaded(p->gpl);
 	}

@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "gpl.h"
+#include "../pcf8563.h"
 #include "../plug.h"
 
 #include <stdlib.h>
@@ -37,6 +38,7 @@ enum {
 	SYS_INT_PRIORITY3 = 0xA6,                                   // P_INT_Priority3
 	SYS_NF_CTRL = 0x50, SYS_NF_CMD = 0x51, SYS_NF_ADDR_L = 0x52, SYS_NF_ADDR_H = 0x53, SYS_NF_DATA = 0x54,
 	SYS_NF_INT = 0x55, SYS_ECC_ERR0 = 0x5E, SYS_ECC_ERR1 = 0x5F, // the NAND controller (guide chapter 17)
+	SYS_WATCHDOG = 0x0A,
 	SYS_FUSE = 0x2E2,                                           // not in the guide
 };
 
@@ -725,12 +727,31 @@ static uint16_t handheldRows(const struct Gpl* m) {
 	return high;
 }
 
+// The upright handheld's: one sheet between port E's pins 2 and 14, measured on channel 3 across the picture, the other
+// between 1 and 15, on channel 2 down it. With 2 driven high alone, a touch lifts 1. The limits are the ones the program
+// has built in
+static uint16_t uprightTouch(const struct Gpl* m, unsigned channel) {
+	if (!(m->buttons & PLUG_A)) return 0;
+	return (uint16_t) (channel == 3 ? 0x1080 + ((unsigned) (m->aim[0] + 32768) * 0xD820u >> 16) : 0x0D20 + ((unsigned) (m->aim[1] + 32768) * 0xD910u >> 16));
+}
+
 // Its touch screen, a sheet across between port E's pins 7 and 8 and one down between 9 and 10. The converter's
 // channels 0 to 3 are on pins 8, 7, 9 and 10: a pin that's driven reads its own level, which the program takes the
 // range from, and one that isn't reads how far along the other sheet a touch joins them.
 static uint16_t handheldTouch(const struct Gpl* m, unsigned channel) {
 	static uint8_t const pin[4] = { 8, 7, 9, 10 };
 	const uint16_t* const io = &m->s.sys[SYS_IOA + 4 * 8];
+	if (m->handheld > 1) {   // the later ones': a channel for each way, across from the right and then down from the bottom
+		unsigned const across = m->handheld == 2 ? 2 : 3;
+		if (channel != across && channel != across - 1) {
+			return 0xFFF0;   // (channel 0 is the battery)
+		}
+		if (!(m->buttons & PLUG_A)) {
+			return 0;
+		}
+		unsigned const to = (unsigned) ~m->aim[channel != across] + 32768u;
+		return (uint16_t) ((0x70 + ((to & 0xFFFF) * 0xF1Fu >> 16)) << 4);
+	}
 	if (io[2] >> pin[channel] & 1) {
 		return portOut(&m->s, 4) >> pin[channel] & 1 ? 0xFFF0 : 0;
 	}
@@ -823,11 +844,53 @@ static void cameraReset(struct I2cMem* c) {
 	c->data[0x0B] = 0x73;
 }
 
+// One handheld's other two chips on the camera's bus: a PCF8563 clock and an MPU-6050 motion sensor, whose readings
+// are two bytes each, high first: acceleration from 0x3B (4096 to a g at the range the program picks), temperature
+// from 0x41 and turning from 0x43
+enum { DAY_CLOCK_DEVICE = 0xA2, MOTION_DEVICE = 0xD0, MOTION_ACCEL = 0x3B, MOTION_POWER = 0x6B, MOTION_WHO = 0x75 };
+
+static void motionReset(struct Gpl* m) {
+	static const uint8_t date[7] = { 0x80, 0, 0, 1, 6, 1, 0 };   // just powered: a time not to be trusted
+	i2cMemReset(&m->s.dayClock, 256);
+	memset(m->s.dayClock.data, 0, sizeof m->s.dayClock.data);
+	memcpy(&m->s.dayClock.data[2], date, sizeof date);
+	i2cMemReset(&m->s.motion, 256);
+	memset(m->s.motion.data, 0, sizeof m->s.motion.data);
+	m->s.motion.data[MOTION_POWER] = 0x40;
+	m->s.motion.data[MOTION_WHO] = 0x68;
+	m->s.dayFrames = 0;
+}
+
+static void motionStep(struct Gpl* m) {
+	bool const scl = eepromLine(&m->s, m->ports->camera[1] - 1u), sda = eepromLine(&m->s, m->ports->camera[0] - 1u);
+	i2cChipLines(&m->s.dayClock, DAY_CLOCK_DEVICE, scl, sda);
+	i2cChipLines(&m->s.motion, MOTION_DEVICE, scl, sda);
+	m->s.motion.data[MOTION_WHO] = 0x68;
+}
+
+// Once a frame: the clock's second, and how the unit is held, upright and leaning up to 45 degrees after the stick
+static void motionFrame(struct Gpl* m) {
+	if (++m->s.dayFrames >= 60) {
+		m->s.dayFrames = 0;
+		pcf8563Second(m->s.dayClock.data);
+	}
+	int const x = m->aim[0] * 2896 / 32768, z = m->aim[1] * 2896 / 32768;
+	int const lean = (x * x + z * z) / 8192;
+	int const g[3] = { x, 4096 - lean, z };
+	for (unsigned i = 0; i < 3; i++) {
+		m->s.motion.data[MOTION_ACCEL + 2 * i] = (uint8_t) (g[i] >> 8);
+		m->s.motion.data[MOTION_ACCEL + 2 * i + 1] = (uint8_t) g[i];
+	}
+}
+
 static void cameraStep(struct Gpl* m) {
 	struct I2cMem* const c = &m->s.camera;
 	i2cChipLines(c, CAMERA_DEVICE, eepromLine(&m->s, m->ports->camera[1] - 1u), eepromLine(&m->s, m->ports->camera[0] - 1u));
 	if (c->data[CAMERA_COM7] & 0x80) {
 		cameraReset(c);
+	}
+	if (m->motionUnit) {
+		motionStep(m);
 	}
 }
 
@@ -1075,7 +1138,18 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		if (m->wiredGun && port == 0) { // its other three keys, high when pressed
 			pins = (uint16_t) ((pins & ~7) | (m->buttons & PLUG_LEFT ? 1 : 0) | (m->buttons & PLUG_RIGHT ? 2 : 0) | (m->buttons & PLUG_START ? 4 : 0));
 		}
-		if (m->handheld && port == 1) {
+		if (m->motionUnit && port == 4 && !(m->buttons & PLUG_A)) {
+			pins &= (uint16_t) ~2;
+		}
+		if (m->handheld > 1) {   // the later ones: three rows are on port A, the power key on port B, and pin 8 of port E, up when touched
+			if (port == 0) {
+				pins |= (uint16_t) ((handheldRows(m) & 0xE0) << 6);
+			} else if (port == 1) {
+				pins |= (uint16_t) ((handheldRows(m) & 0xFC00) | (m->buttons & PLUG_SELECT ? 0 : 0x100));
+			} else if (port == 4 && !((m->buttons & PLUG_A) && (portOut(s, 4) & 0x400))) {
+				pins &= (uint16_t) ~0x100;
+			}
+		} else if (m->handheld && port == 1) {
 			pins |= handheldRows(m);
 		} else if (m->handheld && port == 4 && (m->buttons & PLUG_A)) {
 			pins &= (uint16_t) ~0x600;
@@ -1103,7 +1177,7 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		}
 		unsigned const camera = m->ports->camera[0];
 		if (camera && port == (camera - 1) / 16) {
-			pins = (uint16_t) ((pins & ~(1u << ((camera - 1) & 15))) | (unsigned) s->camera.out << ((camera - 1) & 15));
+			pins = (uint16_t) ((pins & ~(1u << ((camera - 1) & 15))) | (unsigned) (s->camera.out && (!m->motionUnit || (s->dayClock.out && s->motion.out))) << ((camera - 1) & 15));
 		}
 		return (uint16_t) (portOut(s, port) | (pins & ~dir));
 	}
@@ -1153,6 +1227,9 @@ static void nandSeek(struct Gpl* m) {
 	s->nandAt = page * nandPage(m) + column;
 }
 
+static void nandProgram(struct Gpl* m, uint32_t page);
+static void nandErase(struct Gpl* m, uint32_t block);
+
 static void nandCommand(struct Gpl* m, uint8_t v) {
 	struct GplState* const s = &m->s;
 	switch (v) {
@@ -1173,8 +1250,24 @@ static void nandCommand(struct Gpl* m, uint8_t v) {
 	case 0xFF:
 		s->nandOut = 0;
 		break;
+	case 0x10: // the page sent is written
+		if (m->nandPool && (s->nandCmd == 0x80 || s->nandCmd == 0x85)) {
+			nandProgram(m, s->nandAddr[2] | (uint32_t) s->nandAddr[3] << 8 | (uint32_t) s->nandAddr[4] << 16);
+		}
+		s->nandOut = 0;
+		break;
+	case 0xD0:
+		if (m->nandPool && s->nandCmd == 0x60) {
+			nandErase(m, (s->nandAddr[0] | (uint32_t) s->nandAddr[1] << 8 | (uint32_t) s->nandAddr[2] << 16) / 64);
+		}
+		s->nandOut = 0;
+		break;
+	case 0x80:
+		memset(m->s.nandBuffer, 0xFF, sizeof m->s.nandBuffer);
+		s->nandOut = 0;
+		break;
 	default:
-		// Reads start at once on small pages; programs and erases are taken but change nothing here
+		// Reads start at once on small pages; programs and erases are taken but change nothing without the pool
 		s->nandOut = (v == 0x00 || v == 0x01 || v == 0x50) && !(m->board->flags & PLUG_BOARD_NAND_2048);
 		break;
 	}
@@ -1216,11 +1309,74 @@ static uint8_t nandId(const struct Gpl* m, uint32_t i) {
 	return i == 0 ? (copies ? 0xEC : 0x98) : i == 1 ? (mbytes >= 128 ? 0x79 : 0x76) : 0;
 }
 
+static bool nandDead(const struct Gpl* m, uint32_t block) {
+	return !m->nandPool || block >= GPL_NAND_BLOCKS || (block + 1) * 64 * nandPage(m) > m->nandSize;
+}
+
+// A byte of it, from the pool if its block was rewritten
+static uint8_t nandByteAt(const struct Gpl* m, uint32_t at) {
+	uint32_t const bytes = 64 * nandPage(m), block = at / bytes;
+	uint8_t const slot = nandDead(m, block) ? 0 : m->s.nandSlot[block];
+	return slot == 0xFF ? 0xFF : slot ? m->nandPool[(slot - 1u) * bytes + at % bytes] : at < m->nandSize ? m->nand[at] : 0xFF;
+}
+
+static void nandErase(struct Gpl* m, uint32_t block) {
+	if (nandDead(m, block)) {
+		return;
+	}
+	uint8_t const slot = m->s.nandSlot[block];
+	if (slot && slot != 0xFF) {
+		m->s.nandUsed[slot - 1] = false;
+	}
+	m->s.nandSlot[block] = 0xFF;
+}
+
+static void nandProgram(struct Gpl* m, uint32_t page) {
+	uint32_t const size = nandPage(m), bytes = 64 * size, block = page / 64;
+	if (nandDead(m, block)) {
+		return;
+	}
+	uint8_t slot = m->s.nandSlot[block];
+	if (!slot || slot == 0xFF) {
+		unsigned to = 0;
+		while (to < GPL_NAND_POOL && m->s.nandUsed[to]) {
+			to++;
+		}
+		if (to == GPL_NAND_POOL) {
+			return;   // no room: lost
+		}
+		if (slot) {
+			memset(m->nandPool + to * bytes, 0xFF, bytes);
+		} else {
+			memcpy(m->nandPool + to * bytes, m->nand + (size_t) block * bytes, bytes);
+		}
+		m->s.nandUsed[to] = true;
+		slot = m->s.nandSlot[block] = (uint8_t) (to + 1);
+	}
+	uint8_t* const p = m->nandPool + (slot - 1u) * bytes + page % 64 * size;
+	for (uint32_t i = 0; i < size; i++) {
+		p[i] &= m->s.nandBuffer[i];
+	}
+}
+
+// A byte of a page to be written
+static void nandWrite(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
+	if (m->nandPool && (s->nandCmd == 0x80 || s->nandCmd == 0x85)) {
+		if (!s->nandOut) {
+			nandSeek(m);
+			s->nandOut = 4;   // (only that the address is in)
+		}
+		uint32_t const column = s->nandAt++ % nandPage(m);
+		m->s.nandBuffer[column] = v;
+	}
+}
+
 static uint8_t nandRead(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	switch (s->nandOut) {
 	case 1:
-		return s->nandAt < m->nandSize ? m->nand[s->nandAt++] : 0xFF;
+		return m->nandPool ? nandByteAt(m, s->nandAt++) : s->nandAt < m->nandSize ? m->nand[s->nandAt++] : 0xFF;
 	case 2:
 		return nandId(m, s->nandAt++);
 	case 3:
@@ -1251,6 +1407,9 @@ static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	if (r == SYS_MADC_DATA) {
 		if (m->handheld && (s->sys[SYS_MADC_CTRL] & 7) < 4) {
 			return handheldTouch(m, s->sys[SYS_MADC_CTRL] & 7);
+		}
+		if (m->motionUnit && ((s->sys[SYS_MADC_CTRL] & 7) == 2 || (s->sys[SYS_MADC_CTRL] & 7) == 3)) {
+			return uprightTouch(m, s->sys[SYS_MADC_CTRL] & 7);
 		}
 		// Nothing is wired to the converter: every channel reads full scale, as a full battery would
 		return 0xFFF0;
@@ -1641,7 +1800,19 @@ static void dmaWriteReg(struct Gpl* m, unsigned r, uint16_t v) {
 	}
 }
 
+// P_WatchDog_Ctrl: bit 15 turns it on, the low three bits halve its two seconds; A005 in the next register starts it again.
+// Only the later cartridge handhelds get it. They use it to start a game or to go to sleep: they wait for the reset
+static void watchdogSet(struct Gpl* m) {
+	uint16_t const ctrl = m->s.sys[SYS_WATCHDOG];
+	m->s.watchdog = m->handheld > 1 && (ctrl & 0x8000) ? m->s.clock + ((uint64_t) CLOCK * 2 >> (ctrl & 7)) : 0;
+}
+
 static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
+	if (r == SYS_WATCHDOG || (r == SYS_WATCHDOG + 1 && v == 0xA005)) {
+		m->s.sys[r] = v;
+		watchdogSet(m);
+		return;
+	}
 	struct GplState* const s = &m->s;
 	if (r >= SYS_DMA && r < SYS_DMA + 0x20) {
 		dmaWriteReg(m, r, v);
@@ -1738,6 +1909,7 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		s->sys[SYS_NF_INT] |= 0x8000;
 		return;
 	case SYS_NF_DATA:
+		nandWrite(m, (uint8_t) v);
 		return;
 	case SYS_NF_INT:
 		s->sys[r] = (uint16_t) ((s->sys[r] & 0x8000 & ~v) | (v & 0x7FFF));
@@ -1803,7 +1975,15 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 // The cycles a program's read of a register takes, from its first to the one the value comes on
 #define STATUS_READ 4u
 
+// The handheld's LCD panel (an ILI9341's commands): what goes out is written to 705B, then 7050 says which kind it is.
+// Once a second the program asks for the panel's status, and starts the panel again if it isn't what it set
+static uint8_t panelRead(struct GplState* s) {
+	static uint8_t const status[5] = { 0, 0xB0, 0x53, 0x06, 0 };   // the first read is for nothing
+	return s->panelCommand == 0x09 && s->panelReads < 5 ? status[s->panelReads++] : 0;
+}
+
 static uint16_t videoRead(struct Gpl* m, unsigned r) {
+	if (r == 0x5C && m->motionUnit) return panelRead(&m->s);
 	if (m->wiredGun && (r == V_PEN_X || r == V_PEN_Y)) { // the beam's place: dots at 13.5 MHz, and lines
 		return r == V_PEN_X ? (uint16_t) (195 + ((unsigned) (m->aim[0] + 32768) * 605u >> 16))
 		                    : (uint16_t) (12 + ((unsigned) (m->aim[1] + 32768) * 240u >> 16));
@@ -1842,6 +2022,10 @@ static void drawStart(struct Gpl* m) {
 }
 
 static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
+	if (r == 0x50 && m->motionUnit && (v & 0xE0) == 0x80 && (v & 0x0C)) {
+		m->s.panelCommand = (uint8_t) m->s.video[0x5B];
+		m->s.panelReads = 0;
+	}
 	struct GplState* const s = &m->s;
 	switch (r) {
 	case V_IRQ_STS:
@@ -2320,6 +2504,8 @@ void gplFree(struct Gpl* m) {
 	m->jit = NULL;
 	free(m->csRam);
 	m->csRam = NULL;
+	free(m->nandPool);
+	m->nandPool = NULL;
 	free(m->ownBootRom);
 	m->ownBootRom = NULL;
 }
@@ -2335,6 +2521,7 @@ void gplReset(struct Gpl* m) {
 	i2cMemReset(&s->eeprom, m->board->eeprom ? m->board->eeprom : 512);
 	i2cMemReset(&s->camera, 256);
 	cameraReset(&s->camera);
+	motionReset(m);
 	unitReset(m);
 	airReset(s);
 	s->radioAsked = GUN_HELLO;
@@ -2479,8 +2666,23 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 		m->width = 160;
 		m->height = 128;
 	}
+	if (m->motionUnit) {
+		motionFrame(m);
+	}
 	if (m->ports->tilt) {
 		s->reel = (uint8_t) (s->reel + reelTurn(m) * REEL_STEPS);
+	}
+	if (s->watchdog && s->clock >= s->watchdog) {   // the chip starts again, with its memory as it was
+		static uint16_t kept[0x7000];
+		static uint8_t slots[GPL_NAND_BLOCKS];
+		bool used[GPL_NAND_POOL];
+		memcpy(kept, s->ram, sizeof kept);
+		memcpy(slots, s->nandSlot, sizeof slots);
+		memcpy(used, s->nandUsed, sizeof used);
+		gplReset(m);
+		memcpy(s->ram, kept, sizeof kept);
+		memcpy(s->nandSlot, slots, sizeof slots);
+		memcpy(s->nandUsed, used, sizeof used);
 	}
 	return m->soundFrames;
 }
@@ -2496,6 +2698,11 @@ void gplLoaded(struct Gpl* m) {
 	i2cMemLoaded(&s->camera);
 	s->camera.size = 256;
 	s->camera.address &= 255;
+	i2cMemLoaded(&s->dayClock);
+	i2cMemLoaded(&s->motion);
+	s->dayClock.size = s->motion.size = 256;
+	s->dayClock.address &= 255;
+	s->motion.address &= 255;
 	i2cMemLoaded(&s->unit);
 	s->unit.size = I2CMEM_MAX;
 	if (s->radioBits > 16) {
@@ -2503,6 +2710,11 @@ void gplLoaded(struct Gpl* m) {
 	}
 	if (s->line >= 525) {
 		s->line = 0;
+	}
+	for (unsigned i = 0; i < GPL_NAND_BLOCKS; i++) {
+		if (s->nandSlot[i] > GPL_NAND_POOL) {
+			s->nandSlot[i] = 0xFF;
+		}
 	}
 	for (unsigned x = 0; x < 2; x++) {
 		s->dac[x].at &= 15;

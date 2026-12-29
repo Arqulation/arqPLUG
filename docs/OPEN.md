@@ -161,9 +161,9 @@ evidence (Arqulators' docs/STRUCTURE.md).
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
     - One gun game's gun is on the serial port and aims through the light pen registers. Two of its buttons (bits 2
       and 4 of its report) aren't identified.
-    - `mobigof` and `mobigo2` reach their menus but don't answer touches there, and put themselves to sleep after a few
-      seconds. `mobigo2`'s menu has a garbled background. `mobigos` is black: its second flash isn't dumped.
-    - `pocketmr` shows its first message on its side and then fades to black.
+    - `mobigof`'s menu answers touches, but which way down goes isn't checked, nor any cartridge in it. `mobigos` is
+      black: its second flash isn't dumped.
+    - `pocketmr`: its camera gives no picture, and which of its three keys does what beyond the power key isn't known.
     - The cartridge handheld's touch screen and keyboard work; its other buttons and its sound aren't checked. The
       cartridge dump of 2 MB, where the others have 8, is probably short.
     - Turned layers (control bits 5 and 6) come from one game, which sets both pairs of points the same. Which pair is

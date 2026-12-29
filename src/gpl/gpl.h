@@ -20,6 +20,9 @@
 // The picture: 320 by 240 of 262 lines, or with VGA_EN set in P_PPU_Ctrl 640 by 480 of 525
 enum { GPL_MAX_WIDTH = 640, GPL_MAX_HEIGHT = 480 };
 
+// The NAND flash's rewritten blocks: how many it can have and how many can be kept
+enum { GPL_NAND_BLOCKS = 1024, GPL_NAND_POOL = 64 };
+
 // Fixed-point times of the periodic sources, in CPU cycles times 65536
 struct GplTick {
 	uint64_t next, period; // period 0: stopped
@@ -64,6 +67,9 @@ struct GplState {
 	bool airOut, airIn, airEnabled;
 	uint64_t airAt;
 	struct I2cMem camera; // the registers of a camera on the sensor port
+	struct I2cMem dayClock, motion; // and of the clock chip and motion sensor that share one handheld's camera bus
+	uint8_t dayFrames;    // frames into its clock's second
+	uint8_t panelCommand, panelReads; // its LCD panel's last command and how much of the answer was read
 	uint8_t tiltCount, tiltCmd, tiltOut; // the accelerometer: clocks since its chip select fell, the command, its answer
 	uint16_t pulses;   // the pulse sender's packet, how much of it is out in edges, and what was last said
 	uint8_t pulseAt, pulseIdle;
@@ -82,11 +88,15 @@ struct GplState {
 	// The NAND flash: the command it's doing, the address cycles sent and the byte it gives next
 	uint8_t nandCmd, nandAddr[5], nandAddrN, nandOut;
 	uint32_t nandAt;
+	uint8_t nandSlot[GPL_NAND_BLOCKS]; // each block's place in the pool of rewritten ones, from 1; 0 as in the dump, 255 erased
+	bool nandUsed[GPL_NAND_POOL];
+	uint8_t nandBuffer[2176]; // a page on its way in
 	// The SPI flash: the bytes since its chip select fell, the command and address they gave, whether it
 	// takes four address bytes and whether writes are enabled
 	uint8_t flashCmd, flashWide, flashWel;
 	uint32_t flashN, flashAt;
 	uint64_t clock;      // CPU cycles since power on
+	uint64_t watchdog;   // when the watchdog resets the chip, 0 while it's off
 	uint64_t frameStart; // the clock when the frame began
 	uint16_t cycleScale; // machine cycles to each of the CPU's
 	bool tickArmed;
@@ -101,8 +111,10 @@ struct Gpl {
 	uint32_t romMask; // the ROM's words (to a power of two) less one
 	uint16_t const* cart;       // a cartridge's words, on chip select 2; NULL without one
 	uint32_t cartMask;
+	bool motionUnit;  // the handheld with those two, which is held upright (docs/notes/gpl16250.md)
+	uint32_t turned[320 * 240];   // its picture before it's turned
 	bool wiredGun;    // a light gun on the serial port (docs/notes/gpl16250.md)
-	bool handheld;    // the cartridge handheld's touch screen and keyboard (docs/notes/gpl16250.md)
+	uint8_t handheld; // the cartridge handheld's touch screen and keyboard, by its wiring: 1 to 3, 0 for the other boards (docs/notes/gpl16250.md)
 	uint64_t typed;   // the keyboard's keys, bits by enum PlugKey
 	uint16_t pins[3]; // what the board puts on ports A, B and C
 	uint16_t buttons; // Plug's buttons, for the ones on a key matrix
@@ -111,6 +123,8 @@ struct Gpl {
 	uint32_t csRamWords;
 	const uint16_t* bootRom; // the chip's 64K words of boot ROM, on a NAND board
 	uint16_t* ownBootRom;    // a GPL16258VB's, which has only the vectors (gplNand)
+	uint8_t* nandPool; // the rewritten blocks, for the boards that need what they write; NULL for the others
+	uint32_t nandPoolSize;
 	const uint8_t* nand;     // the NAND flash's pages, each with its spare bytes after
 	uint32_t nandSize;
 	const uint8_t* flash; // the SPI flash

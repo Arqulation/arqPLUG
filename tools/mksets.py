@@ -605,6 +605,7 @@ OWN_BUTTONS = {
 	"lexibds": (HIGH, {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7)}),
 	"wfart": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
 	"wfcentro": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
+	"pocketmr": ((0, 0x1A00, 0), {5: (1, 11), 6: (1, 12), 11: (1, 9)}),
 	"fpsport": ((0, 0x0003, 0), {0: (4, 0), 1: (4, 1), 2: (4, 2), 3: (4, 3), 4: (4, 4), 5: (4, 7), 6: (4, 8), 7: (4, 9)}),
 	# the arrows, the mouse's button, and on the keyboard its three menu keys, the decide key and three more the games test
 	"anpantv": ((0x00FF, 0xFFFF, 0xFFFF), {0: (0, 3), 1: (0, 2), 2: (0, 0), 3: (0, 1), 4: (0, 12), 5: (1, 7, 2, 8), 6: (1, 6, 2, 5), 7: (1, 6, 2, 4), 8: (1, 6, 2, 3), 9: (1, 1, 2, 8), 10: (1, 6, 2, 1), 11: (1, 5, 2, 2)}),
@@ -647,7 +648,7 @@ TOUCH_PANELS = {
 TILTED = {"vmastspi"}
 
 # The ones with a camera on the sensor port, and the port and pin of its two-wire bus's data and clock
-CAMERAS = {"wlsair60": ((1, 5), (1, 6))}
+CAMERAS = {"wlsair60": ((1, 5), (1, 6)), "pocketmr": ((1, 13), (1, 12))}
 
 # The ones whose buttons come from a remote's receiver on port A, which has the clock in it too: the pins of its
 # bus's data and clock, and the bits of its byte that are up, down, left, right, A and B

@@ -142,11 +142,14 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 		unsigned const row = (line + sc[1]) & ((s->video[V_PPU] & 0x10) ? 0x1FF : 0xFF);
 		uint32_t from = graphics;
 		if (s->video[V_PPU] & 0x40) {
-			if (layer >= 2 && (ctrl & 0x60)) {
+			if (!graphics && (ctrl & 0x80)) {   // but with none given the table has each line's
+				uint16_t const e = mapWord(m, layer, true, row / 2);
+				from = mapWord(m, layer, false, row) | (uint32_t) ((row & 1) ? e >> 8 : e & 0xFF) << 16;
+			} else if (layer >= 2 && (ctrl & 0x60)) {
 				turnedLayer(m, line, layer, graphics, upper, blockWidths[attr >> 6 & 3], 512);
 				return;
 			}
-			from += row * (blockWidths[attr >> 6 & 3] * ((ctrl & 0x80) ? 16 : bpp) / 16);
+			if (graphics || !(ctrl & 0x80)) from += row * (blockWidths[attr >> 6 & 3] * ((ctrl & 0x80) ? 16 : bpp) / 16);
 		} else {
 			uint16_t high = mapWord(m, layer, true, row / 2);
 			high = (row & 1) ? high >> 8 : high & 0xFF;
@@ -297,7 +300,7 @@ static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t g
 			e = (at & 1) ? e >> 8 : e & 0xFF;
 			a = attr;
 			blend = ctrl & 0x100;
-			if (direct) {
+			if (direct || (ctrl & 0x80)) {
 				tile |= (uint32_t) e << 16;
 			} else if (!(ctrl & 2)) {
 				a = (a & ~0x0F0Cu) | (e >> 2 & 0x0C) | (e << 8 & 0x0F00);
@@ -308,6 +311,11 @@ static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t g
 			continue;
 		}
 		unsigned const inX = px % tileW, inY = py % tileH;
+		if (ctrl & 0x80) {   // 16-bit colours by address, as in drawLayer, but five bits each and bit 15 for none
+			uint16_t const rgb = graphicsWord(m, graphics + tile + inY * tileW + inX);
+			if (!(rgb & 0x8000)) m->lineBuffer[x] = rgb;
+			continue;
+		}
 		pixel(m, x, graphics + wordsPerTile * tile, (a & 4) ? tileW - 1 - inX : inX, (a & 8) ? tileH - 1 - inY : inY,
 		      tileW, bpp, upper | (((a & 0x0F00) >> 4) >> bpp << bpp), blend, blendLevel(s));
 	}
