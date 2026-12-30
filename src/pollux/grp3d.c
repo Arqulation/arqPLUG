@@ -16,6 +16,8 @@ static uint32_t word(const struct Plx* m, uint32_t a) {
 }
 
 typedef float V4[4];
+typedef float F4 __attribute__((vector_size(16)));
+typedef int32_t I4 __attribute__((vector_size(16)));
 
 // A segment of picture memory: 2048 bytes across and 1024 rows, two of them side by side in each 4 MB
 static uint8_t* pixelAt(struct Plx* m, unsigned segment, unsigned x, unsigned y) {
@@ -25,12 +27,16 @@ static uint8_t* pixelAt(struct Plx* m, unsigned segment, unsigned x, unsigned y)
 }
 
 // A texture's tiles have their rows in pairs, taking turns every four bytes
-static uint8_t byteAt(struct Plx* m, unsigned segment, unsigned x, unsigned y) {
-	return m->ram[(((uint32_t) segment >> 1 << 22) | (segment & 1) << 16 | (y & 0x3E0) << 12 | (x & 0x7C0) << 5 | (y & 30) << 6 | (x & 60) << 1 | (y & 1) << 2 | (x & 3)) & (PLX_RAM - 1)];
+static size_t textureAt(unsigned segment, unsigned x, unsigned y) {
+	return (((uint32_t) segment >> 1 << 22) | (segment & 1) << 16 | (y & 0x3E0) << 12 | (x & 0x7C0) << 5 | (y & 30) << 6 | (x & 60) << 1 | (y & 1) << 2 | (x & 3)) & (PLX_RAM - 1);
 }
 
+static uint8_t byteAt(struct Plx* m, unsigned segment, unsigned x, unsigned y) { return m->ram[textureAt(segment, x, y)]; }
+
 static uint16_t halfAt(struct Plx* m, unsigned segment, unsigned x, unsigned y) {
-	return (uint16_t) (byteAt(m, segment, x * 2, y) | byteAt(m, segment, x * 2 + 1, y) << 8);
+	uint16_t v;
+	memcpy(&v, m->ram + textureAt(segment, x * 2, y), 2);   // (both bytes are in the same four)
+	return v;
 }
 
 // Pictures sit in squares of 256 by 256, which two bits each put elsewhere in the segment
@@ -58,9 +64,16 @@ static void unknown(struct Plx* m, char const* what, uint32_t v) {
 	fprintf(stderr, "3d: %s %08x isn't known\n", what, v);
 }
 
-static void runProgram(struct Plx* m, V4 const in[16], V4 out[32]) {
+static inline F4 all(float v) { return (F4) { v, v, v, v }; }
+
+static inline F4 pick(I4 which, F4 yes, F4 no) { return (F4) (((I4) yes & which) | ((I4) no & ~which)); }
+
+// Its results are the four from 28 on
+static void runProgram(struct Plx* m, F4 const in[16], F4 out[32]) {
+	static I4 const masks[16] = { { 0, 0, 0, 0 }, { -1, 0, 0, 0 }, { 0, -1, 0, 0 }, { -1, -1, 0, 0 }, { 0, 0, -1, 0 }, { -1, 0, -1, 0 }, { 0, -1, -1, 0 }, { -1, -1, -1, 0 },
+		{ 0, 0, 0, -1 }, { -1, 0, 0, -1 }, { 0, -1, 0, -1 }, { -1, -1, 0, -1 }, { 0, 0, -1, -1 }, { -1, 0, -1, -1 }, { 0, -1, -1, -1 }, { -1, -1, -1, -1 } };
 	uint32_t const* const r = &m->s.reg[0x1A000 / 4];
-	V4 t[16], product = { 0 };   // the last multiplication, for the add after it
+	F4 t[16], product = { 0 };   // the last multiplication, for the add after it
 	float inverse = 0;
 	memset(t, 0, sizeof t);
 	unsigned page = 0;
@@ -70,42 +83,42 @@ static void runProgram(struct Plx* m, V4 const in[16], V4 out[32]) {
 		if (op == 1) return;
 		if (op == 31) { page = (w >> 8 & 15) * 16; continue; }
 		if (op == 4) continue;   // the vertex is out
-		V4 x, y, v;
-		if (a < 16) memcpy(x, t[a], 16);
-		else for (int i = 0; i < 4; i++) x[i] = number(r[0x400 + (page + a - 16) * 4 + i]);
-		memcpy(y, b < 16 ? t[b] : in[b - 16], 16);
-		if (how >> 3 == 3) {   // one number for all four
-			for (unsigned i = 0; i < 4; i++) if (i != (how & 3)) x[i] = op == 7 || op == 8 || op == 10 || op == 18 ? x[i] : x[how & 3], y[i] = op == 7 || op == 8 || op == 10 ? y[i] : y[how & 3];
+		F4 x, y = b < 16 ? t[b] : in[b - 16], v;
+		if (a < 16) x = t[a];
+		else memcpy(&x, &r[0x400 + (page + a - 16) * 4], 16);
+		if (how >> 3 == 3 && op != 7 && op != 8 && op != 10) {   // one number for all four
+			y = all(y[how & 3]);
+			if (op != 18) x = all(x[how & 3]);
 		}
 		switch (op) {
-		case 6: for (int i = 0; i < 4; i++) v[i] = y[0] > 0 ? 1 / sqrtf(y[0]) : 0; break;
-		case 7: v[0] = v[1] = v[2] = v[3] = x[0] * y[0] + x[1] * y[1] + x[2] * y[2] + x[3] * y[3]; break;
-		case 8: case 10: v[0] = v[1] = v[2] = v[3] = x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; break;
-		case 11: for (int i = 0; i < 4; i++) v[i] = x[i] + product[i]; break;
-		case 12: for (int i = 0; i < 4; i++) v[i] = y[i] + x[i]; break;
-		case 13: for (int i = 0; i < 4; i++) v[i] = y[i] - x[i]; break;
-		case 14: for (int i = 0; i < 4; i++) v[i] = y[i] >= x[i]; break;
-		case 15: for (int i = 0; i < 4; i++) v[i] = y[i] < x[i]; break;
+		case 6: v = all(y[0] > 0 ? 1 / sqrtf(y[0]) : 0); break;
+		case 7: v = x * y; v = all(v[0] + v[1] + v[2] + v[3]); break;
+		case 8: case 10: v = x * y; v = all(v[0] + v[1] + v[2]); break;
+		case 11: v = x + product; break;
+		case 12: v = y + x; break;
+		case 13: v = y - x; break;
+		case 14: v = pick(y >= x, all(1), all(0)); break;
+		case 15: v = pick(y < x, all(1), all(0)); break;
 		case 16: for (int i = 0; i < 4; i++) v[i] = fmaxf(y[i], x[i]); break;
 		case 17: for (int i = 0; i < 4; i++) v[i] = fminf(y[i], x[i]); break;
-		case 18: for (int i = 0; i < 4; i++) product[i] = v[i] = x[i] * y[i]; break;
+		case 18: product = v = x * y; break;
 		case 19: inverse = y[0] != 0 ? 1 / y[0] : 0; continue;   // fetched by 22
-		case 20: memcpy(v, y, sizeof v); break;
-		case 21: memcpy(v, x, sizeof v); break;
-		case 22: for (int i = 0; i < 4; i++) v[i] = inverse; break;
-		case 23: for (int i = 0; i < 4; i++) v[i] = 1; break;
-		case 24: for (int i = 0; i < 4; i++) v[i] = 0; break;
+		case 20: v = y; break;
+		case 21: v = x; break;
+		case 22: v = all(inverse); break;
+		case 23: v = all(1); break;
+		case 24: v = all(0); break;
 		default: unknown(m, "instruction", w); continue;
 		}
-		float* const o = to < 16 ? t[to] : out[to];
-		for (int i = 0; i < 4; i++) if (mask >> i & 1) o[i] = v[i];
+		F4* const o = to < 16 ? &t[to] : &out[to];
+		*o = pick(masks[mask], v, *o);
 	}
 }
 
 static void loadVertex(struct Plx* m, uint32_t index, struct Vertex* o) {
 	uint32_t const* const r = &m->s.reg[0x1A000 / 4];
-	V4 in[16], out[32];
-	for (int i = 0; i < 16; i++) for (int k = 0; k < 4; k++) in[i][k] = number(r[0x400 + i * 4 + k]);
+	F4 in[16], out[32];
+	memcpy(in, &r[0x400], sizeof in);
 	unsigned const streams = r[0x40] >> 8 & 0xFF;
 	for (unsigned s = 0; s < 8; s++) {
 		if (!(streams >> s & 1)) continue;
@@ -130,9 +143,9 @@ static void loadVertex(struct Plx* m, uint32_t index, struct Vertex* o) {
 	}
 	memset(out, 0, sizeof out);
 	runProgram(m, in, out);
-	memcpy(o->at, out[28], sizeof(V4));
-	memcpy(o->colour, out[29], sizeof(V4));
-	memcpy(o->uv, out[30], 2 * sizeof(V4));
+	memcpy(o->at, &out[28], sizeof(V4));
+	memcpy(o->colour, &out[29], sizeof(V4));
+	memcpy(o->uv, &out[30], 2 * sizeof(V4));
 }
 
 typedef struct { int c[4]; } Colour;   // red, green, blue, opacity: 0 to 255
@@ -279,9 +292,6 @@ static void narrow(struct Edge const* e, int* from, int* to) {
 
 // Rows of what games draw nearly all the time, the texture times the vertices' colour, not smoothed; either solid or by its opacity.
 // The same sums as the rest, four at a time
-typedef float F4 __attribute__((vector_size(16)));
-typedef int32_t I4 __attribute__((vector_size(16)));
-
 struct Row {
 	struct Plx* m;
 	struct Point const* corner[3];
@@ -309,9 +319,12 @@ static inline I4 wide(unsigned kind, unsigned h) {
 
 static inline size_t rowOf(unsigned segment, unsigned y) { return ((segment >> 1 << 22) | (segment & 1) << 16 | (y & 0x3E0) << 12 | (y & 31) << 6) & (PLX_RAM - 1); }
 
-static inline __attribute__((always_inline)) void rowDrawn(struct Row const* row, int y, int from, int to, unsigned format, bool blend) {
+static inline __attribute__((always_inline)) void rowDrawn(struct Row const* given, int y, int from, int to, unsigned format, bool blend) {
+	struct Row const here = *given, *const row = &here;   // (copies, which no pixel written can be thought to change)
+	struct Texture const texture = *row->texture, *const t = &texture;
 	struct Plx* const m = row->m;
-	struct Texture const* const t = row->texture;
+	uint8_t* const ram = m->ram;
+	uint8_t const* const codePages = m->codePages;
 	size_t const zRow = rowOf(row->depth >> 16 & 15, moved(row->depth >> 8 & 255, (unsigned) y)), oRow = rowOf(row->target >> 16 & 15, moved(row->target >> 8 & 255, (unsigned) y));
 	for (int x = from; x <= to; x++) {
 		float const a = across(&row->edge[0], x) * row->inverse, b = across(&row->edge[1], x) * row->inverse, c = across(&row->edge[2], x) * row->inverse;
@@ -322,7 +335,7 @@ static inline __attribute__((always_inline)) void rowDrawn(struct Row const* row
 		size_t const zAt = zRow | (zx & 0x7C0) << 5 | (zx & 62);
 		if (row->depthTest) {
 			uint16_t old;
-			memcpy(&old, m->ram + zAt, 2);
+			memcpy(&old, ram + zAt, 2);
 			if (!passes(row->zTest, zv, old)) continue;
 		}
 		int u = (int) floorf(rest[0] * w), v = (int) floorf(rest[1] * w);
@@ -347,16 +360,16 @@ static inline __attribute__((always_inline)) void rowDrawn(struct Row const* row
 		size_t const oAt = oRow | (ox & 0x7C0) << 5 | (ox & 62);
 		if (blend) {
 			uint16_t old;
-			memcpy(&old, m->ram + oAt, 2);
+			memcpy(&old, ram + oAt, 2);
 			int const alpha = now[3];
 			now = over255(now * alpha + wide(0, old) * (255 - alpha));
 		}
 		uint16_t const h16 = (uint16_t) (now[0] >> 3 << 11 | now[1] >> 2 << 5 | now[2] >> 3);
-		if (m->codePages && m->codePages[oAt >> 12]) plxWrote(m, oAt, 2);
-		memcpy(m->ram + oAt, &h16, 2);
+		if (codePages && codePages[oAt >> 12]) plxWrote(m, oAt, 2);
+		memcpy(ram + oAt, &h16, 2);
 		if (row->depthWrite) {
-			if (m->codePages && m->codePages[zAt >> 12]) plxWrote(m, zAt, 2);
-			memcpy(m->ram + zAt, &zv, 2);
+			if (codePages && codePages[zAt >> 12]) plxWrote(m, zAt, 2);
+			memcpy(ram + zAt, &zv, 2);
 		}
 	}
 }
@@ -509,6 +522,10 @@ static void drawPrimitive(struct Plx* m) {
 	uint32_t const first = r[0x41], last = r[0x42], loop = r[0x43] & 0xFFFF;
 	struct Vertex v[3];
 	unsigned have = 0, made = 0;
+	enum { KEPT = 32 };   // corners worked out, by their number: triangles share them
+	struct Vertex kept[KEPT];
+	uint32_t keptIndex[KEPT];
+	memset(keptIndex, 0xFF, sizeof keptIndex);
 	if (m->debug) {
 		static unsigned told;
 		if (told++ < 4000) fprintf(stderr, "3d: draw %u %03x %x-%x state %x tex %08x %08x to %08x\n", m->frames, loop, first, last, r[0xA], r[0x14], r[0xE], r[0x2C]);
@@ -517,7 +534,11 @@ static void drawPrimitive(struct Plx* m) {
 	for (uint32_t at = first; at <= last && at - first < 1 << 18; at += size ? size : 1) {
 		uint32_t index = at;
 		if (size) index = word(m, at & ~3u) >> (at & 3) * 8 & (size == 2 ? 0xFFFF : 0xFF);
-		loadVertex(m, index, &v[have++]);
+		if (size) {
+			struct Vertex* const k = &kept[index % KEPT];
+			if (keptIndex[index % KEPT] != index) loadVertex(m, index, k), keptIndex[index % KEPT] = index;
+			v[have++] = *k;
+		} else loadVertex(m, index, &v[have++]);
 		if (have < 3) continue;
 		struct Vertex const* const a[3] = { &v[made & 1 && loop == 0x207 ? 1 : 0], &v[made & 1 && loop == 0x207 ? 0 : 1], &v[2] };
 		clipped(m, a);
