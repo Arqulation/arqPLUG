@@ -66,13 +66,12 @@ void gpArmPpuSize(const struct GpArm* m, unsigned* w, unsigned* h) {
 	if (*h > 1024 || !*h) *h = 480;
 }
 
-static uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
-	uint16_t r = 0;
-	for (unsigned shift = 0; shift < 15; shift += 5) {
-		unsigned const a = under >> shift & 31, b = over >> shift & 31;
-		r |= (uint16_t) ((((32 - level) * a + level * b) >> 5) << shift);
-	}
-	return r;
+// The three channels at once, spread out with room between them. (Bit 15 of either is left out)
+static inline uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
+	uint32_t const apart = 0x03E07C1F;
+	uint32_t const a = (under | (uint32_t) under << 16) & apart, b = (over | (uint32_t) over << 16) & apart;
+	uint32_t const v = ((32 - level) * a + level * b) >> 5 & apart;
+	return (uint16_t) ((v | v >> 16) & 0x7FFF);
 }
 
 // A colour of the palette's 2048 (four banks of 512): two to a word, or with MISC bit 15 one to a word
@@ -89,6 +88,15 @@ static void strip(struct GpArm* m, int x, unsigned w, uint32_t addr, unsigned bp
                   bool blend, unsigned level, unsigned wrap) {
 	uint32_t bits = 0;
 	unsigned have = 0;
+	if (bpp == 8 && x >= 0 && (unsigned) x + w <= m->lineWidth && (unsigned) x + w <= wrap + 1) {   // most of them
+		for (unsigned i = 0; i < w; i++) {
+			uint16_t const rgb = colour(m, (base + gfxByte(m, addr + i)) & 0x7FF);
+			if (rgb & 0x8000) continue;
+			uint16_t* const to = &m->line[(unsigned) x + (flipX ? w - 1 - i : i)];
+			*to = blend && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
+		}
+		return;
+	}
 	for (unsigned i = 0; i < w; i++) {
 		if (have < bpp) {
 			bits = bits << 8 | gfxByte(m, addr++);
@@ -118,7 +126,7 @@ static bool yuvBuffer(const struct GpArm* m) {
 	return (reg(m, P_ENABLE) & 0x500) == 0x500;
 }
 
-static uint8_t clip8(int v) {
+static inline uint8_t clip8(int v) {
 	return (uint8_t) (v < 0 ? 0 : v > 255 ? 255 : v);
 }
 
@@ -130,7 +138,7 @@ static inline uint32_t yuvColour(int y, int u, int v, int fade) {
 	return (uint32_t) clip8(clip8(ch[0]) - fade) << 16 | (uint32_t) clip8(clip8(ch[1]) - fade) << 8 | clip8(clip8(ch[2]) - fade);
 }
 
-static uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, int fade) {
+static inline uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, int fade) {
 	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
 	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
 	uint8_t const* const p = gfxWord(m, row + (x & ~1u) * 2);
@@ -150,7 +158,7 @@ static void readYuvRow(const struct GpArm* m, uint32_t row, unsigned w, int fade
 }
 
 // A 32-bit pixel, a byte each of alpha, red, green and blue, over what's on the line
-static void alphaPixel32(const struct GpArm* m, uint16_t* to, uint32_t at) {
+static inline __attribute__((always_inline)) void alphaPixel32(const struct GpArm* m, uint16_t* to, uint32_t at) {
 	uint8_t const* const p = gfxWord(m, at);
 	unsigned const level = (p[0] * 32 + 127) / 255;
 	if (!level) return;
@@ -182,7 +190,7 @@ static inline void layerPixel(const struct GpArm* m, uint16_t* to, uint16_t c, u
 
 // A YUYV pixel of a 16-bit layer onto the line: colour mode 3, which has the same transparent
 // colour, compared as the pixel's own 16 bits
-static void layerYuv(const struct GpArm* m, uint16_t* to, uint32_t row, unsigned x) {
+static inline __attribute__((always_inline)) void layerYuv(const struct GpArm* m, uint16_t* to, uint32_t row, unsigned x) {
 	uint32_t const clear = reg(m, 0x1F4);
 	if ((clear & 0x1000000) && gfxHalf(m, row + 2 * x) == (clear & 0xFFFF)) return;
 	uint32_t const c = readYuv(m, row, x, 0);
@@ -199,20 +207,21 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 	unsigned const tileW = 8u << (attr >> 4 & 3), tileH = 8u << (attr >> 6 & 3), across = wide / tileW;
 	unsigned const y = (line + ypos) & (high - 1);
 	bool const yuv = (attr & 3) == 3;
-	for (unsigned x = 0; x < m->lineWidth; x++) {
-		unsigned const px = (x + xpos) & (wide - 1);
+	for (unsigned x = 0; x < m->lineWidth;) {
+		unsigned const px = (x + xpos) & (wide - 1), in = px % tileW;
+		unsigned const n = m->lineWidth - x < tileW - in ? m->lineWidth - x : tileW - in;   // as far as this tile goes
+		uint16_t* const to = &m->line[x];
+		x += n;
 		uint32_t const entry = numbers + 4 * (px / tileW + across * (y / tileH));
 		uint32_t const tile = gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16;
 		if (!tile && (reg(m, P_ENABLE) & 2)) continue;
+		uint32_t const row = segment + tile + (y % tileH) * tileW * (layer32(attr) ? 4 : 2);
 		if (layer32(attr)) {
-			alphaPixel32(m, &m->line[x], segment + tile + ((y % tileH) * tileW + px % tileW) * 4);
-			continue;
-		}
-		uint32_t const row = segment + tile + (y % tileH) * tileW * 2;
-		if (yuv) {
-			layerYuv(m, &m->line[x], row, px % tileW);
+			for (unsigned i = 0; i < n; i++) alphaPixel32(m, to + i, row + (in + i) * 4);
+		} else if (yuv) {
+			for (unsigned i = 0; i < n; i++) layerYuv(m, to + i, row, in + i);
 		} else {
-			layerPixel(m, &m->line[x], gfxHalf(m, row + 2 * (px % tileW)), attr);
+			for (unsigned i = 0; i < n; i++) layerPixel(m, to + i, gfxHalf(m, row + 2 * (in + i)), attr);
 		}
 	}
 }
@@ -226,9 +235,10 @@ static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer, uint
 	if (layerRows(attr)) {
 		uint32_t const entry = reg(m, layerAttr[layer] + 8) + 4 * y;
 		uint32_t const from = reg(m, layerSegment[layer]) + (gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16);
+		bool const deep = layer32(attr);
 		for (unsigned x = 0; x < m->lineWidth; x++) {
 			unsigned const px = (x + xpos) & 0x1FF;
-			if (layer32(attr)) alphaPixel32(m, &m->line[x], from + px * 4);
+			if (deep) alphaPixel32(m, &m->line[x], from + px * 4);
 			else layerPixel(m, &m->line[x], gfxHalf(m, from + px * 2), attr);
 		}
 		return;
@@ -323,7 +333,7 @@ static unsigned pixelAt(struct GpArm* m, uint32_t row, unsigned bpp, unsigned i)
 }
 
 // A 16-bit sprite pixel, 4 bits each of alpha, red, green and blue, over what's on the line
-static void alphaPixel(uint16_t* to, uint16_t pixel) {
+static inline void alphaPixel(uint16_t* to, uint16_t pixel) {
 	unsigned const a = pixel >> 12, r = pixel >> 8 & 15, g = pixel >> 4 & 15, b = pixel & 15;
 	if (!a) return;
 	uint16_t const rgb = (uint16_t) ((r << 1 | r >> 3) << 10 | (g << 1 | g >> 3) << 5 | (b << 1 | b >> 3));
@@ -334,7 +344,7 @@ static void alphaPixel(uint16_t* to, uint16_t pixel) {
 enum { SPRITE_PALETTE, SPRITE_RGBA, SPRITE_RGB565, SPRITE_BLEND, SPRITE_RGB555, SPRITE_ARGB32, SPRITE_YUYV };
 
 // Pixel x of the row at the address onto the line
-static void directPixel(struct GpArm* m, uint16_t* to, uint32_t row, unsigned x, unsigned format, unsigned base,
+static inline __attribute__((always_inline)) void directPixel(struct GpArm* m, uint16_t* to, uint32_t row, unsigned x, unsigned format, unsigned base,
                         bool blend, unsigned level) {
 	if (format == SPRITE_ARGB32) {
 		alphaPixel32(m, to, row + 4 * x);
@@ -358,6 +368,78 @@ static void directPixel(struct GpArm* m, uint16_t* to, uint32_t row, unsigned x,
 		uint16_t const rgb = colour(m, (base + (pixel & 0xFF)) & 0x7FF);
 		unsigned const level = ((pixel >> 8 & 0x3F) + 1) / 2;
 		if (!(rgb & 0x8000) && level) *to = rgbMix((*to & 0x8000) ? 0 : *to, rgb, level);
+	}
+}
+
+// Pairs of YUYV pixels to the line's colours, as layerYuv's; a loop for each order of the bytes
+static inline __attribute__((always_inline)) void yuvPairs(uint8_t const* restrict p, unsigned pairs, unsigned sign, uint8_t const order[4], uint16_t* restrict to) {
+	for (unsigned i = 0; i < pairs; i++) {
+		int const u = (int) (p[4 * i + order[2]] ^ sign) - 128, v = (int) (p[4 * i + order[3]] ^ sign) - 128;
+		int const red = (359 * v + 128) / 256, green = (88 * u + 183 * v) / 256, blue = (454 * u + 128) / 256;
+		for (unsigned k = 0; k < 2; k++) {
+			int const y = p[4 * i + order[k]];
+			int const a = y + red, b = y - green, c = y + blue;
+			to[2 * i + k] = (uint16_t) ((a < 0 ? 0 : a > 255 ? 31 : a >> 3) << 10 | (b < 0 ? 0 : b > 255 ? 31 : b >> 3) << 5 | (c < 0 ? 0 : c > 255 ? 31 : c >> 3));
+		}
+	}
+}
+
+static void yuvPairs0(uint8_t const* p, unsigned n, unsigned sign, uint16_t* to) { yuvPairs(p, n, sign, (uint8_t const[4]) { 0, 2, 1, 3 }, to); }
+static void yuvPairs1(uint8_t const* p, unsigned n, unsigned sign, uint16_t* to) { yuvPairs(p, n, sign, (uint8_t const[4]) { 1, 3, 0, 2 }, to); }
+static void yuvPairs2(uint8_t const* p, unsigned n, unsigned sign, uint16_t* to) { yuvPairs(p, n, sign, (uint8_t const[4]) { 0, 2, 3, 1 }, to); }
+static void yuvPairs3(uint8_t const* p, unsigned n, unsigned sign, uint16_t* to) { yuvPairs(p, n, sign, (uint8_t const[4]) { 1, 3, 2, 0 }, to); }
+
+// A row's bytes when all of them are in SDRAM
+static uint8_t const* rowBytes(const struct GpArm* m, uint32_t row, unsigned bytes) {
+	uint32_t const at = row & (GPARM_SDRAM - 1);
+	return GPARM_IN_SDRAM(row) && GPARM_IN_SDRAM(row + bytes) && at + bytes <= GPARM_SDRAM ? m->sdram + at : NULL;
+}
+
+// alphaPixel32 for a row, every pixel taken the same way: none of the new one is all of the old, and all of it none
+static inline __attribute__((always_inline)) void alphaPixels(uint8_t const* restrict p, unsigned w, unsigned red, uint16_t* restrict to) {
+	uint32_t const apart = 0x03E07C1F;
+	for (unsigned i = 0; i < w; i++) {
+		uint32_t const level = (p[4 * i] * 32u + 127) * 32897 >> 23;   // (over 255)
+		uint32_t const rgb = (uint32_t) (p[4 * i + red] >> 3) << 10 | (uint32_t) (p[4 * i + 2] >> 3) << 5 | p[4 * i + 4 - red] >> 3;
+		uint32_t const was = to[i], under = was & 0x8000 ? 0 : was;
+		uint32_t const v = ((32 - level) * ((under | under << 16) & apart) + level * ((rgb | rgb << 16) & apart)) >> 5 & apart;
+		to[i] = (uint16_t) (level ? (v | v >> 16) & 0x7FFF : was);
+	}
+}
+
+// The rows most sprites are: YUYV or 32-bit pixels, all of them on the line, not mixed as a whole or turned round
+static bool quickRow(struct GpArm* m, unsigned from, unsigned w, uint32_t row, unsigned format) {
+	if (from >= m->lineWidth || w > m->lineWidth - from || w > 1024 || from + w > 0x400) return false;
+	uint16_t* const to = m->line + from;
+	if (format == SPRITE_YUYV) {
+		uint8_t const* const p = rowBytes(m, row, (w + 1) / 2 * 4);
+		if (!p) return false;
+		static void (*const pairs[4])(uint8_t const*, unsigned, unsigned, uint16_t*) = { yuvPairs0, yuvPairs1, yuvPairs2, yuvPairs3 };
+		uint16_t rgb[1026], own[1024];
+		pairs[reg(m, P_ENABLE) >> 20 & 3](p, (w + 1) / 2, (reg(m, P_ENABLE) >> 22 & 1) * 0x80, rgb);
+		uint32_t const clear = reg(m, 0x1F4);
+		if (clear & 0x1000000) {
+			uint16_t const without = (uint16_t) clear;
+			memcpy(own, p, w * 2);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+			for (unsigned i = 0; i < w; i++) own[i] = (uint16_t) (own[i] << 8 | own[i] >> 8);
+#endif
+			for (unsigned i = 0; i < w; i++) to[i] = own[i] == without ? to[i] : rgb[i];
+		} else memcpy(to, rgb, w * 2);
+		return true;
+	}
+	uint8_t const* const p = rowBytes(m, row, w * 4);
+	if (!p) return false;
+	if (m->cortex) alphaPixels(p, w, 3, to);
+	else alphaPixels(p, w, 1, to);
+	return true;
+}
+
+static inline __attribute__((always_inline)) void directRow(struct GpArm* m, unsigned from, unsigned w, uint32_t row, bool flipX,
+                                                            unsigned format, unsigned base, bool blend, unsigned level) {
+	for (unsigned i = 0; i < w; i++) {
+		unsigned const x = (from + i) & 0x3FF;
+		if (x < m->lineWidth) directPixel(m, &m->line[x], row, flipX ? w - 1 - i : i, format, base, blend, level);
 	}
 }
 
@@ -590,9 +672,12 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 			strip(m, (int) ((unsigned) s->x & wrap), w, from, s->bpp, attr & 4, s->base, blend, s->level, wrap);
 			continue;
 		}
-		for (unsigned i = 0; i < w; i++) {
-			unsigned const sx = ((unsigned) s->x + i) & wrap;
-			if (sx < m->lineWidth) directPixel(m, &m->line[sx], from, (attr & 4) ? w - 1 - i : i, s->format, s->base, blend, s->level);
+		if (((s->format == SPRITE_YUYV && !blend) || s->format == SPRITE_ARGB32) && !(attr & 4) && quickRow(m, (unsigned) s->x & wrap, w, from, s->format)) continue;
+		switch (s->format) {   // (each a loop of its own)
+#define ROW(format) case format: directRow(m, (unsigned) s->x, w, from, attr & 4, format, s->base, blend, s->level); break;
+		ROW(SPRITE_RGBA) ROW(SPRITE_RGB565) ROW(SPRITE_BLEND) ROW(SPRITE_RGB555) ROW(SPRITE_ARGB32) ROW(SPRITE_YUYV)
+#undef ROW
+		default: break;
 		}
 	}
 }
@@ -613,23 +698,28 @@ static inline uint16_t rgb565(uint16_t c) {
 static void writeYuvLine(struct GpArm* m, uint32_t at, unsigned w) {
 	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
 	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
-	static uint8_t const full[32] = { 0, 8, 16, 24, 32, 41, 49, 57, 65, 74, 82, 90, 98, 106, 115, 123,
-	                                  131, 139, 148, 156, 164, 172, 180, 189, 197, 205, 213, 222, 230, 238, 246, 255 };
-	for (unsigned x = 0; x + 1 < w; x += 2) {
-		int y[2], u = 0, v = 0;
-		for (unsigned i = 0; i < 2; i++) {
-			unsigned const c = m->line[x + i];
-			int const r = full[c >> 10 & 31], g = full[c >> 5 & 31], b = full[c & 31];
-			y[i] = (77 * r + 150 * g + 29 * b + 128) >> 8;
-			u += -43 * r - 85 * g + 128 * b;
-			v += 128 * r - 107 * g - 21 * b;
-		}
-		uint8_t bytes[4];
-		bytes[order[0]] = clip8(y[0]);
-		bytes[order[1]] = clip8(y[1]);
-		bytes[order[2]] = (uint8_t) (clip8(u / 512 + 128) ^ sign);
-		bytes[order[3]] = (uint8_t) (clip8(v / 512 + 128) ^ sign);
-		for (unsigned i = 0; i < 4; i++) m->sdram[(at + 2 * x + i) & (GPARM_SDRAM - 1)] = bytes[i];
+	uint8_t* const p = (uint8_t*) (uintptr_t) rowBytes(m, at, w * 2);
+	uint8_t made[4][GPARM_LINE_MAX / 2 + 1];
+	uint16_t const* const line = m->line;
+	unsigned const pairs = w / 2;
+	for (unsigned i = 0; i < pairs; i++) {
+		int const a = line[2 * i], b = line[2 * i + 1];
+		// (five bits to eight: times 255 over 31)
+		int const r0 = (a >> 10 & 31) * 539087 >> 16, g0 = (a >> 5 & 31) * 539087 >> 16, b0 = (a & 31) * 539087 >> 16;
+		int const r1 = (b >> 10 & 31) * 539087 >> 16, g1 = (b >> 5 & 31) * 539087 >> 16, b1 = (b & 31) * 539087 >> 16;
+		int const r = r0 + r1, g = g0 + g1, l = b0 + b1;
+		int const u = (-43 * r - 85 * g + 128 * l) / 512 + 128, v = (128 * r - 107 * g - 21 * l) / 512 + 128;
+		made[0][i] = (uint8_t) ((77 * r0 + 150 * g0 + 29 * b0 + 128) >> 8);   // (255 at the most)
+		made[1][i] = (uint8_t) ((77 * r1 + 150 * g1 + 29 * b1 + 128) >> 8);
+		made[2][i] = (uint8_t) ((u < 0 ? 0 : u > 255 ? 255 : u) ^ (int) sign);
+		made[3][i] = (uint8_t) ((v < 0 ? 0 : v > 255 ? 255 : v) ^ (int) sign);
+	}
+	uint8_t const* by[4];   // whose turn each byte is
+	for (unsigned i = 0; i < 4; i++) by[order[i]] = made[i];
+	if (p) {
+		for (unsigned i = 0; i < pairs; i++) p[4 * i] = by[0][i], p[4 * i + 1] = by[1][i], p[4 * i + 2] = by[2][i], p[4 * i + 3] = by[3][i];
+	} else {
+		for (unsigned i = 0; i < 4 * pairs; i++) m->sdram[(at + i) & (GPARM_SDRAM - 1)] = by[i & 3][i >> 2];
 	}
 }
 
