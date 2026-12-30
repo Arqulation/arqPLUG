@@ -46,6 +46,17 @@ enum PlugKey {
 	PLUG_KEYS
 };
 
+// The kinds of keyboard, by the keys they have
+enum PlugKeyboard {
+	PLUG_KEYBOARD_NONE,
+	PLUG_KEYBOARD_HANDHELD, // the cartridge handhelds' letters
+	PLUG_KEYBOARD_TOY,      // the keyboard toys' letters and digits
+	PLUG_KEYBOARD_LINKED,   // the handheld with a second controller's letters
+	PLUG_KEYBOARD_LAPTOP,   // a laptop's, every key
+	PLUG_KEYBOARD_KANA,     // a letter pad, a kana a key
+	PLUG_KEYBOARD_KEYPAD,   // a pad's digits, * and # (as - and ^)
+};
+
 // The memories a frontend keeps or looks into
 enum PlugMemory {
 	PLUG_MEMORY_SAVE, // the board's EEPROM or its flash, where it keeps scores and progress
@@ -88,7 +99,7 @@ struct Plug {
 	// right and down positive
 	uint16_t buttons;
 	int16_t stick[2];
-	bool keyboard;  // the unit has a keyboard, whose held keys are the bits above in typed
+	enum PlugKeyboard keyboard; // the unit's own, whose held keys are the bits above in typed
 	uint64_t typed;
 	bool touch; // the board has a touch panel: the stick points at it and A presses there
 	// The last frame: width by height, 0RGB8888, a row each width pixels

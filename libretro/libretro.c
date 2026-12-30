@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "libretro.h"
 #include "options.h"
+#include "osk.h"
 #include "gparm/gparm.h"
 #include "plug.h"
 #include "stickdpad.h"
+#include "typing.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +31,14 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_plug_left_stick_dpad", "Left Stick as D-Pad", NULL,
 		"The left stick presses the D-pad too. Off: the game ignores the left stick.",
 		NULL, "input", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
+	{ "arq_plug_osk", "On-Screen Keyboard", NULL,
+		"L3 opens a keyboard over the picture, for units that have one. Each stick moves over half of it and L2 and R2 type, or the "
+		"D-pad and A. Y holds a key down, X deletes and Start enters. On a touch screen, touch the keys.",
+		NULL, "input", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_plug_osk_thumbs", "Two-Thumb Typing", NULL,
+		"How two thumbs type on the on-screen keyboard. Buttons, for a controller without sticks: the D-pad moves over the "
+		"left half and A, B, X and Y over the right, and L and R type.",
+		NULL, "input", { { "sticks", "Sticks" }, { "buttons", "Buttons" }, { NULL, NULL } }, "sticks" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
@@ -202,6 +212,7 @@ static bool keyHeld(unsigned key) {
 static void typeKeys(void) {
 	plug.typed = 0;
 	if (!plug.keyboard) return;
+	typingAdd(&plug);
 	for (unsigned i = 0; i < 26; i++) {
 		if (keyHeld(RETROK_a + i)) plug.typed |= 1ull << (PLUG_KEY_A + i);
 	}
@@ -224,6 +235,27 @@ static void RETRO_CALLCONV keyEvent(bool down, unsigned key, uint32_t character,
 	(void) modifiers;
 }
 
+static bool typingShown;   // the on-screen keyboard is there to be opened
+
+static void useTyping(void) {
+	bool const wanted = loaded && plug.keyboard && !optionIs(environ_cb, "arq_plug_osk", "disabled");
+	oskPadThumbs(optionIs(environ_cb, "arq_plug_osk_thumbs", "buttons"));
+	oskSquarePixels(loaded && plug.gparm);   // (their panels', at any size)
+	if (wanted != typingShown) {
+		typingShown = wanted;
+		typingUse(wanted ? plug.keyboard : PLUG_KEYBOARD_NONE);
+	}
+}
+
+// The picture with the keyboard over it, in a copy: some units draw only what changed
+static const uint32_t* withTyping(void) {
+	static uint32_t copy[PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT];
+	if (!oskOpen()) return plug.picture;
+	memcpy(copy, plug.picture, (size_t) plug.width * plug.height * sizeof *copy);
+	oskDraw32(copy, plug.width, plug.width, plug.height);
+	return copy;
+}
+
 static unsigned shownWidth, shownHeight;   // the picture's size as the frontend last heard it
 
 void retro_run(void) {
@@ -234,17 +266,22 @@ void retro_run(void) {
 		stickJob = job;
 		describeButtons();
 	}
-	unsigned const stickHeld = job == STICK_DPAD ? stickDpadHeld(input_state_cb, 0) : 0;
+	useTyping();
+	if (typingShown) {
+		oskUpdate(oskButtons(input_state_cb, 0, input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3)));
+	}
+	bool const typing = typingShown && oskTakesPad();   // the unit's pad and touch screen wait meanwhile
+	unsigned const stickHeld = job == STICK_DPAD && !typing ? stickDpadHeld(input_state_cb, 0) : 0;
 	uint16_t held = 0;
-	for (size_t i = 0; i < BUTTONS; i++) {
+	for (size_t i = 0; i < BUTTONS && !typing; i++) {
 		if ((stickHeld >> buttons[i].id & 1) || input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
 			held |= buttons[i].bit;
 		}
 	}
 	plug.buttons = held;
-	plug.stick[0] = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-	plug.stick[1] = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-	if (plug.touch && input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED)) {
+	plug.stick[0] = typing ? 0 : input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	plug.stick[1] = typing ? 0 : input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+	if (plug.touch && !typing && input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED)) {
 		plug.stick[0] = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
 		plug.stick[1] = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
 		plug.buttons |= PLUG_A | PLUG_POINT;
@@ -261,7 +298,7 @@ void retro_run(void) {
 		struct retro_game_geometry shape = { plug.width, plug.height, PLUG_MAX_WIDTH, PLUG_MAX_HEIGHT, (float) plug.width / (float) plug.height };
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &shape);
 	}
-	video_cb(plug.picture, plug.width, plug.height, plug.width * sizeof(uint32_t));
+	video_cb(withTyping(), plug.width, plug.height, plug.width * sizeof(uint32_t));
 }
 
 bool retro_load_game(const struct retro_game_info* game) {
@@ -302,6 +339,8 @@ void retro_unload_game(void) {
 	if (loaded) {
 		plugUnload(&plug);
 		loaded = false;
+		typingShown = false;
+		oskUse(NULL, 0);
 	}
 }
 
@@ -310,19 +349,25 @@ unsigned retro_get_region(void) {
 }
 
 size_t retro_serialize_size(void) {
-	return loaded ? plugStateSize(&plug) : 0;
+	return loaded ? plugStateSize(&plug) + (plug.keyboard ? OSK_STATE_SIZE : 0) : 0;
 }
 
 bool retro_serialize(void* data, size_t size) {
-	if (!loaded || size < plugStateSize(&plug)) {
+	if (!loaded || size < retro_serialize_size()) {
 		return false;
 	}
 	plugSave(&plug, data);
+	if (plug.keyboard) oskSave((uint8_t*) data + plugStateSize(&plug));
 	return true;
 }
 
 bool retro_unserialize(const void* data, size_t size) {
-	return loaded && plugLoadState(&plug, data, size);
+	if (!loaded || !plugLoadState(&plug, data, size)) return false;
+	if (plug.keyboard) {   // (a state from before the on-screen keyboard ends here)
+		size_t const own = plugStateSize(&plug);
+		oskLoad((const uint8_t*) data + own, size - own);
+	}
+	return true;
 }
 
 void retro_cheat_reset(void) {

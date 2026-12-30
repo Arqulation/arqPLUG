@@ -156,7 +156,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 		p->touch = p->touch || p->gpl->wiredGun || p->gpl->motionUnit;
 		if (p->game.set->machine == plugNameCrc("mobigo", 6) || p->game.set->machine == plugNameCrc("mobigo2", 7)) {
 			p->gpl->handheld = p->game.set->machine == plugNameCrc("mobigo2", 7) ? 3 : p->game.set->name == plugNameCrc("mobigof", 7) ? 2 : 1;
-			p->touch = p->keyboard = true;
+			p->touch = true;
+			p->keyboard = PLUG_KEYBOARD_HANDHELD;
 		}
 		if (nand) {
 			gplNand(p->gpl, pages->data, pages->size, (const uint16_t*) p->bootRom);
@@ -228,7 +229,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			p->vt = NULL;
 			return loadFail(p, "out of memory");
 		}
-		p->keyboard = p->vt->eeprom > I2CMEM_MAX || p->vt->link;
+		p->keyboard = p->vt->link ? PLUG_KEYBOARD_LINKED : p->vt->eeprom > I2CMEM_MAX ? PLUG_KEYBOARD_TOY : PLUG_KEYBOARD_NONE;
 		p->fps = p->vt->pal ? 50.007 : 60.0;
 	} else if (p->family == PLUG_FAMILY_ELAN) {
 		// The program ROM, or the quiz console's built-in one, which it runs with no cartridge in
@@ -259,7 +260,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = x2Rate(p->x2);
-		p->keyboard = x2Letters(p->x2);
+		p->keyboard = x2Letters(p->x2) ? PLUG_KEYBOARD_KANA : PLUG_KEYBOARD_NONE;
 	} else if (p->family == PLUG_FAMILY_SPG29X) {
 		struct PlugRegionData const* const bios = &p->game.region[PLUG_R_BIOS];
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
@@ -342,7 +343,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		if (serial->size) {
 			titanNand(p->titan, p->game.region[PLUG_R_FLASH].data, p->game.region[PLUG_R_FLASH].size);
 		}
-		p->keyboard = true;
+		p->keyboard = PLUG_KEYBOARD_KEYPAD;
 		p->fps = 60.0;
 	} else if (p->family == PLUG_FAMILY_GPARM && p->game.set->name == plugNameCrc("kidizmb", 7)) {   // listed there, but another chip
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
@@ -388,7 +389,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		p->gparm->cameraBeside = p->game.set->portChip & PLUG_CHIP_LENS_BESIDE;
 		p->touch = p->game.set->pen || (p->gparm->pins && p->gparm->pins->chip >= 4 && p->gparm->pins->chip != 7);
-		p->keyboard = p->gparm->typing;
+		p->keyboard = p->gparm->typing ? PLUG_KEYBOARD_LAPTOP : PLUG_KEYBOARD_NONE;
 		p->fps = 60.0;
 	}
 	plugReset(p);

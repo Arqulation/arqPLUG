@@ -109,7 +109,7 @@ add_executable(plugrun tests/plugrun.c)
 target_link_libraries(plugrun arq_plug ZLIB::ZLIB m)
 
 # The libretro core, with Arqulators' libretro pieces (core options)
-add_library(arq_plug_libretro SHARED libretro/libretro.c)
+add_library(arq_plug_libretro SHARED libretro/libretro.c libretro/typing.c)
 if(ANDROID)
 	set_target_properties(arq_plug_libretro PROPERTIES OUTPUT_NAME arq_plug_libretro_android)
 endif()
@@ -121,7 +121,7 @@ target_link_options(arq_plug_libretro PRIVATE -Wl,--version-script=${ARQULATORS_
 option(ARQ_PLUG_APP "Build arq_plug, the standalone SDL2 app" OFF)
 if(ARQ_PLUG_APP)
 	arqulators_app(arq_plug-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
-		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
+		SOURCES libretro/libretro.c libretro/typing.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
 		LIBS arq_plug arqulators-libretro)
 endif()
 
