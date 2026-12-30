@@ -162,3 +162,9 @@ There's no documentation for the chip here: all of this is from the two programs
 - The palette has one colour to a word, 256 to a bank. Its memory is 8 KB seen through 4 KB at `0x1000`: register `0xE8`
   bit 2 picks the half. What uses the second half isn't known. Both programs leave it empty.
 - 32-bit pixels have blue first. Sprite formats 3 and 15 are as `pdcm2`'s.
+- The programs never wait for an interrupt: both run all 1.6 million instructions of every frame, so the CPU is most of the
+  work. It has a recompiler on 64-bit ARM and x86-64 (`cmjit.c`); other hosts interpret. `GPARM_JIT=0` turns it off, and
+  `GPARM_JITLOG=1` lists what it leaves to the interpreter, by the instructions' first halfword.
+- The CPU runs up to the next thing that can happen: a sound sample, a timer, the picture's end (`cmQuiet`). The other
+  counters catch up before each device access (`cmCatchUp`), so results are as if everything went 32 instructions at a time.
+- Anything else that writes SDRAM has to say so (`gpArmWrote`), or compiled code from there would be out of date.
