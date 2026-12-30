@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "gpl.h"
+#include "team.h"
 
+#include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 // The picture unit: the SPG2xx's tile layers and sprites, four layers of them, with graphics anywhere in
@@ -20,10 +23,48 @@ static const uint8_t layerScroll[4] = { 0x10, 0x16, 0x00, 0x08 };
 static const uint8_t layerBaseLow[4] = { 0x20, 0x21, 0x23, 0x24 };
 static const uint8_t layerBaseHigh[4] = { 0x2B, 0x2C, 0x2E, 0x2F };
 
+// Who draws a line, and where. Lines of a picture for the frame buffer can be drawn by several threads at once, into
+// memory apart from it: those can't read what has side effects, or words the picture itself will replace
+struct Pen {
+	struct Gpl* m;
+	uint16_t* line;
+	bool apart;                 // one of several, with what the picture replaces from into up to intoEnd
+	uint16_t const *into, *intoEnd;
+	bool unsure;                // it came to a word it can't read, so what it drew doesn't count
+};
+
+// A word of the CPU's map below the chip-select space
+static uint16_t lowWord(struct Pen* pen, uint32_t a) {
+	if (a < 0x7000) {
+		return pen->m->s.ram[a];
+	}
+	if (pen->apart) {
+		pen->unsure = true;
+		return 0;
+	}
+	return gplBusRead(pen->m, a);
+}
+
+// n words of graphics in one piece, or NULL
+static const uint16_t* graphicsRun(struct Pen* pen, uint32_t a, unsigned n) {
+	uint16_t const* const at = gplRun(pen->m, a, n);
+	if (pen->apart && at && (uintptr_t) at < (uintptr_t) pen->intoEnd && (uintptr_t) (at + n) > (uintptr_t) pen->into) {
+		pen->unsure = true;
+	}
+	return at;
+}
+
 // A word of graphics: below the chip-select space from the CPU's map, above it from the space itself
-static uint16_t graphicsWord(struct Gpl* m, uint32_t a) {
+static uint16_t graphicsWord(struct Pen* pen, uint32_t a) {
+	struct Gpl* const m = pen->m;
 	a &= 0x7FFFFFF;
-	return a < 0x20000 ? gplBusRead(m, a) : gplCsRead(m, a - 0x20000);
+	if (a < 0x20000) {
+		return lowWord(pen, a);
+	}
+	if (pen->apart) {
+		graphicsRun(pen, a, 1);
+	}
+	return gplCsRead(m, a - 0x20000);
 }
 
 // Where a layer's or the sprites' graphics start: the low word times 64, or with FREE set in P_PPU_Ctrl a
@@ -55,8 +96,9 @@ static inline uint16_t rgbMix(uint16_t under, uint16_t over, unsigned level) {
 
 // A row of a tile or sprite: w pixels of bpp bits from the word at addr on, high byte first, top bit
 // first, onto the line from x on (wrapping at wrap), through the palette from base
-static inline void stripRow(struct Gpl* m, int x, unsigned w, uint32_t addr, const uint16_t* words, unsigned bpp,
+static inline void stripRow(struct Pen* pen, int x, unsigned w, uint32_t addr, const uint16_t* words, unsigned bpp,
                             bool flipX, unsigned base, bool blend, unsigned level, unsigned wrap) {
+	struct Gpl* const m = pen->m;
 	// With plain 15-bit colours and the graphics in one piece there's nothing to work out for each word
 	uint16_t const* const palette = (m->s.video[V_PAL_CTRL] & 2) ? NULL : m->s.palette;
 	unsigned const width = m->width, step = flipX ? ~0u : 1u;
@@ -65,7 +107,7 @@ static inline void stripRow(struct Gpl* m, int x, unsigned w, uint32_t addr, con
 	unsigned have = 0;
 	for (unsigned i = 0; i < w; i++, to += step) {
 		if (have < bpp) {
-			uint16_t const v = words ? *words++ : graphicsWord(m, addr++);
+			uint16_t const v = words ? *words++ : graphicsWord(pen, addr++);
 			bits = bits << 16 | (uint16_t) (v << 8 | v >> 8);
 			have += 16;
 		}
@@ -79,7 +121,7 @@ static inline void stripRow(struct Gpl* m, int x, unsigned w, uint32_t addr, con
 		if (rgb & 0x8000) {
 			continue;
 		}
-		uint16_t* const dot = &m->lineBuffer[at];
+		uint16_t* const dot = &pen->line[at];
 		*dot = blend && !(*dot & 0x8000) ? rgbMix(*dot, rgb, level) : rgb;
 	}
 }
@@ -104,18 +146,19 @@ static inline void stripWhole(const uint16_t* palette, uint16_t* dot, unsigned w
 	}
 }
 
-static void strip(struct Gpl* m, int x, unsigned w, uint32_t addr, unsigned bpp, bool flipX, unsigned base,
+static void strip(struct Pen* pen, int x, unsigned w, uint32_t addr, unsigned bpp, bool flipX, unsigned base,
                   bool blend, unsigned level, unsigned wrap) {
+	struct Gpl* const m = pen->m;
 	unsigned const first = (unsigned) x & wrap;
 	if (first >= m->width && first + w - 1 <= wrap) {
 		return;  // all of it past the right edge
 	}
-	uint16_t const* const words = gplRun(m, addr & 0x7FFFFFF, (w * bpp + 15) / 16);
+	uint16_t const* const words = graphicsRun(pen, addr & 0x7FFFFFF, (w * bpp + 15) / 16);
 	if (!words || (m->s.video[V_PAL_CTRL] & 2) || first + w > m->width || first + w - 1 > wrap || w % 8) {
-		stripRow(m, x, w, addr, words, bpp, flipX, base, blend, level, wrap);
+		stripRow(pen, x, w, addr, words, bpp, flipX, base, blend, level, wrap);
 		return;
 	}
-	uint16_t* const dot = &m->lineBuffer[flipX ? first + w - 1 : first];
+	uint16_t* const dot = &pen->line[flipX ? first + w - 1 : first];
 #define WHOLE(depth) \
 	case depth: \
 		if (blend) { \
@@ -141,18 +184,20 @@ static unsigned blendLevel(const struct GplState* s) {
 // A layer at one depth on one line
 // A word of a layer's tile map, or its attribute map: the registers from 0x70B4 have the top halves of their
 // addresses, for maps outside the chip's own RAM
-static uint16_t mapWord(struct Gpl* m, unsigned layer, bool attributes, unsigned at) {
+static uint16_t mapWord(struct Pen* pen, unsigned layer, bool attributes, unsigned at) {
+	struct Gpl* const m = pen->m;
 	uint16_t const low = (uint16_t) (m->s.video[layerRegs[layer] + (attributes ? 5 : 4)]);
 	uint32_t const high = m->s.video[0xB4 + 2 * layer + attributes];
-	return high ? graphicsWord(m, (high << 16 | low) + at) : gplBusRead(m, (uint16_t) (low + at));
+	return high ? graphicsWord(pen, (high << 16 | low) + at) : lowWord(pen, (uint16_t) (low + at));
 }
 
-static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t graphics, unsigned upper, unsigned wide, unsigned high);
+static void turnedLayer(struct Pen* pen, unsigned line, unsigned layer, uint32_t graphics, unsigned upper, unsigned wide, unsigned high);
 
 // The widths a layer's picture can have when it is one block instead of tiles
 static const uint16_t blockWidths[4] = { 320, 640, 512, 1024 };
 
-static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned layer) {
+static void drawLayer(struct Pen* pen, unsigned line, unsigned depth, unsigned layer) {
+	struct Gpl* const m = pen->m;
 	struct GplState* const s = &m->s;
 	uint16_t const* const r = &s->video[layerRegs[layer]];
 	uint16_t const* const sc = &s->video[layerScroll[layer]];
@@ -172,28 +217,28 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 		uint32_t from = graphics;
 		if (s->video[V_PPU] & 0x40) {
 			if (!graphics && (ctrl & 0x80)) {   // but with none given the table has each line's
-				uint16_t const e = mapWord(m, layer, true, row / 2);
-				from = mapWord(m, layer, false, row) | (uint32_t) ((row & 1) ? e >> 8 : e & 0xFF) << 16;
+				uint16_t const e = mapWord(pen, layer, true, row / 2);
+				from = mapWord(pen, layer, false, row) | (uint32_t) ((row & 1) ? e >> 8 : e & 0xFF) << 16;
 			} else if (layer >= 2 && (ctrl & 0x60)) {
-				turnedLayer(m, line, layer, graphics, upper, blockWidths[attr >> 6 & 3], 512);
+				turnedLayer(pen, line, layer, graphics, upper, blockWidths[attr >> 6 & 3], 512);
 				return;
 			}
 			if (graphics || !(ctrl & 0x80)) from += row * (blockWidths[attr >> 6 & 3] * ((ctrl & 0x80) ? 16 : bpp) / 16);
 		} else {
-			uint16_t high = mapWord(m, layer, true, row / 2);
+			uint16_t high = mapWord(pen, layer, true, row / 2);
 			high = (row & 1) ? high >> 8 : high & 0xFF;
-			from += mapWord(m, layer, false, row) | (uint32_t) high << 16;
+			from += mapWord(pen, layer, false, row) | (uint32_t) high << 16;
 		}
 		if (ctrl & 0x80) {
 			for (unsigned x = 0; x < m->width; x++) {
-				uint16_t const rgb = graphicsWord(m, from + x);
+				uint16_t const rgb = graphicsWord(pen, from + x);
 				if (!(rgb & 0x8000)) {
-					m->lineBuffer[x] = rgb;
+					pen->line[x] = rgb;
 				}
 			}
 			return;
 		}
-		strip(m, 0, m->width, from, bpp, false, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0, 0x3FF);
+		strip(pen, 0, m->width, from, bpp, false, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0, 0x3FF);
 		return;
 	}
 	unsigned const wide = (attr & 0x8000) ? 1024 : 512, high = ((attr & 0x8000) ? 512u : 256u) << (attr >> 14 & 1);
@@ -202,7 +247,7 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 	bool const direct = s->video[V_PPU] & 4;
 	unsigned const wordsPerTile = direct ? 8 : wordsPerRow * tileH;
 	if (layer >= 2 && (ctrl & 0x60)) {
-		turnedLayer(m, line, layer, graphics, upper, wide, high);
+		turnedLayer(pen, line, layer, graphics, upper, wide, high);
 		return;
 	}
 	unsigned const y = (line + sc[1]) & (high - 1), tileRow = y / tileH, inTile = y % tileH;
@@ -214,12 +259,12 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 	for (unsigned col = 0; col <= m->width / tileW; col++) {
 		unsigned const tx = (unsigned) (col + (unsigned) first) & (across - 1);
 		unsigned const at = tx + across * tileRow;
-		uint32_t tile = mapWord(m, layer, false, (ctrl & 4) ? 0 : at);
+		uint32_t tile = mapWord(pen, layer, false, (ctrl & 4) ? 0 : at);
 		if (!tile && (s->video[V_PPU] & 2)) {
 			continue;
 		}
 		unsigned a = attr, blend = ctrl & 0x100;
-		uint16_t e = mapWord(m, layer, true, (ctrl & 4) ? 0 : at / 2);
+		uint16_t e = mapWord(pen, layer, true, (ctrl & 4) ? 0 : at / 2);
 		e = (tx & 1) ? e >> 8 : e & 0xFF;
 		int const x = (int) (col * tileW) - (xscroll & (int) (tileW - 1));
 		if (ctrl & 0x80) {
@@ -229,8 +274,8 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 			for (unsigned i = 0; i < tileW; i++) {
 				unsigned const to = (unsigned) (x + (int) i) & (wide - 1);
 				if (to < m->width) {
-					uint16_t const rgb = graphicsWord(m, from + i);
-					m->lineBuffer[to] = (uint16_t) ((rgb >> 1 & 0x7FE0) | (rgb & 0x1F));
+					uint16_t const rgb = graphicsWord(pen, from + i);
+					pen->line[to] = (uint16_t) ((rgb >> 1 & 0x7FE0) | (rgb & 0x1F));
 				}
 			}
 			continue;
@@ -243,7 +288,7 @@ static void drawLayer(struct Gpl* m, unsigned line, unsigned depth, unsigned lay
 			blend = e & 0x40;
 		}
 		unsigned const row = (a & 8) ? tileH - 1 - inTile : inTile;
-		strip(m, x, tileW, graphics + wordsPerTile * tile + wordsPerRow * row, bpp, a & 4,
+		strip(pen, x, tileW, graphics + wordsPerTile * tile + wordsPerRow * row, bpp, a & 4,
 		      upper | (((a & 0x0F00) >> 4) >> bpp << bpp), blend, blendLevel(s), wide - 1);
 	}
 }
@@ -269,15 +314,16 @@ static void quadCorners(const uint16_t* sp, const uint16_t* extra, int x[4], int
 }
 
 // One pixel of a sprite's picture at from, u across and v down, onto x of the line
-static void pixel(struct Gpl* m, unsigned x, uint32_t from, unsigned u, unsigned v, unsigned w, unsigned bpp,
+static void pixel(struct Pen* pen, unsigned x, uint32_t from, unsigned u, unsigned v, unsigned w, unsigned bpp,
                   unsigned base, bool blend, unsigned level) {
+	struct Gpl* const m = pen->m;
 	unsigned const bit = u * bpp;
 	uint32_t const a = from + v * (bpp * w / 16) + bit / 16;
-	uint16_t const one = graphicsWord(m, a), two = (bit & 15) + bpp > 16 ? graphicsWord(m, a + 1) : 0;
+	uint16_t const one = graphicsWord(pen, a), two = (bit & 15) + bpp > 16 ? graphicsWord(pen, a + 1) : 0;
 	uint32_t const bits = (uint32_t) (uint16_t) (one << 8 | one >> 8) << 16 | (uint16_t) (two << 8 | two >> 8);
 	uint16_t const rgb = colour(&m->s, base + (bits >> (32 - bpp - (bit & 15)) & ((1u << bpp) - 1)));
 	if (!(rgb & 0x8000)) {
-		uint16_t* const to = &m->lineBuffer[x];
+		uint16_t* const to = &pen->line[x];
 		*to = blend && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
 	}
 }
@@ -290,7 +336,8 @@ static int turnOf(uint16_t v) {
 
 // One line of a layer turned and zoomed about the screen's point in its second pair of scroll registers, which
 // shows the layer's point in the first pair. Layer 2 can have a turn for each line, layer 3 has one.
-static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t graphics, unsigned upper, unsigned wide, unsigned high) {
+static void turnedLayer(struct Pen* pen, unsigned line, unsigned layer, uint32_t graphics, unsigned upper, unsigned wide, unsigned high) {
+	struct Gpl* const m = pen->m;
 	struct GplState const* const s = &m->s;
 	uint16_t const* const r = &s->video[layerRegs[layer]];
 	uint16_t const* const sc = &s->video[layerScroll[layer]];
@@ -311,11 +358,11 @@ static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t g
 				continue;
 			}
 			if (!(ctrl & 0x80)) {
-				pixel(m, x, graphics, (unsigned) bx, (unsigned) by, wide, bpp, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0);
+				pixel(pen, x, graphics, (unsigned) bx, (unsigned) by, wide, bpp, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0);
 			} else {
-				uint16_t const rgb = graphicsWord(m, graphics + (unsigned) by * wide + (unsigned) bx);
+				uint16_t const rgb = graphicsWord(pen, graphics + (unsigned) by * wide + (unsigned) bx);
 				if (!(rgb & 0x8000)) {
-					m->lineBuffer[x] = rgb;
+					pen->line[x] = rgb;
 				}
 			}
 			continue;
@@ -324,8 +371,8 @@ static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t g
 		unsigned const at = px / tileW + across * (py / tileH);
 		if (at != last) {
 			last = at;
-			tile = mapWord(m, layer, false, (ctrl & 4) ? 0 : at);
-			uint16_t e = mapWord(m, layer, true, (ctrl & 4) ? 0 : at / 2);
+			tile = mapWord(pen, layer, false, (ctrl & 4) ? 0 : at);
+			uint16_t e = mapWord(pen, layer, true, (ctrl & 4) ? 0 : at / 2);
 			e = (at & 1) ? e >> 8 : e & 0xFF;
 			a = attr;
 			blend = ctrl & 0x100;
@@ -341,18 +388,19 @@ static void turnedLayer(struct Gpl* m, unsigned line, unsigned layer, uint32_t g
 		}
 		unsigned const inX = px % tileW, inY = py % tileH;
 		if (ctrl & 0x80) {   // 16-bit colours by address, as in drawLayer, but five bits each and bit 15 for none
-			uint16_t const rgb = graphicsWord(m, graphics + tile + inY * tileW + inX);
-			if (!(rgb & 0x8000)) m->lineBuffer[x] = rgb;
+			uint16_t const rgb = graphicsWord(pen, graphics + tile + inY * tileW + inX);
+			if (!(rgb & 0x8000)) pen->line[x] = rgb;
 			continue;
 		}
-		pixel(m, x, graphics + wordsPerTile * tile, (a & 4) ? tileW - 1 - inX : inX, (a & 8) ? tileH - 1 - inY : inY,
+		pixel(pen, x, graphics + wordsPerTile * tile, (a & 4) ? tileW - 1 - inX : inX, (a & 8) ? tileH - 1 - inY : inY,
 		      tileW, bpp, upper | (((a & 0x0F00) >> 4) >> bpp << bpp), blend, blendLevel(s));
 	}
 }
 
 // One line of a sprite stretched over its corners: where the line meets the edges, and the picture between them
-static void quadLine(struct Gpl* m, int line, const int x[4], const int y[4], unsigned w, unsigned h, uint32_t from,
+static void quadLine(struct Pen* pen, int line, const int x[4], const int y[4], unsigned w, unsigned h, uint32_t from,
                      unsigned bpp, unsigned base, bool blend, unsigned level) {
+	struct Gpl* const m = pen->m;
 	int const cornerU[4] = { 0, (int) w - 1, (int) w - 1, 0 }, cornerV[4] = { 0, 0, (int) h - 1, (int) h - 1 };
 	int at[2] = { 0 }, u[2] = { 0 }, v[2] = { 0 }; // the leftmost and rightmost crossings, u and v in 16.16
 	bool any = false;
@@ -383,7 +431,7 @@ static void quadLine(struct Gpl* m, int line, const int x[4], const int y[4], un
 		int const part = wide ? (int) ((int64_t) (px - at[0]) * 65536 / wide) : 0;
 		unsigned const pu = (unsigned) (u[0] + (int) ((int64_t) (u[1] - u[0]) * part >> 16) + 0x8000) >> 16;
 		unsigned const pv = (unsigned) (v[0] + (int) ((int64_t) (v[1] - v[0]) * part >> 16) + 0x8000) >> 16;
-		pixel(m, (unsigned) px, from, pu, pv, w, bpp, base, blend, level);
+		pixel(pen, (unsigned) px, from, pu, pv, w, bpp, base, blend, level);
 	}
 }
 
@@ -399,8 +447,9 @@ static int sine(unsigned angle) {
 // One line of a sprite turned clockwise by angle 64ths of a turn and zoomed, about its centre at x, y. The zoom
 // is in 32nds up to 32 and in quarters from 1.25 on above it, 0 the same as 32 (both as a game's own sprite code
 // works them out).
-static void turnedLine(struct Gpl* m, int line, int x, int y, unsigned angle, unsigned zoom, unsigned flip,
+static void turnedLine(struct Pen* pen, int line, int x, int y, unsigned angle, unsigned zoom, unsigned flip,
                        unsigned w, unsigned h, uint32_t from, unsigned bpp, unsigned base, bool blend, unsigned level) {
+	struct Gpl* const m = pen->m;
 	int const scale = zoom > 32 ? ((int) zoom - 28) * 8 : zoom ? (int) zoom : 32; // in 32nds
 	int const reach = (int) (w + h) * scale / 64 + 1, dy = 2 * (line - y) + 1;
 	int const s = sine(angle), c = sine(angle + 16);
@@ -415,7 +464,7 @@ static void turnedLine(struct Gpl* m, int line, int x, int y, unsigned angle, un
 			continue;
 		}
 		unsigned const pu = (unsigned) u / 4096, pv = (unsigned) v / 4096;
-		pixel(m, (unsigned) px, from, (flip & 4) ? w - 1 - pu : pu, (flip & 8) ? h - 1 - pv : pv, w, bpp, base, blend, level);
+		pixel(pen, (unsigned) px, from, (flip & 4) ? w - 1 - pu : pu, (flip & 8) ? h - 1 - pv : pv, w, bpp, base, blend, level);
 	}
 }
 
@@ -449,7 +498,8 @@ static void listSprites(const struct Gpl* m, struct SpriteList* list) {
 	}
 }
 
-static void drawSprites(struct Gpl* m, unsigned line, unsigned depth, const struct SpriteList* list) {
+static void drawSprites(struct Pen* pen, unsigned line, unsigned depth, const struct SpriteList* list) {
+	struct Gpl* const m = pen->m;
 	struct GplState* const s = &m->s;
 	uint16_t const ctrl = s->video[V_SPRITE_CTRL];
 	if (!list->count[depth]) {
@@ -521,16 +571,16 @@ static void drawSprites(struct Gpl* m, unsigned line, unsigned depth, const stru
 		}
 		base = base >> bpp << bpp;
 		if (stretched) {
-			quadLine(m, (int) line, cornerX, cornerY, w, h, graphics + wordsPerTile * tile, bpp, base, attr & 0x4000, level);
+			quadLine(pen, (int) line, cornerX, cornerY, w, h, graphics + wordsPerTile * tile, bpp, base, attr & 0x4000, level);
 			continue;
 		}
 		if (turned) {
-			turnedLine(m, (int) line, x + (int) w / 2, y + (int) h / 2, angle, zoom, attr, w, h,
+			turnedLine(pen, (int) line, x + (int) w / 2, y + (int) h / 2, angle, zoom, attr, w, h,
 			           graphics + wordsPerTile * tile, bpp, base, attr & 0x4000, level);
 			continue;
 		}
 		unsigned const r = (!quad && (attr & 8)) ? h - 1 - row : row;
-		strip(m, (int) ((unsigned) x & wrap), w, graphics + wordsPerTile * tile + wordsPerRow * r, bpp,
+		strip(pen, (int) ((unsigned) x & wrap), w, graphics + wordsPerTile * tile + wordsPerRow * r, bpp,
 		      !quad && (attr & 4), base, attr & 0x4000, level, wrap);
 	}
 }
@@ -591,15 +641,16 @@ static void showColours(struct Gpl* m, uint32_t* to, const uint16_t* from) {
 	}
 }
 
-static void composeLine(struct Gpl* m, unsigned line, const struct SpriteList* sprites) {
+static void composeLine(struct Pen* pen, unsigned line, const struct SpriteList* sprites) {
+	struct Gpl* const m = pen->m;
 	for (unsigned x = 0; x < m->width; x++) {
-		m->lineBuffer[x] = 0;
+		pen->line[x] = 0;
 	}
 	for (unsigned depth = 0; depth < 4; depth++) {
 		for (unsigned layer = 0; layer < 4; layer++) {
-			drawLayer(m, line, depth, layer);
+			drawLayer(pen, line, depth, layer);
 		}
-		drawSprites(m, line, depth, sprites);
+		drawSprites(pen, line, depth, sprites);
 	}
 }
 
@@ -610,13 +661,14 @@ static uint32_t frameBuffer(const struct GplState* s, unsigned low) {
 
 void gplDrawLine(struct Gpl* m, unsigned line) {
 	uint32_t* const to = &m->picture[line * m->width];
+	struct Pen pen = { .m = m, .line = m->lineBuffer };
 	if ((m->s.video[V_PPU] & 0x80)) {
 		// The TV shows the frame buffer at FBI
 		uint32_t const from = frameBuffer(&m->s, V_FBI) + line * m->width;
 		uint16_t const* words = gplRamRun(m, from, m->width);
 		if (!words) {
 			for (unsigned x = 0; x < m->width; x++) {
-				m->lineBuffer[x] = graphicsWord(m, from + x);
+				m->lineBuffer[x] = graphicsWord(&pen, from + x);
 			}
 			words = m->lineBuffer;
 		}
@@ -625,8 +677,66 @@ void gplDrawLine(struct Gpl* m, unsigned line) {
 	}
 	struct SpriteList sprites;
 	listSprites(m, &sprites);
-	composeLine(m, line, &sprites);
+	composeLine(&pen, line, &sprites);
 	showColours(m, to, m->lineBuffer);
+}
+
+// A picture for the frame buffer shared out among the threads, so many lines to a part
+enum { PART_LINES = 16, ALONE_FOR = 60 };
+
+struct Sharing {
+	struct Gpl* m;
+	struct SpriteList sprites;
+	uint16_t const *into, *intoEnd;
+	unsigned height;
+	atomic_bool unsure;
+};
+
+static void drawPart(void* with, unsigned part) {
+	struct Sharing* const w = with;
+	struct Gpl* const m = w->m;
+	struct Pen pen = { .m = m, .apart = true, .into = w->into, .intoEnd = w->intoEnd };
+	for (unsigned line = part * PART_LINES; line < (part + 1) * PART_LINES && line < w->height; line++) {
+		if (atomic_load_explicit(&w->unsure, memory_order_relaxed)) {
+			return;
+		}
+		pen.line = &m->apart[line * m->width];
+		composeLine(&pen, line, &w->sprites);
+		if (pen.unsure) {
+			atomic_store_explicit(&w->unsure, true, memory_order_relaxed);
+		}
+	}
+}
+
+// Whether the picture could be drawn that way. If not, nothing has changed
+static bool drawShared(struct Gpl* m, uint32_t to, unsigned height) {
+	uint32_t const words = m->width * height;
+	uint16_t const* const into = gplRamRun(m, to, words);
+	if (!into || !gplHelpers) {
+		return false;
+	}
+	if (m->alone) { // the last one couldn't, so the next few won't try
+		m->alone--;
+		return false;
+	}
+	if (!m->teamTried) {
+		m->teamTried = true;
+		m->apart = malloc(GPL_MAX_WIDTH * 480 * sizeof *m->apart);
+		m->team = m->apart ? teamNew(gplHelpers) : NULL;
+	}
+	if (!m->team) {
+		return false;
+	}
+	struct Sharing w = { .m = m, .into = into, .intoEnd = into + words, .height = height };
+	atomic_init(&w.unsure, false);
+	listSprites(m, &w.sprites);
+	teamRun(m->team, drawPart, &w, (height + PART_LINES - 1) / PART_LINES);
+	if (atomic_load(&w.unsure)) {
+		m->alone = ALONE_FOR;
+		return false;
+	}
+	gplGraphicsLine(m, to, m->apart, words);
+	return true;
 }
 
 // FB_PPU_GO: the layers and sprites drawn into the frame buffer at FBO, here all at once
@@ -634,11 +744,14 @@ void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height) {
 	unsigned const shown = m->width;
 	m->width = width;
 	uint32_t const to = frameBuffer(&m->s, V_FBO);
-	struct SpriteList sprites;
-	listSprites(m, &sprites);
-	for (unsigned line = 0; line < height; line++) {
-		composeLine(m, line, &sprites);
-		gplGraphicsLine(m, to + line * width, width);
+	if (!drawShared(m, to, height)) {
+		struct Pen pen = { .m = m, .line = m->lineBuffer };
+		struct SpriteList sprites;
+		listSprites(m, &sprites);
+		for (unsigned line = 0; line < height; line++) {
+			composeLine(&pen, line, &sprites);
+			gplGraphicsLine(m, to + line * width, m->lineBuffer, width);
+		}
 	}
 	m->width = shown;
 }

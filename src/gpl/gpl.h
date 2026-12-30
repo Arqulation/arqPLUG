@@ -130,6 +130,10 @@ struct Gpl {
 	const uint8_t* flash; // the SPI flash
 	uint32_t flashSize;
 	uint16_t lineBuffer[GPL_MAX_WIDTH];
+	struct Team* team;  // the threads that help with a picture for the frame buffer, once there has been one
+	bool teamTried;
+	uint8_t alone;      // the pictures to draw without them, after one they couldn't do
+	uint16_t* apart;    // where they draw it
 	// Colours as shown with the saturation and fade registers at shownFor, 0 for one not worked out yet
 	uint32_t shown[0x8000];
 	uint32_t shownFor;
@@ -154,6 +158,8 @@ struct Gpl {
 
 // For tests: machines made while it's set only interpret
 extern bool gplInterpret;
+// How many threads may help with a picture for the frame buffer, 0 for none. The picture is the same either way
+extern unsigned gplHelpers;
 
 bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports);
@@ -178,7 +184,7 @@ uint16_t gplBusRead(struct Gpl* m, uint32_t a);
 uint16_t gplCsRead(const struct Gpl* m, uint32_t a);
 const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n);
 const uint16_t* gplRun(const struct Gpl* m, uint32_t a, unsigned n);
-void gplGraphicsLine(struct Gpl* m, uint32_t a, unsigned n);
+void gplGraphicsLine(struct Gpl* m, uint32_t a, const uint16_t* from, unsigned n);
 void gplDrawLine(struct Gpl* m, unsigned line);
 void gplDrawFrameBuffer(struct Gpl* m, unsigned width, unsigned height);
 void gplGraphicsWrite(struct Gpl* m, uint32_t a, uint16_t v);

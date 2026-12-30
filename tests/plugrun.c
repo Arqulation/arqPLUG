@@ -10,12 +10,15 @@
 // sound as a WAV. PLUG_INPUT="frame:buttons:x:y,..." holds Plug's buttons (hex) and stick from each
 // frame on. PLUG_STATE_SAVE=frame:file writes a save state before that frame, and PLUG_STATE_LOAD=file
 // starts from one, its frames numbered on from where it was saved (so <frames> is still the last one).
+// PLUG_TIME=1 prints the milliseconds a frame takes, PLUG_INTERPRET=1 turns the recompiler off and PLUG_HELPERS=n
+// sets how many threads may help the GPL16250 draw, 0 for none.
 #include "gpl/gpl.h"
 #include "plug.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <zlib.h>
 
 static struct Plug plug;
@@ -87,6 +90,9 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 	gplInterpret = getenv("PLUG_INTERPRET") != NULL;
+	if (getenv("PLUG_HELPERS")) {
+		gplHelpers = (unsigned) atoi(getenv("PLUG_HELPERS"));
+	}
 	if (!plugLoad(&plug, argv[1])) {
 		fprintf(stderr, "%s: %s\n", argv[1], plug.game.problem);
 		return 1;
@@ -103,6 +109,8 @@ int main(int argc, char** argv) {
 	const char* const every = getenv("PLUG_PPM_EVERY");
 	unsigned long const step = every ? strtoul(every, NULL, 10) : 0;
 	uLong sound = crc32(0, Z_NULL, 0);
+	double spent = 0; // milliseconds in the frames themselves, for PLUG_TIME
+	unsigned long ran = 0;
 	FILE* const wav = getenv("PLUG_WAV") ? fopen(getenv("PLUG_WAV"), "wb") : NULL;
 	uint32_t wavBytes = 0;
 	if (wav) {
@@ -139,7 +147,12 @@ int main(int argc, char** argv) {
 			plug.stick[1] = (int16_t) y;
 			input += used + (input[used] == ',');
 		}
+		struct timespec before, after;
+		clock_gettime(CLOCK_MONOTONIC, &before);
 		plugRunFrame(&plug);
+		clock_gettime(CLOCK_MONOTONIC, &after);
+		spent += (double) (after.tv_sec - before.tv_sec) * 1e3 + (double) (after.tv_nsec - before.tv_nsec) / 1e6;
+		ran++;
 		uLong const picture = crc32(0, (const Bytef*) plug.picture, (uInt) (plug.width * plug.height * sizeof(uint32_t)));
 		sound = crc32(sound, (const Bytef*) plug.sound, (uInt) (plug.soundFrames * 2 * sizeof(int16_t)));
 		printf("%lu %08lx\n", f, picture);
@@ -153,6 +166,9 @@ int main(int argc, char** argv) {
 		}
 	}
 	printf("sound %08lx\n", sound);
+	if (getenv("PLUG_TIME") && ran) {
+		fprintf(stderr, "%.3f ms a frame\n", spent / (double) ran);
+	}
 	if (wav) {
 		wavHeader(wav, wavBytes);
 		fclose(wav);

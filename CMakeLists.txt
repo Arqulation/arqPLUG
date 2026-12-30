@@ -21,6 +21,7 @@ set(CORE_SOURCES
 	src/spg2xx/sound.c
 	src/gpl/gpl.c
 	src/gpl/video.c
+	src/team.c
 	src/unsp/jit.c
 	src/spg2xx/spg110.c
 	src/xavix/xavix.c
@@ -74,7 +75,8 @@ add_subdirectory(arqulators)
 
 add_library(arq_plug STATIC ${CORE_SOURCES})
 target_include_directories(arq_plug PUBLIC src)
-target_link_libraries(arq_plug PUBLIC m PRIVATE arqulators-archive arqulators-z80 arqulators-arm ZLIB::ZLIB)
+find_package(Threads REQUIRED)
+target_link_libraries(arq_plug PUBLIC m Threads::Threads PRIVATE arqulators-archive arqulators-z80 arqulators-arm ZLIB::ZLIB)
 target_compile_options(arq_plug PRIVATE -O3 -falign-functions=64)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)

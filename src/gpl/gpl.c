@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "gpl.h"
+#include "team.h"
 #include "../pcf8563.h"
 #include "../plug.h"
 
@@ -642,14 +643,14 @@ static void ramWrite(struct Gpl* m, uint16_t* to, const uint16_t* from, uint32_t
 static void gplWrite(struct Gpl* m, uint32_t a, uint16_t v);
 
 // The drawn line's first n words written to a, an address as the picture unit has it
-void gplGraphicsLine(struct Gpl* m, uint32_t a, unsigned n) {
+void gplGraphicsLine(struct Gpl* m, uint32_t a, const uint16_t* from, unsigned n) {
 	uint16_t* const to = (uint16_t*) (uintptr_t) gplRamRun(m, a, n);
 	if (to) {
-		ramWrite(m, to, m->lineBuffer, n, false);
+		ramWrite(m, to, from, n, false);
 		return;
 	}
 	for (unsigned x = 0; x < n; x++) {
-		gplGraphicsWrite(m, a + x, m->lineBuffer[x]);
+		gplGraphicsWrite(m, a + x, from[x]);
 	}
 }
 
@@ -2389,6 +2390,7 @@ static void runTo(struct Gpl* m, uint64_t until) {
 }
 
 bool gplInterpret;
+unsigned gplHelpers = 2;
 
 bool gplInit(struct Gpl* m, const uint16_t* rom, uint32_t words, const struct PlugBoard* board,
              const struct PlugPorts* ports) {
@@ -2509,6 +2511,11 @@ static void nandStart(struct Gpl* m) {
 }
 
 void gplFree(struct Gpl* m) {
+	teamFree(m->team);
+	m->team = NULL;
+	free(m->apart);
+	m->apart = NULL;
+	m->teamTried = false;
 	unspJitFree(m->jit);
 	m->jit = NULL;
 	free(m->csRam);
