@@ -188,7 +188,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The learning unit with its own keyboard has a dozen of its keys on buttons, enough to reach and play its
       activities but not to type a name.
     - The talking toy hears its words from buttons (docs/notes/voice.md), not a microphone.
-    - Units with more keys than buttons (the globe, the phone, a drawing studio) have the rest on the same twelve
+    - Units with more keys than buttons (the globe, the phone, the drawing studios) have the rest on the same twelve
       buttons while L2 is held, or R2 for a third set (KEYS in tools/mksets.py).
     - The touch panel's strengths (docs/notes/touch-panel.md) are made up to suit the games' own thresholds.
     - The drawing studios' pens work (docs/notes/pen-panel.md). What each key on the one with two grids is

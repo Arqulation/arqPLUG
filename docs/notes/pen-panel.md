@@ -33,3 +33,10 @@ Three units share one routine. An interrupt steps it, each step setting port B a
 - Port A pin 6 picks and draws, low when pressed. It may be a switch in the pen, so a touch in arqPLUG presses it.
 - Two of them have arrows on port A pins 0-3. The third has none, but has a grid of keys on port A (pins 12-15 by
   0-3) and one on port C (pins 4-6 by 0-3), and its port A pin 8 is a PAL strap.
+- The two with arrows have key grids on port C, where a key joins the pin it's read on to one driven low.
+  - One reads pins 0-3 across 4-6 for the colours (3 across 6 is unused), and pins 7-10 across 12-15 for the tools,
+    stamps and pages (10 across 15 is unused). Pin 10 across 13 goes back to the menu.
+  - The other drives pins 4 to 10 low in turn and reads pins 0-3: ten colours, then the brushes, stamps, eraser, fill
+    and page. Pin 1 across 10 goes back to the menu. Its first press only leaves the title screen.
+- Drawings are bitmaps in RAM on the board, a line table giving each line's place. MAME gives one unit no RAM, but its
+  table points at `0x3F0000`, where the other unit by the same maker has 32K words.

@@ -602,8 +602,8 @@ OWN_BUTTONS = {
 	"genitvp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
 	"vtechtvssp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
 	"vtechtvsgr": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
-	"lexiart": ((0xFEFF, 0xFFFF, 0xFFFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7)}),
-	"lexibds": (HIGH, {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7)}),
+	"lexiart": ((0xFEFF, 0xFFFF, 0xFFFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7), 8: (2, 0, 2, 10), 9: (2, 1, 2, 10), 10: (2, 2, 2, 10), 11: (2, 3, 2, 10)}),
+	"lexibds": (HIGH, {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7), 8: (2, 7, 2, 15), 9: (2, 8, 2, 15), 10: (2, 9, 2, 15), 11: (2, 10, 2, 13)}),
 	"wfart": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
 	"wfcentro": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
 	# the slot machine console: left, down and right stop the reels, A spins them (and moves on in menus), B bets, Start
@@ -783,8 +783,17 @@ NUMBER_PAD.update({9: (0, 3, 1, 2), 10: (0, 3, 1, 1), 11: (0, 3, 1, 3)})
 # All 28 of the studio's, less the ones OWN_BUTTONS has
 STUDIO_KEYS = dict(enumerate(k for k in [(2, pin, 2, across) for across in (4, 5, 6) for pin in range(4)]
 	+ [(0, pin, 0, across) for across in (12, 13, 14, 15) for pin in range(4)] if k not in OWN_BUTTONS["wfart"][1].values()))
-KEYS = {"doraglobe": CONTINENTS, "doraphone": NUMBER_PAD, "doraphonep": NUMBER_PAD, "wfart": STUDIO_KEYS, "wfcentro": STUDIO_KEYS}
-KEY_ORDER = [CONTINENTS, NUMBER_PAD, STUDIO_KEYS]
+# And the 26 of another's, two grids on port C, less its four
+DRAWING_KEYS = dict(enumerate(k for k in [(2, pin, 2, across) for across in (4, 5, 6) for pin in range(4) if (pin, across) != (3, 6)]
+	+ [(2, pin, 2, across) for across in (12, 13, 14) for pin in (7, 8, 9, 10)] if k not in OWN_BUTTONS["lexibds"][1].values()))
+# The other 24 of a grid of seven columns by four, which the third studio goes round one column a turn
+TURNING_KEYS = {(across - 4) * 4 + pin: (2, pin, 2, across) for across in range(4, 10) for pin in range(4)}
+KEYS = {"doraglobe": CONTINENTS, "doraphone": NUMBER_PAD, "doraphonep": NUMBER_PAD, "wfart": STUDIO_KEYS, "wfcentro": STUDIO_KEYS, "lexibds": DRAWING_KEYS, "lexiart": TURNING_KEYS}
+KEY_ORDER = [CONTINENTS, NUMBER_PAD, STUDIO_KEYS, DRAWING_KEYS, TURNING_KEYS]
+
+# RAM MAME gives no board of this set's: where it is and its words. The studio's drawings are bitmaps of 160 words a line
+# there, as in the other one by the same maker
+OWN_RAMS = {"lexibds": (0x3F0000, 0x8000)}
 
 # The MAME state classes whose boards have a touch panel on the SPI port (docs/notes/touch-panel.md)
 TOUCH_CHIPS = {"jakks_tvtouch_state"}
@@ -955,6 +964,8 @@ def main():
 				board["eeprom"] = board["eeprom"] or I2C_REGISTERS.get(cls, 0)
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] or board["microwire"] else (2, 0, 1, 0, 0)
 				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text, resolve_ports(blocks, ports) if ports in blocks else {}), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
+				if name in OWN_RAMS:
+					board = board[:2] + OWN_RAMS[name] + board[4:]
 				if name in OWN_EEPROMS:
 					size, *lines = OWN_EEPROMS[name]
 					board = board[:4] + (size,) + board[5:-6] + (*lines, 0, 0) + board[-1:]
@@ -992,6 +1003,8 @@ def main():
 					flags += ("PLUG_BOARD_PORTD_BANK", "PLUG_BOARD_LCD_160")
 				if name in RADIOS:
 					flags += ("PLUG_BOARD_PORTA_BANK",)
+					# The menu copies a game to RAM whole and sets chip select 1 to 8M words, which the biggest one needs
+					ram_words = 0x800000
 				if name in FRAME_END_WAITERS:
 					flags += ("PLUG_BOARD_FRAME_END",)
 				eeprom, sda, scl = GPL_EEPROMS.get(name, (0, 32, 1))

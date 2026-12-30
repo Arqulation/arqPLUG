@@ -568,7 +568,8 @@ uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 	}
 	if (m->board->flags & PLUG_BOARD_PORTA_BANK) {
 		unsigned const pins = portOut(&m->s, 0) & m->s.sys[SYS_IOA + 2];
-		w = ((a & 0x7FFFFF) | (uint32_t) (pins >> 13) << 23) & m->romMask;
+		// The dump has address lines 22 and 23 the other way round: line 23 comes from pin 13
+		w = ((a & 0x3FFFFF) | (uint32_t) (pins >> 13 & 1) << 22 | (a >> 22 & 1) << 23 | (uint32_t) (pins >> 14) << 24) & m->romMask;
 	}
 	return w < m->romWords ? m->rom[w] : 0;
 }
