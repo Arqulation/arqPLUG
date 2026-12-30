@@ -115,7 +115,7 @@ static void loadVertex(struct Plx* m, uint32_t index, struct Vertex* o) {
 			if (k < n) {
 				uint32_t const w = word(m, at & ~3u) >> (at & 3) * 8;
 				switch (type) {
-				case 1: v = (float) (w & 255) / 255; at += 1; break;
+				case 0: case 1: v = (float) (w & 255) / 255; at += 1; break;
 				case 2: v = (int8_t) w; at += 1; break;
 				case 3: v = (int16_t) w; at += 2; break;
 				case 5: v = (float) (int32_t) w / 65536; at += 4; break;
@@ -156,10 +156,11 @@ struct Texture {
 static struct Texture textureOf(struct Plx* m, unsigned unit) {
 	uint32_t const* const r = &m->s.reg[0x1A000 / 4];
 	uint32_t const a = r[0x14 + unit * 2], b = r[0x15 + unit * 2];
+	unsigned const format = a >> 19 & 63;   // how big a texel is: positions and widths count in pairs of bytes
 	return (struct Texture) {
-		.segment = r[0xE] >> (unit ? 16 : 0) & 15, .format = a >> 19 & 63,
+		.segment = r[0xE] >> (unit ? 16 : 0) & 15, .format = format,
 		.x = (a >> 25 & 1) << 9 | (b & 255) << 1, .y = (a >> 26 & 1) << 9 | (b >> 8 & 255) << 1,
-		.across = ((b >> 16 & 255) + 1) * 2, .down = ((b >> 24) + 1) * 2, .stopX = a & 2, .stopY = a & 1, .palette = m->s.palette[unit],
+		.across = ((b >> 16 & 255) + 1) * (format < 16 ? 8 : format < 40 ? 4 : 2), .down = ((b >> 24) + 1) * 2, .stopX = a & 2, .stopY = a & 1, .palette = m->s.palette[unit],
 	};
 }
 
@@ -168,12 +169,12 @@ static Colour texel(struct Plx* m, struct Texture const* t, int u, int v) {
 	else u &= (int) t->across - 1;
 	if (t->stopY) v = v < 0 ? 0 : v >= (int) t->down ? (int) t->down - 1 : v;
 	else v &= (int) t->down - 1;
-	unsigned const x = t->x + (unsigned) u, y = t->y + (unsigned) v;
+	unsigned const x = t->x + (unsigned) u, y = t->y + (unsigned) v, b = t->x * 2 + (unsigned) u;   // (where it starts counts in pairs of bytes)
 	switch (t->format) {
-	case 0: case 1: case 2: { unsigned const p = byteAt(m, t->segment, x >> 1, y); return from16(t->format, t->palette[x & 1 ? p >> 4 : p & 15]); }
-	case 16: case 17: case 18: return from16(t->format - 16, t->palette[byteAt(m, t->segment, x, y)]);
-	case 27: { int const p = byteAt(m, t->segment, x, y); return (Colour) { { p, p, p, 255 } }; }
-	case 30: return (Colour) { { 0, 0, 0, byteAt(m, t->segment, x, y) } };
+	case 0: case 1: case 2: { unsigned const p = byteAt(m, t->segment, t->x * 2 + ((unsigned) u >> 1), y); return from16(t->format, t->palette[u & 1 ? p & 15 : p >> 4]); }
+	case 16: case 17: case 18: return from16(t->format - 16, t->palette[byteAt(m, t->segment, b, y)]);
+	case 27: { int const p = byteAt(m, t->segment, b, y); return (Colour) { { p, p, p, 255 } }; }
+	case 30: return (Colour) { { 0, 0, 0, byteAt(m, t->segment, b, y) } };
 	case 40: case 41: case 42: return from16(t->format - 40, halfAt(m, t->segment, x, y));
 	case 43: { unsigned const p = halfAt(m, t->segment, x, y); int const l = p & 255; return (Colour) { { l, l, l, (int) (p >> 8) } }; }
 	default: unknown(m, "texture format", t->format); return (Colour) { { 255, 255, 255, 255 } };
@@ -402,10 +403,10 @@ static void done(struct Plx* m, unsigned at) {
 		default: unknown(m, "work", v); break;
 		}
 		break;
-	case 0x12: {   // a palette read: 16 colours, or 256
+	case 0x12: {   // a palette read: 16 colours, or 256, in rows of 8
 		unsigned const unit = v >> 16 & 1, n = v & 0x20000 ? 256 : 16, bank = v >> 21 & 15;
 		unsigned const x = (v >> 25 & 1) << 9 | (v & 255) << 1, y = (v >> 26 & 1) << 9 | (v >> 8 & 255) << 1;
-		for (unsigned i = 0; i < n; i++) m->s.palette[unit][(bank * 16 + i) & 255] = halfAt(m, r[0xE] >> (unit ? 16 : 0) & 15, x + i, y);
+		for (unsigned i = 0; i < n; i++) m->s.palette[unit][(bank * 16 + i) & 255] = halfAt(m, r[0xE] >> (unit ? 16 : 0) & 15, x + (i & 7), y + (i >> 3));
 		break;
 	}
 	case 0x26:   // this picture on the screen
