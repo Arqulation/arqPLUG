@@ -205,6 +205,12 @@ struct GpArmSprite {
 };
 
 struct GpArm {
+	// As the Cortex-M4 runs: the instructions left till the next thing to happen, those since the clocks were last moved on with
+	// them, and the frame's part they are in (of 32); and where compiled code left to the interpreter. (First, where compiled code
+	// can reach them)
+	int32_t left, ahead;
+	unsigned slice;
+	uint8_t* jitSite;
 	struct GpArmState s;
 	bool cortex;                   // a Cortex-M4, in place of the ARM926
 	uint8_t* sdram;
@@ -253,7 +259,10 @@ struct GpArm {
 	unsigned spriteCount[4];
 	uint8_t* code;                 // where the later chip's program was last fetched from, and its page (addresses' upper 20 bits)
 	uint32_t codePage;
+	struct CmJit* jit;             // the Cortex-M4's recompiler, NULL without one
+	uint8_t* codeLines;            // for each 256 bytes of memory (SDRAM, then the chip's own) whether there is compiled code from it
 };
+enum { GPARM_CODE_LINES = (GPARM_SDRAM + GPARM_IRAM) >> 8 };
 
 bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint8_t* nand, uint32_t nandSize, bool clockChip, bool busTurned,
                bool card, bool onItsSide, bool turnLeft, bool cell, bool lockChip, bool framePulse, bool camera, const struct PlugPen* pen, const struct PlugPins* pins);
@@ -262,6 +271,13 @@ void gpArmReset(struct GpArm* m);
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]);
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max);
 void gpArmLoaded(struct GpArm* m);
+// The memory at an address, NULL for what isn't, and its place in codeLines (in bytes)
+uint8_t* gpArmMemory(struct GpArm* m, uint32_t a);
+static inline uint32_t gpArmPlace(const struct GpArm* m, const uint8_t* p) {
+	return (size_t) (p - m->sdram) < GPARM_SDRAM ? (uint32_t) (p - m->sdram) : GPARM_SDRAM + (uint32_t) (p - m->s.iram);
+}
+// Bytes of SDRAM were written, by something other than the CPU
+void gpArmWrote(struct GpArm* m, uint32_t a, uint32_t size);
 
 // sound.c
 uint32_t gpArmSoundGet(struct GpArm* m, uint32_t o);

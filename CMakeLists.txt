@@ -75,15 +75,15 @@ if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
 endif()
 add_subdirectory(arqulators)
 
-# The Pollux's recompiler, where there is a backend for the host
+# The Pollux's and the Cortex-M4's recompilers, where there is a backend for the host
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-	list(APPEND CORE_SOURCES src/pollux/jit.c src/pollux/a64/backend.c)
+	list(APPEND CORE_SOURCES src/pollux/jit.c src/pollux/a64/backend.c src/gparm/cmjit.c src/gparm/a64/cmbackend.c)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-	list(APPEND CORE_SOURCES src/pollux/jit.c src/pollux/a32/backend.c)
+	list(APPEND CORE_SOURCES src/pollux/jit.c src/pollux/a32/backend.c src/gparm/cmnojit.c)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT WIN32)
-	list(APPEND CORE_SOURCES src/pollux/jit.c src/pollux/x64/backend.c)
+	list(APPEND CORE_SOURCES src/pollux/jit.c src/pollux/x64/backend.c src/gparm/cmnojit.c)
 else()
-	list(APPEND CORE_SOURCES src/pollux/nojit.c)
+	list(APPEND CORE_SOURCES src/pollux/nojit.c src/gparm/cmnojit.c)
 endif()
 
 add_library(arq_plug STATIC ${CORE_SOURCES})

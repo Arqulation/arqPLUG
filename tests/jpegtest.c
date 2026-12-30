@@ -13,6 +13,7 @@
 static uint32_t values[3][0x5000 / 4];
 static uint32_t lines;
 
+void gpArmWrote(struct GpArm* m, uint32_t a, uint32_t size) { (void) m; (void) a; (void) size; }
 uint32_t* gpArmReg(struct GpArm* m, uint32_t a) {
 	(void) m;
 	return &values[a >> 20 & 1][(a & 0xFFFF) / 4 % (0x5000 / 4)];

@@ -212,7 +212,9 @@ static uint8_t get8(const struct GpArm* m, uint32_t a) {
 }
 
 static void put8(struct GpArm* m, uint32_t a, unsigned v) {
-	if (GPARM_IN_SDRAM(a)) m->sdram[a & (GPARM_SDRAM - 1)] = (uint8_t) v;
+	if (!GPARM_IN_SDRAM(a)) return;
+	gpArmWrote(m, a, 1);
+	m->sdram[a & (GPARM_SDRAM - 1)] = (uint8_t) v;
 }
 
 // The tables as the program loaded them

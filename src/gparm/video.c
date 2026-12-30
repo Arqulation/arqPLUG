@@ -744,6 +744,7 @@ void gpArmPpuDraw(struct GpArm* m) {
 		composeLine(m, line);
 		uint32_t const at = to + line * w * 2;
 		if (at + w * 2 > 0x10000000) break;
+		gpArmWrote(m, at, w * 2);
 		if (yuv) {
 			writeYuvLine(m, at, w);
 			continue;

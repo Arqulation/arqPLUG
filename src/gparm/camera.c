@@ -57,6 +57,7 @@ bool gpArmCameraFrame(struct GpArm* m) {
 			pair[0] = pair[2] = (uint8_t) rgb;
 			pair[1] = pair[3] = (uint8_t) (rgb >> 8);
 		}
+		gpArmWrote(m, to + y * width * 2, width * 2);
 		for (uint32_t x = 0; x < width * 2; x++) m->sdram[(to + y * width * 2 + x) & (GPARM_SDRAM - 1)] = pair[x & 3];
 	}
 	return true;

@@ -1179,18 +1179,20 @@ static inline void cmStep(struct GpArm* m) {
 	else cmNarrow(m, at, op >> 16, !it);
 }
 
-// n instructions, or fewer if it halts
-static __attribute__((noinline)) void cmRun(struct GpArm* m, unsigned n) {
-	for (unsigned i = 0; i < n; i++) {
+// The instructions left (m->left), or fewer if it halts. A device access may shorten that as it goes
+static __attribute__((noinline)) void cmRun(struct GpArm* m) {
+	bool compiled = m->jit;
+	while (m->left > 0) {
 		if (m->s.irqLines != m->s.cm.sources) cmSources(m);
 		if (m->s.cm.look) cmInterrupts(m);
-		if (m->s.cpu.halted) {
-			n = i;
-			break;
+		if (m->s.cpu.halted) return;
+		if (compiled && !m->s.cm.it) {
+			compiled = !cmJitRun(m);
+			if (m->left <= 0) return;
 		}
+		m->left--;
 		cmStep(m);
 	}
-	m->steps += n;
 }
 
 // The block of the first stage, 0 if there's none and so no Cortex-M: the first to begin with its vectors, a stack and

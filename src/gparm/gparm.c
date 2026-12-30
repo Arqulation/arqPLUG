@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "cmjit.h"
 #include "gparm.h"
 #include "../pcf8563.h"
 #include "arm.h"
@@ -1094,10 +1095,30 @@ static uint8_t* memAt(struct GpArm* m, uint32_t a) {
 	return NULL;
 }
 
+uint8_t* gpArmMemory(struct GpArm* m, uint32_t a) {
+	return memAt(m, a);
+}
+
+void gpArmWrote(struct GpArm* m, uint32_t a, uint32_t size) {
+	if (!m->codeLines || !size) return;
+	a &= GPARM_SDRAM - 1;
+	for (uint32_t line = a >> 8; line <= (a + size - 1) >> 8 && line < GPARM_SDRAM >> 8; line++) {
+		if (m->codeLines[line]) {
+			cmJitWrote(m, a, size);
+			return;
+		}
+	}
+}
+
+static void cmCatchUp(struct GpArm* m);
+
 static uint32_t busRead(struct GpArm* m, uint32_t a, int size) {
 	a &= ~(uint32_t) (size - 1);
 	uint8_t* const p = memAt(m, a);
-	if (!p) return ioRead(m, a, size);
+	if (!p) {
+		if (m->ahead) cmCatchUp(m);
+		return ioRead(m, a, size);
+	}
 	if (size == 4) {
 		uint32_t v;
 		memcpy(&v, p, 4);
@@ -1115,6 +1136,7 @@ static void busWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	a &= ~(uint32_t) (size - 1);
 	uint8_t* const p = memAt(m, a);
 	if (!p) {
+		if (m->ahead) cmCatchUp(m);
 		ioWrite(m, a, v, size);
 		return;
 	}
@@ -1127,6 +1149,7 @@ static void busWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	} else {
 		*p = (uint8_t) v;
 	}
+	if (m->codeLines && m->codeLines[gpArmPlace(m, p) >> 8]) cmJitWrote(m, gpArmPlace(m, p), (uint32_t) size);
 }
 
 static bool cp15Read(struct GpArm* m, uint32_t opcode, uint32_t* value) {
@@ -1265,6 +1288,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 		if (!m->nandPool) return false;
 		nandEccFind(m);
 	}
+	if (m->cortex && !m->debug) cmJitCreate(m);
 	m->width = 320;
 	m->height = 240;
 	for (unsigned i = 0; i < 8; i++) m->adc[i] = 0xFFC0;   // no key down
@@ -1273,6 +1297,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 }
 
 void gpArmFree(struct GpArm* m) {
+	cmJitDestroy(m);
 	free(m->sdram);
 	free(m->spi);
 	free(m->nandPool);
@@ -1289,6 +1314,7 @@ void gpArmFree(struct GpArm* m) {
 // The boot ROM's work, as the boot code finds it: an SPI flash's program, after its 128-byte header,
 // in SDRAM at 0, and the CPU in supervisor mode at 0
 void gpArmReset(struct GpArm* m) {
+	cmJitFlush(m);
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
 	if (m->nandPool && !m->keepFlash) memset(m->nandPool, 0, m->nandPoolSize);
@@ -1438,6 +1464,104 @@ static void logStop(struct GpArm* m) {
 	fprintf(stderr, "\n");
 }
 
+// A frame of a 96 MHz bus at 60 frames a second, taking an instruction as two bus cycles (the CPU at twice the bus clock, an
+// instruction a CPU cycle), in parts of 32
+enum { SLICES = 1600000 / 32, PICTURE_END = (480 * SLICES + 524) / 525 };
+
+// What goes on beside the CPU, for as many parts of a frame: more than one only as cmQuiet has it
+static void passed(struct GpArm* m, unsigned slices) {
+	uint32_t const cycles = slices * 32;
+	m->slice += slices;
+	if (m->cortex) cmTick(m, cycles);
+	timersRun(m, cycles);
+	if (m->s.timerOverflows[4] != m->s.dacTicks) dacRun(m);
+	m->s.soundPart += cycles * 3;
+	if (m->s.soundPart >= 4096) {   // the sound unit's sample, 70312.5 a second
+		m->s.soundPart -= 4096;
+		m->s.dacStereo = *regAt(m, 0xC00D0020) & 0x2000;
+		gpArmSoundSample(m);
+		fiqUpdate(m);
+	}
+	m->s.rtcPart += cycles;
+	if (m->s.rtcPart >= 96000000 / 2048) {
+		m->s.rtcPart -= 96000000 / 2048;
+		rtcBeat(m);
+	}
+	if (m->s.jpeg.busy | m->s.jpeg.scaling) gpArmJpegRun(m, cycles);
+	if (m->s.ppuBusy) {   // the frame drawn: the picture unit's frame end (interrupt 0)
+		m->s.ppuBusy = m->s.ppuBusy > cycles ? m->s.ppuBusy - cycles : 0;
+		if (!m->s.ppuBusy) {
+			m->s.tvIrq |= 1;
+			tvIrqUpdate(m);
+		}
+	}
+	// 525 lines a frame: the TV's and the panel's blanking (interrupts 11 and 13) at the first line
+	// past the picture, and in line mode the picture unit's frame end with them
+	uint32_t const line = (m->slice - 1) * 525 / SLICES;
+	if (line != m->s.line) {
+		m->s.line = line;
+		if (line == 480) {
+			// (each only with its output on: a program with both handlers would hand the other a buffer it keeps)
+			m->s.tvIrq |= (m->s.ppu[0xF0 / 4] & 1 ? 0x800 : 0) | (m->cortex && (m->s.ppu[0x2C0 / 4] & 1) ? 0x80000 : 0) | (m->s.ppu[0x140 / 4] & 1 ? 0x2000 : 0)
+			            | (m->s.ppu[0x1FC / 4] & 0x80 ? 0 : 1);
+			if (m->camera && gpArmCameraFrame(m)) m->s.tvIrq |= 0x40;
+			tvIrqUpdate(m);
+			if (m->framePulse && (m->s.ppu[0x140 / 4] & 1)) {
+				*regAt(m, 0xD0100020) |= 0x40;
+				gpArmPinIrqUpdate(m);
+			}
+		}
+	}
+}
+
+static inline uint32_t sooner(uint32_t most, uint64_t cycles) {
+	uint64_t const parts = (cycles + 31) / 32;
+	return parts >= most ? most : parts ? (uint32_t) parts : 1;
+}
+
+// The parts of the frame till something may happen that the CPU or its memory would notice, the one it happens in with them (or
+// fewer): each counter runs on by itself till then
+static uint32_t cmQuiet(const struct GpArm* m) {
+	const struct GpArmState* const s = &m->s;
+	uint32_t n = SLICES - m->slice;
+	if (m->slice < PICTURE_END && PICTURE_END + 1 - m->slice < n) n = PICTURE_END + 1 - m->slice;
+	if (s->jpeg.busy | s->jpeg.scaling) return 1;
+	n = sooner(n, (4096 - s->soundPart + 2) / 3);
+	n = sooner(n, 96000000 / 2048 - s->rtcPart);
+	if (s->ppuBusy) n = sooner(n, s->ppuBusy);
+	if ((s->cm.tickControl & 1) && s->cm.tickReload) n = sooner(n, s->cm.tickControl & 4 ? (uint64_t) s->cm.tick + 1 : (uint64_t) s->cm.tick * 2929);
+	for (unsigned t = 0; t < 6; t++) {
+		uint32_t const c = s->timerControl[t], room = 0x10000 - s->timerCount[t];
+		if (!(c & 0x2000)) continue;
+		if ((c & 15) < 2) {
+			n = sooner(n, (uint64_t) room * (c & 1 ? 256 : 2) - s->timerPart[t]);
+		} else if (timerRate(c)) {
+			n = sooner(n, ((uint64_t) room * 96000000 - s->timerPart[t] + timerRate(c) - 1) / timerRate(c));
+		}
+	}
+	return n;
+}
+
+// The CPU is about to look at or change the chip: everything else goes on to where it has come. What it does may bring the next
+// thing nearer, so it stops at the end of its part of the frame
+static void cmCatchUp(struct GpArm* m) {
+	int32_t const done = m->ahead - m->left, whole = done > 0 ? (done - 1) / 32 : 0;
+	m->ahead = 0;
+	if (whole) passed(m, (unsigned) whole);
+	m->ahead = 32;
+	m->left = 32 - (done - whole * 32);
+}
+
+static void cmFrame(struct GpArm* m) {
+	while (m->slice < SLICES) {
+		m->ahead = m->left = (int32_t) cmQuiet(m) * 32;
+		cmRun(m);
+		int32_t const all = m->ahead, done = all - m->left;
+		m->ahead = 0;
+		passed(m, (unsigned) (m->left && done && done / 32 + 1 < all / 32 ? done / 32 + 1 : all / 32));   // (halted: no more in this part)
+	}
+}
+
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max) {
 	static unsigned long long traceFrom = ~0ull, traceTo = 0;
 	if (m->debug && traceFrom == ~0ull && getenv("GPARM_TRACE")) {
@@ -1465,11 +1589,10 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	m->sound = sound;
 	m->soundFrames = 0;
 	m->soundMax = max;
-	// A frame of a 96 MHz bus at 60 frames a second, taking an instruction as two bus cycles (the
-	// CPU at twice the bus clock, an instruction a CPU cycle)
-	for (int i = 0; i < 1600000 / 32; i++) {
-		if (m->cortex && !m->debug) cmRun(m, 32);
-		else for (int k = 0; k < 32; k++) {
+	m->slice = 0;
+	if (m->cortex && !m->debug) cmFrame(m);
+	while (m->slice < SLICES) {
+		for (int k = 0; k < 32; k++) {
 			if (m->cortex) {
 				if (m->s.irqLines != m->s.cm.sources) cmSources(m);
 				if (m->s.cm.look) cmInterrupts(m);
@@ -1503,46 +1626,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 			gparm_stepInstruction(m);
 			m->steps++;
 		}
-		if (m->cortex) cmTick(m, 32);
-		timersRun(m, 32);
-		if (m->s.timerOverflows[4] != m->s.dacTicks) dacRun(m);
-		m->s.soundPart += 32 * 3;
-		if (m->s.soundPart >= 4096) {   // the sound unit's sample, 70312.5 a second
-			m->s.soundPart -= 4096;
-			m->s.dacStereo = *regAt(m, 0xC00D0020) & 0x2000;
-			gpArmSoundSample(m);
-			fiqUpdate(m);
-		}
-		m->s.rtcPart += 32;
-		if (m->s.rtcPart >= 96000000 / 2048) {
-			m->s.rtcPart -= 96000000 / 2048;
-			rtcBeat(m);
-		}
-		if (m->s.jpeg.busy | m->s.jpeg.scaling) gpArmJpegRun(m, 32);
-		if (m->s.ppuBusy) {   // the frame drawn: the picture unit's frame end (interrupt 0)
-			m->s.ppuBusy = m->s.ppuBusy > 32 ? m->s.ppuBusy - 32 : 0;
-			if (!m->s.ppuBusy) {
-				m->s.tvIrq |= 1;
-				tvIrqUpdate(m);
-			}
-		}
-		// 525 lines a frame: the TV's and the panel's blanking (interrupts 11 and 13) at the first line
-		// past the picture, and in line mode the picture unit's frame end with them
-		uint32_t const line = (uint32_t) i * 525 / (1600000 / 32);
-		if (line != m->s.line) {
-			m->s.line = line;
-			if (line == 480) {
-				// (each only with its output on: a program with both handlers would hand the other a buffer it keeps)
-				m->s.tvIrq |= (m->s.ppu[0xF0 / 4] & 1 ? 0x800 : 0) | (m->cortex && (m->s.ppu[0x2C0 / 4] & 1) ? 0x80000 : 0) | (m->s.ppu[0x140 / 4] & 1 ? 0x2000 : 0)
-				            | (m->s.ppu[0x1FC / 4] & 0x80 ? 0 : 1);
-				if (m->camera && gpArmCameraFrame(m)) m->s.tvIrq |= 0x40;
-				tvIrqUpdate(m);
-				if (m->framePulse && (m->s.ppu[0x140 / 4] & 1)) {
-					*regAt(m, 0xD0100020) |= 0x40;
-					gpArmPinIrqUpdate(m);
-				}
-			}
-		}
+		passed(m, 1);
 	}
 	if (m->debug) {
 		fprintf(stderr, "gp: frame at %08x cpsr %08x steps %llu\n", m->s.cpu.r[15], m->s.cpu.cpsr, (unsigned long long) m->steps);
@@ -1584,6 +1668,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 }
 
 void gpArmLoaded(struct GpArm* m) {
+	cmJitFlush(m);
 	// A crafted state's fills and places brought into range
 	struct GpArmState* const s = &m->s;
 	if (s->spiFill > 7) s->spiFill = 7;
