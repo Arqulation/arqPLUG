@@ -136,6 +136,16 @@ endforeach()
 add_executable(unspjittest tests/unspjittest.c src/unsp/jit.c)
 target_include_directories(unspjittest PRIVATE src)
 
+# The Pollux's recompiler against its interpreter, where there is one
+foreach(source ${CORE_SOURCES})
+	if(source MATCHES "^src/pollux/.*(jit|backend)\\.c$")
+		list(APPEND PLXTEST_SOURCES ${source})
+	endif()
+endforeach()
+add_executable(plxtest tests/plxtest.c src/pollux/grp3d.c ${PLXTEST_SOURCES})
+target_include_directories(plxtest PRIVATE src)
+target_link_libraries(plxtest arqulators-arm arqulators-emit m)
+
 # The I2C EEPROM driven like a game drives it
 add_executable(scoretest tests/scoretest.c src/spg29x/score.c)
 target_include_directories(scoretest PRIVATE src)
