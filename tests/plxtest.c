@@ -7,7 +7,7 @@
 // run by the interpreter, by the operations that stand in for a recompiler, and by the recompiler, side by side: registers must be the same after each stretch, and memory at the end.
 // Loads and stores mostly reach a few KB, some of it the programs' own code; what goes astray faults alike.
 // With an even seed there are page tables: all but the RAM faults, and r8 to r10 at times reach the data where it is only to be
-// read, is the system's alone, or isn't
+// read, is the system's alone, or isn't; with an odd one they at times reach registers: timers, interrupts, the flash, serial ports
 
 #define RAM 0u
 #define CODE 0x100000u
@@ -108,11 +108,16 @@ static void map(struct Plx* m) {
 	plxLoaded(m);
 }
 
+// What the programs did to the chip besides its processor and memory
+static bool sameChip(const struct PlxState* a, const struct PlxState* b) {
+	return a->dfsr == b->dfsr && a->ifsr == b->ifsr && a->far == b->far && a->irqLines == b->irqLines && a->nandAt == b->nandAt && a->nandCmd == b->nandCmd && a->spiIn == b->spiIn && !memcmp(a->timerCount, b->timerCount, sizeof a->timerCount) && !memcmp(a->reg, b->reg, sizeof a->reg);
+}
+
 static bool same(struct Plx* const* m, int program, int stretch, bool say) {
 	const struct PlxCpu* const a = &m[0]->s.cpu;
 	for (int w = 1; w < WAYS; ++w) {
 		const struct PlxCpu* const b = &m[w]->s.cpu;
-		if (!memcmp(a->r, b->r, sizeof(a->r)) && a->cpsr == b->cpsr && a->spsr == b->spsr && a->mode == b->mode && a->irqMasked == b->irqMasked && !memcmp(a->prefetch, b->prefetch, sizeof(a->prefetch)) && !memcmp(m[0]->ram + DATA, m[w]->ram + DATA, 0x4000)) {
+		if (!memcmp(a->r, b->r, sizeof(a->r)) && a->cpsr == b->cpsr && a->spsr == b->spsr && a->mode == b->mode && a->irqMasked == b->irqMasked && !memcmp(a->prefetch, b->prefetch, sizeof(a->prefetch)) && !memcmp(m[0]->ram + DATA, m[w]->ram + DATA, 0x4000) && sameChip(&m[0]->s, &m[w]->s)) {
 			continue;
 		}
 		if (say) {
@@ -121,6 +126,13 @@ static bool same(struct Plx* const* m, int program, int stretch, bool say) {
 				printf("r%-2d %08x %08x%s\n", i, (unsigned) a->r[i], (unsigned) b->r[i], a->r[i] != b->r[i] ? " *" : "");
 			}
 			printf("cpsr %08x %08x, spsr %08x %08x, fetched %08x %08x, %08x %08x\n", (unsigned) a->cpsr, (unsigned) b->cpsr, (unsigned) a->spsr, (unsigned) b->spsr, (unsigned) a->prefetch[0], (unsigned) b->prefetch[0], (unsigned) a->prefetch[1], (unsigned) b->prefetch[1]);
+			struct PlxState const *const c = &m[0]->s, *const d = &m[w]->s;
+			printf("faults %x %x, %x %x at %08x %08x, interrupts %llx %llx, flash at %x %x\n", (unsigned) c->dfsr, (unsigned) d->dfsr, (unsigned) c->ifsr, (unsigned) d->ifsr, (unsigned) c->far, (unsigned) d->far, (unsigned long long) c->irqLines, (unsigned long long) d->irqLines, (unsigned) c->nandAt, (unsigned) d->nandAt);
+			for (unsigned i = 0; i < sizeof c->reg / 4; ++i) {
+				if (c->reg[i] != d->reg[i]) {
+					printf("register %05x: %08x %08x\n", i * 4, (unsigned) c->reg[i], (unsigned) d->reg[i]);
+				}
+			}
 		}
 		return false;
 	}
@@ -237,6 +249,10 @@ int main(int argc, char** argv) {
 			if (mapped && !below(5)) {
 				static const uint32_t places[3] = { READ_ONLY, SYSTEMS, NOTHING };
 				regs[i] = places[below(3)] + DATA + (below(4096) & ~3u);
+			}
+			if (!mapped && !below(5)) {
+				static const uint32_t places[5] = { 0xC0001800, 0xC0000800, 0xAC000000, 0xC0007800, 0xC0016000 };
+				regs[i] = places[below(5)] + (below(256) & ~3u);
 			}
 		}
 		regs[13] = RAM + DATA + 0x2000 + (below(1024) & ~3u);
