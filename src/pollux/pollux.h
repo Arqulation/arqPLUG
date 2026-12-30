@@ -12,7 +12,8 @@
 // at C0000000 (docs/notes/pollux.md)
 
 enum { PLX_RAM = 32 << 20, PLX_WIDTH = 320, PLX_HEIGHT = 240, PLX_SOUND_RATE = 32000, PLX_TLB = 512 };
-enum { PLX_PAGE = 2048 + 64, PLX_BLOCK = 64 * PLX_PAGE, PLX_BLOCKS = 2048, PLX_CART_BLOCKS = 512, PLX_CART_PAGE = 528, PLX_POOL = 256 };
+enum { PLX_PAGE = 2048 + 64, PLX_BLOCK = 64 * PLX_PAGE, PLX_BLOCKS = 2048, PLX_CART_BLOCKS = 512, PLX_CART_PAGE = 528 };
+enum { PLX_PAGES = (PLX_BLOCKS + PLX_CART_BLOCKS) * 64, PLX_POOL = 8192 };   // the console's flash then the cartridge's, and how many pages can be kept written
 
 enum { PLX_LEFT = 1, PLX_RIGHT = 2, PLX_UP = 4, PLX_DOWN = 8, PLX_L = 0x10, PLX_R = 0x80, PLX_A = 0x100, PLX_B = 0x200, PLX_MENU = 0x400, PLX_HINT = 0x800, PLX_PAUSE = 0x1000, PLX_LIGHT = 0x2000 };
 
@@ -33,7 +34,7 @@ struct PlxDma {
 	unsigned jobs;
 };
 
-// Everything a save state keeps, besides the RAM and the flash blocks written
+// Everything a save state keeps, besides the RAM and the flash written
 struct PlxState {
 	struct PlxCpu cpu;
 	uint32_t control, ttb, dac, dfsr, ifsr, far, pid;   // CP15
@@ -43,7 +44,6 @@ struct PlxState {
 	uint8_t nandCmd, nandAddr[5], nandFill;
 	uint32_t nandAt;
 	uint8_t nandPage[PLX_PAGE];
-	uint16_t nandMap[PLX_BLOCKS + PLX_CART_BLOCKS], nandUsed;   // the blocks written, the cartridge's last: where in the pool, plus 1
 	uint8_t i2cAt, i2cReg, codec[128];
 	bool i2cFrom, i2cHere, spiIn;
 	struct PlxDma dma[8];
@@ -51,6 +51,13 @@ struct PlxState {
 	uint32_t pins[3];                                   // as last seen
 	uint16_t palette[2][256];                           // the 3D unit's
 	uint32_t cartPart;   // the part of a cartridge's page that's next: 0, 256 or 512
+};
+
+// What has been written to the flash, a page at a time: names, settings and progress. A save file is this as it is
+struct PlxFlash {
+	uint32_t mark;
+	uint16_t map[PLX_PAGES];   // 0 as dumped, 1 erased, otherwise its place in the pool plus 2
+	uint8_t pool[PLX_POOL][PLX_PAGE];
 };
 
 struct PlxTlb {
@@ -64,7 +71,10 @@ struct Plx {
 	uint8_t* ram;
 	uint8_t const* nand;
 	uint8_t const* cart;   // a game's own flash, or none
-	uint8_t* pool;
+	struct PlxFlash* flash;
+	bool flashSeen;           // looked over since it came from outside
+	bool taken[PLX_POOL];     // the pool's pages in use
+	unsigned nextPage;
 	struct PlxTlb tlb[2][2][PLX_TLB];   // user or not, read or write
 	uint32_t runPage;                   // the page the program runs in, found allowed: with its mode's bit
 	uint8_t const* runHost;             // and where its bytes are
@@ -79,7 +89,7 @@ struct Plx {
 };
 
 bool plxInit(struct Plx* m, uint8_t const* nand, size_t nandSize, uint8_t const* cart, size_t cartSize);
-bool plxSave(struct Plx* m, void* file, bool load);
+void plxLoaded(struct Plx* m);   // after a state's s, RAM and flash are put in place
 void plxFree(struct Plx* m);
 void plxReset(struct Plx* m);
 size_t plxRunFrame(struct Plx* m, uint32_t* picture, int16_t* sound, size_t max);

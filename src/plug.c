@@ -17,6 +17,7 @@
 #include "titan/titan.h"
 #include "gparm/gparm.h"
 #include "w90/w90.h"
+#include "pollux/pollux.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,7 @@ static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_SPG29X] = { "SPG29x", S29_MAX_WIDTH, S29_MAX_HEIGHT, 60000.0 / 1001, S29_SOUND_RATE },
 	[PLUG_FAMILY_XAVIX2] = { "XaviX 2", X2_WIDTH, X2_HEIGHT, 60.0, X2_SOUND_RATE },
 	[PLUG_FAMILY_GPARM] = { "GeneralPlus ARM", 320, 240, 60.0, 70312.5 },
+	[PLUG_FAMILY_POLLUX] = { "Pollux", PLX_WIDTH, PLX_HEIGHT, 60.0, PLX_SOUND_RATE },
 	[PLUG_FAMILY_OTHER] = { "plug-and-play", 320, 240, 60.0, 48000 },
 };
 
@@ -352,6 +354,19 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, none ? "out of memory" : "the set has no program ROM");
 		}
 		p->fps = 60.0;
+	} else if (p->family == PLUG_FAMILY_POLLUX) {
+		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_BIOS];
+		struct PlugRegionData const* const cart = &p->game.region[PLUG_R_CART];
+		if (nand->size != (size_t) PLX_BLOCKS * PLX_BLOCK) {
+			return loadFail(p, "the console's own archive is missing: put it beside the cartridge's");
+		}
+		p->plx = malloc(sizeof *p->plx);
+		if (!p->plx || !plxInit(p->plx, nand->data, nand->size, cart->data, cart->size)) {
+			free(p->plx);
+			p->plx = NULL;
+			return loadFail(p, "out of memory");
+		}
+		p->fps = 60.0;
 	} else if (p->family == PLUG_FAMILY_GPARM) {
 		struct PlugRegionData const* const spi = &p->game.region[PLUG_R_SPI];
 		struct PlugRegionData const* const nand = &p->game.region[PLUG_R_NAND];
@@ -427,6 +442,9 @@ void plugUnload(struct Plug* p) {
 	p->titan = NULL;
 	free(p->w90);
 	p->w90 = NULL;
+	if (p->plx) plxFree(p->plx);
+	free(p->plx);
+	p->plx = NULL;
 	free(p->trk);
 	p->trk = NULL;
 	if (p->gparm) {
@@ -474,6 +492,9 @@ void plugReset(struct Plug* p) {
 		w90Reset(p->w90);
 		p->width = W90_WIDTH;
 		p->height = W90_HEIGHT;
+	}
+	if (p->plx) {   // what it has written to its flash stays
+		plxReset(p->plx);
 	}
 	if (p->gparm) {
 		gpArmReset(p->gparm);
@@ -587,6 +608,16 @@ void plugRunFrame(struct Plug* p) {
 		p->soundFrames = w90RunFrame(p->w90, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = W90_WIDTH;
 		p->height = W90_HEIGHT;
+		p->frame++;
+		return;
+	}
+	if (p->plx) {
+		static const uint16_t keys[12] = { PLX_UP, PLX_DOWN, PLX_LEFT, PLX_RIGHT, PLX_A, PLX_B, PLX_HINT, PLX_LIGHT, PLX_L, PLX_R, PLX_PAUSE, PLX_MENU };
+		p->plx->keys = 0;
+		for (unsigned i = 0; i < 12; i++) {
+			if (p->buttons >> i & 1) p->plx->keys |= keys[i];
+		}
+		p->soundFrames = plxRunFrame(p->plx, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;
 	}
@@ -717,6 +748,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = W90_SDRAM;
 		return p->w90->s.sdram;
 	}
+	if (p->plx) {
+		*size = which == PLUG_MEMORY_SAVE ? sizeof *p->plx->flash : PLX_RAM;
+		return which == PLUG_MEMORY_SAVE ? (void*) p->plx->flash : p->plx->ram;
+	}
 	if (p->monkey && which != PLUG_MEMORY_SAVE) {
 		*size = p->monkey->sdramSize;
 		return p->monkey->sdram;
@@ -760,7 +795,7 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
 	       (p->trk ? sizeof p->trk->s : 0) + (p->monkey ? sizeof p->monkey->s + p->monkey->sdramSize + MONKEY_VRAM : 0) +
-	       (p->w90 ? sizeof p->w90->s : 0) + (p->titan ? sizeof p->titan->s + p->titan->sdramSize : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
+	       (p->plx ? sizeof p->plx->s + PLX_RAM + sizeof *p->plx->flash : 0) + (p->w90 ? sizeof p->w90->s : 0) + (p->titan ? sizeof p->titan->s + p->titan->sdramSize : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
 	                                                                    + (p->gparm->card ? sizeof *p->gparm->card : 0) : 0);
 }
 
@@ -834,6 +869,11 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 	if (p->w90) {   // its flash as well, as written
 		memcpy(data + STATE_SIZE, &p->w90->s, sizeof p->w90->s);
 	}
+	if (p->plx) {   // and what it has written to its flash
+		memcpy(data + STATE_SIZE, &p->plx->s, sizeof p->plx->s);
+		memcpy(data + STATE_SIZE + sizeof p->plx->s, p->plx->ram, PLX_RAM);
+		memcpy(data + STATE_SIZE + sizeof p->plx->s + PLX_RAM, p->plx->flash, sizeof *p->plx->flash);
+	}
 	if (p->gparm) {   // the flash too: these programs write their saves to it
 		memcpy(data + STATE_SIZE, &p->gparm->s, sizeof p->gparm->s);
 		memcpy(data + STATE_SIZE + sizeof p->gparm->s, p->gparm->sdram, GPARM_SDRAM);
@@ -896,6 +936,12 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	}
 	if (p->w90) {
 		memcpy(&p->w90->s, data + STATE_SIZE, sizeof p->w90->s);
+	}
+	if (p->plx) {
+		memcpy(&p->plx->s, data + STATE_SIZE, sizeof p->plx->s);
+		memcpy(p->plx->ram, data + STATE_SIZE + sizeof p->plx->s, PLX_RAM);
+		memcpy(p->plx->flash, data + STATE_SIZE + sizeof p->plx->s + PLX_RAM, sizeof *p->plx->flash);
+		plxLoaded(p->plx);
 	}
 	if (p->gparm) {
 		memcpy(&p->gparm->s, data + STATE_SIZE, sizeof p->gparm->s);

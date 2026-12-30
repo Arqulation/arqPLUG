@@ -19,6 +19,8 @@ families: SPG110, GeneralPlus GPL16250, XaviX, Elan, VT1682, SPG29x and GeneralP
   The units with a keyboard take the computer's.
 - **SPG29x and GeneralPlus's ARM chips**: most of the sets with a complete dump run.
 - **The cartridge handheld on the GPL16250**: its cartridges run with their touch screen and keyboard.
+- **The handheld on MagicEyes' Pollux**: it and its cartridges run, but the chip is a heavy one and nothing plays at full
+  speed yet.
 - **Smaller families**: a 68000 board, a few Z80 boards and some one-off chips.
 
 Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The
@@ -39,7 +41,8 @@ folder as the set.
 
 Cartridges from MAME's software lists (Jakks GameKeys and the other SPG2xx units' cartridges) load the
 same way: open the cartridge's archive on its own. Its ROM replaces the base unit's, so the base unit's
-archive isn't needed.
+archive isn't needed. XaviX, `mobigo` and `didj` cartridges run beside the console's own program, so those need
+the console's archive in the same folder.
 
 ## Building
 

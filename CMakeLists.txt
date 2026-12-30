@@ -40,6 +40,8 @@ set(CORE_SOURCES
 	src/titan/titan.c
 	src/w90/w90.c
 	src/w90/video.c
+	src/pollux/pollux.c
+	src/pollux/grp3d.c
 	src/gparm/gparm.c
 	src/gparm/camera.c
 	src/gparm/nandecc.c

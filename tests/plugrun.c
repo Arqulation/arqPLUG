@@ -71,6 +71,18 @@ static bool saveState(const char* path) {
 	return ok;
 }
 
+// The set's save memory from or to the file a variable names
+static void keptMemory(const char* variable, const char* how) {
+	size_t size;
+	void* const data = getenv(variable) ? plugMemory(&plug, PLUG_MEMORY_SAVE, &size) : NULL;
+	FILE* const f = data ? fopen(getenv(variable), how) : NULL;
+	if (f) {
+		size_t const n = *how == 'r' ? fread(data, 1, size, f) : fwrite(data, 1, size, f);
+		fprintf(stderr, "%s: %zu of %zu bytes\n", variable, n, size);
+		fclose(f);
+	}
+}
+
 static bool loadState(const char* path) {
 	size_t const size = plugStateSize(&plug);
 	uint8_t* const data = malloc(size);
@@ -122,6 +134,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "%s: not a state of this set\n", load);
 		return 1;
 	}
+	keptMemory("PLUG_MEMORY_LOAD", "rb");   // a save file, as a frontend puts it in before the first frame
 	const char* const save = getenv("PLUG_STATE_SAVE");
 	unsigned long const saveAt = save ? strtoul(save, NULL, 10) : 0;
 	for (unsigned long f = load ? (unsigned long) plug.frame : 0; f < frames; f++) {
@@ -174,6 +187,7 @@ int main(int argc, char** argv) {
 		fclose(wav);
 	}
 	bool const ok = argc <= 3 || writePicture(argv[3]);
+	keptMemory("PLUG_MEMORY_SAVE", "wb");
 	plugUnload(&plug);
 	return ok ? 0 : 1;
 }

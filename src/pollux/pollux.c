@@ -30,19 +30,52 @@ static bool nandCart(const struct Plx* m) {
 	return m->s.reg[0x15874 / 4] & 1;
 }
 
-static uint8_t const* nandRow(const struct Plx* m, uint32_t row) {
-	unsigned const at = m->s.nandMap[row >> 6];
-	return (at ? m->pool + (size_t) (at - 1) * PLX_BLOCK : m->nand + (size_t) (row >> 6) * PLX_BLOCK) + (row & 63) * PLX_PAGE;
+// The flash as it reads: the dump, with the pages written over it
+
+static const uint8_t erased[PLX_PAGE] = { [0 ... PLX_PAGE - 1] = 0xFF };
+
+static uint8_t const* pageRead(const struct Plx* m, uint32_t page) {
+	unsigned const at = m->flash->map[page];
+	if (at) return at == 1 ? erased : m->flash->pool[at - 2];
+	return page < PLX_BLOCKS * 64 ? m->nand + (size_t) page * PLX_PAGE : m->cart + (size_t) (page - PLX_BLOCKS * 64) * PLX_PAGE;
 }
 
-static uint8_t* nandWritable(struct Plx* m, uint32_t block) {
-	struct PlxState* const s = &m->s;
-	if (!s->nandMap[block]) {
-		if (s->nandUsed >= PLX_POOL) return NULL;
-		memcpy(m->pool + (size_t) s->nandUsed * PLX_BLOCK, block < PLX_BLOCKS ? m->nand + (size_t) block * PLX_BLOCK : m->cart + (size_t) (block - PLX_BLOCKS) * PLX_BLOCK, PLX_BLOCK);
-		s->nandMap[block] = ++s->nandUsed;
+static uint8_t* pageWritable(struct Plx* m, uint32_t page) {
+	struct PlxFlash* const f = m->flash;
+	if (f->map[page] < 2) {
+		unsigned at = m->nextPage, left = PLX_POOL;
+		while (left && m->taken[at]) at = (at + 1) % PLX_POOL, left--;
+		if (!left) return NULL;
+		memcpy(f->pool[at], pageRead(m, page), PLX_PAGE);
+		m->taken[at] = true;
+		m->nextPage = (at + 1) % PLX_POOL;
+		f->map[page] = (uint16_t) (at + 2);
 	}
-	return m->pool + (size_t) (s->nandMap[block] - 1) * PLX_BLOCK;
+	return f->pool[f->map[page] - 2];
+}
+
+static void pagesErase(struct Plx* m, uint32_t page, unsigned n) {
+	for (; n--; page++) {
+		if (m->flash->map[page] > 1) m->taken[m->flash->map[page] - 2] = false;
+		m->flash->map[page] = 1;
+	}
+}
+
+// A save file or state brings the flash from outside: one that isn't ours is dropped, and a page two places claim goes to the first
+static void flashCheck(struct Plx* m) {
+	enum { MARK = 0x31584C50 };   // "PLX1"
+	struct PlxFlash* const f = m->flash;
+	if (f->mark != MARK) memset(f->map, 0, sizeof f->map);
+	f->mark = MARK;
+	memset(m->taken, 0, sizeof m->taken);
+	m->nextPage = 0;
+	for (unsigned i = 0; i < PLX_PAGES; i++) {
+		unsigned const at = f->map[i];
+		if (at < 2) continue;
+		if (at - 2 >= PLX_POOL || m->taken[at - 2]) f->map[i] = 0;
+		else m->taken[at - 2] = true;
+	}
+	m->flashSeen = true;
 }
 
 static uint32_t nandRowNow(const struct Plx* m) {
@@ -60,10 +93,8 @@ static uint8_t cartRead(struct Plx* m) {
 	if (!m->cart) return 0xFF;
 	if (s->nandCmd == 0x70) return 0xC0;
 	if (s->nandCmd == 0x90) return s->nandAt < 4 ? id[s->nandAt++] : 0;
-	uint32_t const at = cartRowNow(m) * PLX_CART_PAGE + s->nandAt++, block = at / PLX_BLOCK;
-	if (block >= PLX_CART_BLOCKS) return 0xFF;
-	unsigned const map = s->nandMap[PLX_BLOCKS + block];
-	return map ? m->pool[(size_t) (map - 1) * PLX_BLOCK + at % PLX_BLOCK] : m->cart[at];
+	uint32_t const at = cartRowNow(m) * PLX_CART_PAGE + s->nandAt++;
+	return at < PLX_CART_BLOCKS * PLX_BLOCK ? pageRead(m, PLX_BLOCKS * 64 + at / PLX_PAGE)[at % PLX_PAGE] : 0xFF;
 }
 
 static void cartCommand(struct Plx* m, uint8_t v) {
@@ -76,10 +107,11 @@ static void cartCommand(struct Plx* m, uint8_t v) {
 	case 0x90: s->nandFill = 0; s->nandAt = 0; break;
 	case 0x10: case 0xD0: {
 		uint32_t const at = (v == 0x10 ? cartRowNow(m) : cartRowNow(m) & ~31u) * PLX_CART_PAGE;
-		uint8_t* const p = nandWritable(m, PLX_BLOCKS + at / PLX_BLOCK);
+		uint32_t const page = PLX_BLOCKS * 64 + at / PLX_PAGE;   // four of its pages to one of the console's
 		if (m->debug) fprintf(stderr, "plx: cartridge %s %06x\n", v == 0x10 ? "write" : "erase", at);
-		if (p && v == 0xD0) memset(p + at % PLX_BLOCK, 0xFF, 32 * PLX_CART_PAGE);
-		else if (p) for (unsigned i = 0; i < PLX_CART_PAGE; i++) p[at % PLX_BLOCK + i] &= s->nandPage[i];
+		if (v == 0xD0) { pagesErase(m, page, 32 * PLX_CART_PAGE / PLX_PAGE); break; }
+		uint8_t* const p = pageWritable(m, page);
+		if (p) for (unsigned i = 0; i < PLX_CART_PAGE; i++) p[at % PLX_PAGE + i] &= s->nandPage[i];
 		break;
 	}
 	default: break;
@@ -100,7 +132,7 @@ static uint8_t nandRead(struct Plx* m) {
 	if (s->nandCmd == 0x70) return 0xE0;   // ready, not protected
 	if (s->nandCmd == 0x90) return s->nandAt < 5 ? id[s->nandAt++] : 0;
 	uint32_t const col = s->nandAt++;
-	return col < PLX_PAGE ? nandRow(m, nandRowNow(m))[col] : 0xFF;
+	return col < PLX_PAGE ? pageRead(m, nandRowNow(m))[col] : 0xFF;
 }
 
 static void nandCommand(struct Plx* m, uint8_t v) {
@@ -115,10 +147,10 @@ static void nandCommand(struct Plx* m, uint8_t v) {
 	case 0x90: s->nandFill = 0; s->nandAt = 0; break;
 	case 0x10: case 0xD0: {
 		uint32_t const row = nandRowNow(m);
-		uint8_t* const p = nandWritable(m, row >> 6);
 		if (m->debug) fprintf(stderr, "plx: flash %s %05x\n", v == 0x10 ? "write" : "erase", row);
-		if (p && v == 0xD0) memset(p, 0xFF, PLX_BLOCK);
-		else if (p) for (unsigned i = 0; i < PLX_PAGE; i++) p[(row & 63) * PLX_PAGE + i] &= s->nandPage[i];
+		if (v == 0xD0) { pagesErase(m, row & ~63u, 64); break; }
+		uint8_t* const p = pageWritable(m, row);
+		if (p) for (unsigned i = 0; i < PLX_PAGE; i++) p[i] &= s->nandPage[i];
 		break;
 	}
 	default: break;
@@ -325,7 +357,7 @@ static void ioWrite(struct Plx* m, uint32_t a, uint32_t v, int size) {
 		if (v & 2) i2cStep(m);
 		break;
 	case 0x16018: *r = (v & 0xFFFFFFF0) | (was & ~v & 0xF); break;
-	case 0x16010: if (!(a & 3)) fputc((int) (v & 0xFF), stderr); break;   // the console
+	case 0x16010: if (m->debug && !(a & 3)) fputc((int) (v & 0xFF), stderr); break;   // the console
 	default:
 		if (w >= 0x0A000 && w < 0x0A0C0) {
 			if ((w & 0x3F) == 0x14) *r = was & ~v;
@@ -683,28 +715,28 @@ bool plxInit(struct Plx* m, uint8_t const* nand, size_t nandSize, uint8_t const*
 	m->nand = nand;
 	if (cart && cartSize == (size_t) PLX_CART_BLOCKS * PLX_BLOCK) m->cart = cart;
 	m->ram = calloc(1, PLX_RAM);
-	m->pool = calloc(PLX_POOL, PLX_BLOCK);
+	m->flash = calloc(1, sizeof *m->flash);
 	m->debug = getenv("PLX_DEBUG") != NULL;
-	m->stepsPerFrame = getenv("PLX_STEPS") ? (unsigned) atoi(getenv("PLX_STEPS")) : 2000000;
+	m->stepsPerFrame = getenv("PLX_STEPS") ? (unsigned) atoi(getenv("PLX_STEPS")) : 3000000;
 	memset(decoded, 0xFF, sizeof decoded);
-	if (!m->ram || !m->pool) return false;
+	if (!m->ram || !m->flash) { plxFree(m); return false; }
 	plxReset(m);
 	return true;
 }
 
-bool plxSave(struct Plx* m, void* file, bool load) {
-	FILE* const f = file;
-	bool ok = load ? fread(&m->s, sizeof m->s, 1, f) == 1 && m->s.nandUsed <= PLX_POOL : fwrite(&m->s, sizeof m->s, 1, f) == 1;
-	size_t const n = (size_t) m->s.nandUsed * PLX_BLOCK;
-	ok = ok && (load ? fread(m->ram, 1, PLX_RAM, f) == PLX_RAM && fread(m->pool, 1, n, f) == n : fwrite(m->ram, 1, PLX_RAM, f) == PLX_RAM && fwrite(m->pool, 1, n, f) == n);
-	if (load) tlbClear(m);
-	return ok;
+void plxLoaded(struct Plx* m) {
+	m->flashSeen = false;
+	tlbClear(m);
+	for (unsigned c = 0; c < 8; c++) {   // a crafted state's queue brought into range
+		if (m->s.dma[c].jobs > 5) m->s.dma[c].jobs = 5;
+	}
 }
 
 void plxFree(struct Plx* m) {
 	free(m->ram);
-	free(m->pool);
-	m->ram = m->pool = NULL;
+	free(m->flash);
+	m->ram = NULL;
+	m->flash = NULL;
 }
 
 void plxReset(struct Plx* m) {
@@ -725,6 +757,7 @@ void plxReset(struct Plx* m) {
 size_t plxRunFrame(struct Plx* m, uint32_t* picture, int16_t* sound, size_t max) {
 	enum { SLICES = 600 };
 	size_t n = 0;
+	if (!m->flashSeen) flashCheck(m);
 	pinsCheck(m);
 	for (unsigned i = 0; i < SLICES; i++) {
 		run(m, m->stepsPerFrame / SLICES);

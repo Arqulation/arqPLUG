@@ -50,6 +50,7 @@ FAMILIES = [
 	("generalplus_gpl32612", "PLUG_FAMILY_GPARM"),
 	("generalplus_gp327902", "PLUG_FAMILY_GPARM"),
 	("generalplus_gpm453x", "PLUG_FAMILY_GPARM"),
+	("magiceyes_pollux", "PLUG_FAMILY_POLLUX"),
 	("xavix2.cpp", "PLUG_FAMILY_XAVIX2"),
 	("xavix", "PLUG_FAMILY_XAVIX"),
 	("elan", "PLUG_FAMILY_ELAN"),
@@ -832,10 +833,11 @@ CART_LISTS = ("jakks_gamekey_", "vii", "smarttv_cart", "telestory_cart", "icangu
 	"smartcycle_cart")
 CART_EEPROMS = {"rom_24lc04": 512}
 
-# XaviX and MobiGo cartridges sit beside the console's own ROM, so a cartridge set loads its host's files as well.
+# XaviX, MobiGo and Didj cartridges sit beside the console's own ROM, so a cartridge set loads its host's files as well.
 # A list several consoles share picks each cartridge's host by its compatibility, matched to the filter
 # each console's machine configuration sets on the list. The EEPROMs a cartridge carries (bytes).
-XAVIX_CART_LISTS = ("ekara_cart", "evio", "gcslottv", "hikara", "takara_daigunder_dx_cart", "mobigo_cart")
+XAVIX_CART_LISTS = ("ekara_cart", "evio", "gcslottv", "hikara", "takara_daigunder_dx_cart", "mobigo_cart",
+	"leapfrog_didj_cart")
 # Sets whose programs show another wiring than their machine configuration: this one's EEPROM is on extra port 1
 OWN_MACHINES = {"ndpbj": "superxavix_i2c_jmat"}
 
@@ -996,6 +998,10 @@ def main():
 			if name not in roms:
 				sys.exit("mksets: set %08x has no ROM list" % crc(name))
 			steps, disk = steps_of(name, calls(roms[name]))
+			if family_of(path) == "PLUG_FAMILY_POLLUX":   # its flash, and its cartridges', as the reader gave them
+				for step in steps:
+					step[8] = []
+					step[6] = 1
 			set_flags = (["PLUG_SET_NOT_WORKING"] if "MACHINE_NOT_WORKING" in flags else []) + (["PLUG_SET_DISK"] if disk else [])
 			first = len(all_steps)
 			all_steps += steps
