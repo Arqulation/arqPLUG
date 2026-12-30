@@ -686,11 +686,25 @@ static struct Inst decoded[PLX_DECODED];
 
 static bool privileged(const struct Plx* m) { return (m->s.cpu.cpsr & 0x1F) != MODE_USER; }
 
+// What the tables say of a page, and the rights they are read with: while that is the same, so is where it is
+struct PlxMapped plxMapped(struct Plx* m, uint32_t va) {
+	struct PlxState const* const s = &m->s;
+	struct PlxMapped how = { .rights = s->control & 0x301 };
+	if (!(s->control & 1)) return how;
+	how.first = ramWord(m, (s->ttb & ~0x3FFFu) | (va >> 20) << 2);
+	how.rights |= (s->dac >> (how.first >> 5 & 15) * 2 & 3) << 16;
+	if ((how.first & 3) == 1) how.second = ramWord(m, (how.first & ~0x3FFu) | (va >> 12 & 0xFF) << 2);
+	else if ((how.first & 3) == 3) how.second = ramWord(m, (how.first & ~0xFFFu) | (va >> 10 & 0x3FF) << 2);
+	return how;
+}
+
 static uint8_t* wholePage(struct Plx* m, uint32_t va, bool write, bool privileged) {
 	uint32_t const page = va & ~0xFFFu;
 	uint32_t phys, other;
 	if (translate(m, page, !privileged, write, &phys)) return NULL;
-	for (uint32_t q = 1024; q < 4096; q += 1024) {   // (quarters of a page may have rights of their own)
+	struct PlxMapped const how = plxMapped(m, page);
+	uint32_t const quarters = how.second >> 4 & 0xFF;
+	if ((how.first & 3) != 2 && ((how.second & 3) == 3 || ((how.second & 3) == 2 && quarters != (quarters & 3) * 0x55))) for (uint32_t q = 1024; q < 4096; q += 1024) {   // (quarters of a page may have rights of their own)
 		if (translate(m, page + q, !privileged, write, &other) || (other ^ phys) >> 12) return NULL;
 	}
 	return phys & 0x20000000 ? NULL : ramAt(m, phys & ~0xFFFu);

@@ -55,3 +55,7 @@ It counts instructions as the interpreter does and gives the same pictures; PLX_
   last five programs, told by where their page tables are.
 - The kernel changes the domains' rights on its way in and out, so pages last used are kept in four sets, by those rights.
 - Whatever writes to memory (the processor, DMA, the 3D unit) drops the code compiled from there.
+- Linux empties the TLB at every change of program. What a page's two table entries said is kept with it, and only a page whose
+  entries differ is looked up again.
+- Nearly all that games draw is flat rectangles of the texture times the vertices' colour, solid or by its opacity. Those rows have
+  code of their own in grp3d.c, with the same sums as the general one.

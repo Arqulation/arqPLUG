@@ -182,6 +182,16 @@ static void dropMap(struct Plx* m, int core, uint32_t i) {
 	}
 }
 
+// Tiny pages have more to them than the one entry, and are looked at in full
+static bool stillThere(struct Plx* m, int core, struct CodeMap* map) {
+	struct PlxMapped const how = plxMapped(m, map->address);
+	if (how.first == map->how.first && how.second == map->how.second && how.rights == map->how.rights && (how.first & 3) != 3) {
+		return true;
+	}
+	map->how = how;
+	return plxWholePage(m, map->address, false, jitPrivileged(core)) == map->host;
+}
+
 // Looks at those not looked at since, with the domains as they are
 static void checkMaps(struct Plx* m, int core) {
 	struct JitCore* const c = &m->jit->core[core];
@@ -195,8 +205,7 @@ static void checkMaps(struct Plx* m, int core) {
 	}
 	c->seenNow = at;
 	while (c->seen[at].checked < c->mapCount) {
-		const struct CodeMap* const map = &c->maps[c->seen[at].checked];
-		if (plxWholePage(m, map->address, false, jitPrivileged(core)) == map->host) {
+		if (stillThere(m, core, &c->maps[c->seen[at].checked])) {
 			++c->seen[at].checked;
 		} else {
 			dropMap(m, core, c->seen[at].checked);
@@ -214,7 +223,7 @@ void plxJitRemapPage(struct Plx* m, uint32_t address) {
 		struct JitCore* const c = &j->core[cores[k]];
 		for (uint32_t i = 0; i < c->mapCount; ++i) {
 			if (!((c->maps[i].address ^ address) >> 12)) {
-				if (plxWholePage(m, c->maps[i].address, false, jitPrivileged(cores[k])) != c->maps[i].host) {
+				if (!stillThere(m, cores[k], &c->maps[i])) {
 					dropMap(m, cores[k], i);
 				}
 				break;
@@ -267,7 +276,7 @@ static bool addMap(struct JitCore* c, uint32_t address, const uint8_t* host) {
 		c->maps = maps;
 		c->mapCapacity = capacity;
 	}
-	c->maps[c->mapCount++] = (struct CodeMap) { address, host };
+	c->maps[c->mapCount++] = (struct CodeMap) { .address = address, .host = host };
 	return true;
 }
 

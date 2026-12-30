@@ -245,6 +245,139 @@ struct Point {
 
 enum { PERSPECTIVE = 1, TEXTURE = 2, SECOND = 4, KEYED = 8, SHADE = 0x10, SMOOTH = 0x20, BLEND = 0x80, DEPTH = 0x100, DEPTH_WRITE = 0x200, FOG = 0x400, CULL = 0x1000, CLOCKWISE = 0x2000, ALPHA_TEST = 0x4000 };
 
+// One side of a triangle. How far a point is to its side only grows or only falls along a row, so a row's part inside is in one piece
+struct Edge {
+	float x, y, across, down, row;
+	bool positive, on;
+};
+
+static inline float across(struct Edge const* e, int x) { return e->row - ((float) x - e->x) * e->down; }
+
+static inline bool inside(struct Edge const* e, int x) {
+	float const v = across(e, x), s = e->positive ? v : -v;
+	return !(s < 0 || (s == 0 && !e->on));
+}
+
+static void narrow(struct Edge const* e, int* from, int* to) {
+	if (*from > *to) return;
+	if (e->down == 0) {
+		if (!inside(e, *from)) *to = *from - 1;
+		return;
+	}
+	float const at = e->x + e->row / e->down;   // about where it is crossed
+	int x = at > (float) *from ? at < (float) *to ? (int) at : *to : *from;
+	if (e->positive == (e->down < 0)) {   // what's right of it is inside
+		while (x > *from && inside(e, x - 1)) x--;
+		while (x <= *to && !inside(e, x)) x++;
+		*from = x;
+	} else {
+		while (x < *to && inside(e, x + 1)) x++;
+		while (x >= *from && !inside(e, x)) x--;
+		*to = x;
+	}
+}
+
+// Rows of what games draw nearly all the time, the texture times the vertices' colour, not smoothed; either solid or by its opacity.
+// The same sums as the rest, four at a time
+typedef float F4 __attribute__((vector_size(16)));
+typedef int32_t I4 __attribute__((vector_size(16)));
+
+struct Row {
+	struct Plx* m;
+	struct Point const* corner[3];
+	F4 colour[3], rest[3];   // each corner's; the rest being the texture's place, the depth and one over the distance
+	struct Edge edge[3];
+	float inverse;
+	struct Texture const* texture;
+	uint32_t depth, target;
+	unsigned zTest, alphaTest;
+	int alphaWith;
+	bool depthTest, depthWrite, tested;
+};
+
+typedef void RowDrawn(struct Row const*, int y, int from, int to);
+
+static inline I4 over255(I4 v) { return (v + 1 + (v >> 8)) >> 8; }   // (exact up to 255 * 255)
+
+static inline I4 wide(unsigned kind, unsigned h) {
+	switch (kind) {
+	case 0: return (I4) { (int) (h >> 11) * 539087 >> 16, (int) (h >> 5 & 63) * 265265 >> 16, (int) (h & 31) * 539087 >> 16, 255 };
+	case 1: return (I4) { (int) (h >> 12), (int) (h >> 8 & 15), (int) (h >> 4 & 15), (int) (h & 15) } * 17;
+	default: return (I4) { (int) (h >> 11) * 539087 >> 16, (int) (h >> 6 & 31) * 539087 >> 16, (int) (h >> 1 & 31) * 539087 >> 16, h & 1 ? 255 : 0 };
+	}
+}
+
+static inline size_t rowOf(unsigned segment, unsigned y) { return ((segment >> 1 << 22) | (segment & 1) << 16 | (y & 0x3E0) << 12 | (y & 31) << 6) & (PLX_RAM - 1); }
+
+static inline __attribute__((always_inline)) void rowDrawn(struct Row const* row, int y, int from, int to, unsigned format, bool blend) {
+	struct Plx* const m = row->m;
+	struct Texture const* const t = row->texture;
+	size_t const zRow = rowOf(row->depth >> 16 & 15, moved(row->depth >> 8 & 255, (unsigned) y)), oRow = rowOf(row->target >> 16 & 15, moved(row->target >> 8 & 255, (unsigned) y));
+	for (int x = from; x <= to; x++) {
+		float const a = across(&row->edge[0], x) * row->inverse, b = across(&row->edge[1], x) * row->inverse, c = across(&row->edge[2], x) * row->inverse;
+		F4 const rest = a * row->rest[0] + b * row->rest[1] + c * row->rest[2];
+		float const z = rest[2], w = 1 / rest[3];
+		uint16_t const zv = (uint16_t) (z < 0 ? 0 : z > 65535 ? 65535 : z);
+		unsigned const zx = moved(row->depth & 255, (unsigned) x) * 2;
+		size_t const zAt = zRow | (zx & 0x7C0) << 5 | (zx & 62);
+		if (row->depthTest) {
+			uint16_t old;
+			memcpy(&old, m->ram + zAt, 2);
+			if (!passes(row->zTest, zv, old)) continue;
+		}
+		int u = (int) floorf(rest[0] * w), v = (int) floorf(rest[1] * w);
+		if (t->stopX) u = u < 0 ? 0 : u >= (int) t->across ? (int) t->across - 1 : u;
+		else u &= (int) t->across - 1;
+		if (t->stopY) v = v < 0 ? 0 : v >= (int) t->down ? (int) t->down - 1 : v;
+		else v &= (int) t->down - 1;
+		unsigned const ty = t->y + (unsigned) v;
+		unsigned h;
+		if (format < 16) {
+			unsigned const p = byteAt(m, t->segment, t->x * 2 + ((unsigned) u >> 1), ty);
+			h = t->palette[u & 1 ? p & 15 : p >> 4];
+		} else if (format < 40) h = t->palette[byteAt(m, t->segment, t->x * 2 + (unsigned) u, ty)];
+		else h = halfAt(m, t->segment, t->x + (unsigned) u, ty);
+		if (row->tested && row->alphaTest == 4 && row->alphaWith >= 0 && !(format % 8 == 1 ? h & 15 : format % 8 == 2 ? h & 1 : 1)) continue;   // clear
+		I4 now = __builtin_convertvector((a * row->colour[0] + b * row->colour[1] + c * row->colour[2]) * w, I4);
+		now &= ~(now < 0);
+		now = (now & (now <= 255)) | (255 & (now > 255));
+		now = over255(now * wide(format % 8, h));
+		if (row->tested && !passes(row->alphaTest, now[3], row->alphaWith)) continue;
+		unsigned const ox = moved(row->target & 255, (unsigned) x) * 2;
+		size_t const oAt = oRow | (ox & 0x7C0) << 5 | (ox & 62);
+		if (blend) {
+			uint16_t old;
+			memcpy(&old, m->ram + oAt, 2);
+			int const alpha = now[3];
+			now = over255(now * alpha + wide(0, old) * (255 - alpha));
+		}
+		uint16_t const h16 = (uint16_t) (now[0] >> 3 << 11 | now[1] >> 2 << 5 | now[2] >> 3);
+		if (m->codePages && m->codePages[oAt >> 12]) plxWrote(m, oAt, 2);
+		memcpy(m->ram + oAt, &h16, 2);
+		if (row->depthWrite) {
+			if (m->codePages && m->codePages[zAt >> 12]) plxWrote(m, zAt, 2);
+			memcpy(m->ram + zAt, &zv, 2);
+		}
+	}
+}
+
+#define ROWS(format) \
+	static void solid##format(struct Row const* r, int y, int from, int to) { rowDrawn(r, y, from, to, format, false); } \
+	static void blended##format(struct Row const* r, int y, int from, int to) { rowDrawn(r, y, from, to, format, true); }
+ROWS(0) ROWS(1) ROWS(2) ROWS(16) ROWS(17) ROWS(18) ROWS(40) ROWS(41) ROWS(42)
+
+static RowDrawn* quickRow(uint32_t state, uint32_t how, unsigned factors, unsigned format) {
+	if (!(state & TEXTURE) || state & (SECOND | SMOOTH | FOG) || (how & 0xFFF7FFF) != 0x8081821) return NULL;
+	bool const blend = state & BLEND;
+	if (blend && factors != 0x284) return NULL;   // by its opacity
+	switch (format) {
+#define PICK(format) case format: return blend ? blended##format : solid##format;
+	PICK(0) PICK(1) PICK(2) PICK(16) PICK(17) PICK(18) PICK(40) PICK(41) PICK(42)
+#undef PICK
+	default: return NULL;
+	}
+}
+
 static void triangle(struct Plx* m, struct Point const* a, struct Point const* b, struct Point const* c) {
 	uint32_t const* const r = &m->s.reg[0x1A000 / 4];
 	uint32_t const state = r[0xA] & 0xFFFFFF;
@@ -267,61 +400,76 @@ static void triangle(struct Plx* m, struct Point const* a, struct Point const* b
 	unsigned const alphaTest = r[0x22] & 7, factors = r[0xC] & 0x3FF, zTest = depth >> 28 & 7;
 	int const alphaWith = r[0x22] >> 8 & 255;
 	float const inverse = 1 / area, fogEnd = number(r[0x25]);
-	struct Point const* const p[3] = { a, b, c };
-	for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
-		float const fx = (float) x, fy = (float) y;
-		float k[3];
-		bool out = false;
-		for (int i = 0; i < 3 && !out; i++) {
-			struct Point const *e = p[(i + 1) % 3], *f = p[(i + 2) % 3];
-			float const v = (f->x - e->x) * (fy - e->y) - (fx - e->x) * (f->y - e->y), s = area > 0 ? v : -v;
-			float const dx = area > 0 ? f->x - e->x : e->x - f->x, dy = area > 0 ? f->y - e->y : e->y - f->y;
-			// a point just on an edge belongs to the triangle below it or to its right
-			if (s < 0 || (s == 0 && !(dy < 0 || (dy == 0 && dx > 0)))) out = true;
-			k[i] = v * inverse;
+	struct Row row = { .m = m, .corner = { a, b, c }, .inverse = inverse, .texture = &first, .depth = depth, .target = target, .zTest = zTest, .alphaTest = alphaTest, .alphaWith = alphaWith, .depthTest = state & DEPTH, .depthWrite = (state & (DEPTH | DEPTH_WRITE)) == (DEPTH | DEPTH_WRITE), .tested = state & ALPHA_TEST };
+	for (int i = 0; i < 4; i++) {
+		row.colour[0][i] = a->v[i], row.colour[1][i] = b->v[i], row.colour[2][i] = c->v[i];
+	}
+	row.rest[0] = (F4) { a->v[4], a->v[5], a->z, a->w }, row.rest[1] = (F4) { b->v[4], b->v[5], b->z, b->w }, row.rest[2] = (F4) { c->v[4], c->v[5], c->z, c->w };
+	RowDrawn* const quick = quickRow(state, r[0x18], factors, first.format);
+	struct Edge edge[3];
+	for (int i = 0; i < 3; i++) {
+		struct Point const *e = row.corner[(i + 1) % 3], *f = row.corner[(i + 2) % 3];
+		float const dx = area > 0 ? f->x - e->x : e->x - f->x, dy = area > 0 ? f->y - e->y : e->y - f->y;
+		// a point just on an edge belongs to the triangle below it or to its right
+		edge[i] = (struct Edge) { .x = e->x, .y = e->y, .across = f->x - e->x, .down = f->y - e->y, .positive = area > 0, .on = dy < 0 || (dy == 0 && dx > 0) };
+	}
+	for (int y = y0; y <= y1; y++) {
+		int from0 = x0, to = x1;
+		for (int i = 0; i < 3; i++) {
+			edge[i].row = edge[i].across * ((float) y - edge[i].y);
+			narrow(&edge[i], &from0, &to);
 		}
-		if (out) continue;
-		unsigned const mx = moved(depth & 255, (unsigned) x) * 2, my = moved(depth >> 8 & 255, (unsigned) y);
-		float const z = k[0] * a->z + k[1] * b->z + k[2] * c->z;
-		uint16_t const zv = (uint16_t) (z < 0 ? 0 : z > 65535 ? 65535 : z);
-		uint8_t* const zAt = pixelAt(m, depth >> 16 & 15, mx, my);
-		if (state & DEPTH) {
-			uint16_t old;
-			memcpy(&old, zAt, 2);
-			if (!passes(zTest, zv, old)) continue;
+		if (from0 > to) continue;
+		if (quick) {
+			for (int i = 0; i < 3; i++) row.edge[i] = edge[i];
+			quick(&row, y, from0, to);
+			continue;
 		}
-		float const w = 1 / (k[0] * a->w + k[1] * b->w + k[2] * c->w);
-		float v[8];
-		for (int i = 0; i < 8; i++) v[i] = (k[0] * a->v[i] + k[1] * b->v[i] + k[2] * c->v[i]) * w;
-		Colour now;
-		for (int i = 0; i < 4; i++) now.c[i] = within((int) v[i]);
-		from[2] = from[3] = now;
-		if (state & TEXTURE) {
-			from[0] = textured(m, &first, v[4], v[5], state & SMOOTH);
-			from[3] = blendTexture(r[0x18], from);
-			if (state & SECOND) {
-				from[0] = textured(m, &second, v[6], v[7], state & SMOOTH);
-				from[3] = blendTexture(r[0x1A], from);
+		for (int x = from0; x <= to; x++) {
+			float k[3];
+			for (int i = 0; i < 3; i++) k[i] = across(&edge[i], x) * inverse;
+			unsigned const mx = moved(depth & 255, (unsigned) x) * 2, my = moved(depth >> 8 & 255, (unsigned) y);
+			float const z = k[0] * a->z + k[1] * b->z + k[2] * c->z;
+			uint16_t const zv = (uint16_t) (z < 0 ? 0 : z > 65535 ? 65535 : z);
+			uint8_t* const zAt = pixelAt(m, depth >> 16 & 15, mx, my);
+			if (state & DEPTH) {
+				uint16_t old;
+				memcpy(&old, zAt, 2);
+				if (!passes(zTest, zv, old)) continue;
 			}
+			float const w = 1 / (k[0] * a->w + k[1] * b->w + k[2] * c->w);
+			float v[8];
+			for (int i = 0; i < 8; i++) v[i] = (k[0] * a->v[i] + k[1] * b->v[i] + k[2] * c->v[i]) * w;
+			Colour now;
+			for (int i = 0; i < 4; i++) now.c[i] = within((int) v[i]);
+			from[2] = from[3] = now;
+			if (state & TEXTURE) {
+				from[0] = textured(m, &first, v[4], v[5], state & SMOOTH);
+				from[3] = blendTexture(r[0x18], from);
+				if (state & SECOND) {
+					from[0] = textured(m, &second, v[6], v[7], state & SMOOTH);
+					from[3] = blendTexture(r[0x1A], from);
+				}
+			}
+			now = from[3];
+			if (state & ALPHA_TEST && !passes(alphaTest, now.c[3], alphaWith)) continue;
+			if (state & FOG && fogEnd > 0) {
+				float const at = w / fogEnd * 64;
+				unsigned const i = at >= 63 ? 63 : at < 0 ? 0 : (unsigned) at;
+				int const f = (int) (r[0x100 + i / 2] >> (i & 1) * 16 & 255);
+				for (int j = 0; j < 3; j++) now.c[j] += ((int) (r[0x24] >> (16 - 8 * j) & 255) - now.c[j]) * f / 255;
+			}
+			uint8_t* const o = pixelAt(m, target >> 16 & 15, moved(target & 255, (unsigned) x) * 2, moved(target >> 8 & 255, (unsigned) y));
+			if (state & BLEND) {
+				uint16_t old;
+				memcpy(&old, o, 2);
+				Colour const under = from565(old), over = now;
+				for (int i = 0; i < 3; i++) now.c[i] = within((over.c[i] * factor(factors & 31, under.c[i], over.c[3]) + under.c[i] * factor(factors >> 5 & 31, over.c[i], over.c[3])) / 255);
+			}
+			uint16_t const h16 = (uint16_t) (now.c[0] >> 3 << 11 | now.c[1] >> 2 << 5 | now.c[2] >> 3);
+			memcpy(o, &h16, 2);
+			if ((state & (DEPTH | DEPTH_WRITE)) == (DEPTH | DEPTH_WRITE)) memcpy(zAt, &zv, 2);
 		}
-		now = from[3];
-		if (state & ALPHA_TEST && !passes(alphaTest, now.c[3], alphaWith)) continue;
-		if (state & FOG && fogEnd > 0) {
-			float const at = w / fogEnd * 64;
-			unsigned const i = at >= 63 ? 63 : at < 0 ? 0 : (unsigned) at;
-			int const f = (int) (r[0x100 + i / 2] >> (i & 1) * 16 & 255);
-			for (int j = 0; j < 3; j++) now.c[j] += ((int) (r[0x24] >> (16 - 8 * j) & 255) - now.c[j]) * f / 255;
-		}
-		uint8_t* const o = pixelAt(m, target >> 16 & 15, moved(target & 255, (unsigned) x) * 2, moved(target >> 8 & 255, (unsigned) y));
-		if (state & BLEND) {
-			uint16_t old;
-			memcpy(&old, o, 2);
-			Colour const under = from565(old), over = now;
-			for (int i = 0; i < 3; i++) now.c[i] = within((over.c[i] * factor(factors & 31, under.c[i], over.c[3]) + under.c[i] * factor(factors >> 5 & 31, over.c[i], over.c[3])) / 255);
-		}
-		uint16_t const h16 = (uint16_t) (now.c[0] >> 3 << 11 | now.c[1] >> 2 << 5 | now.c[2] >> 3);
-		memcpy(o, &h16, 2);
-		if ((state & (DEPTH | DEPTH_WRITE)) == (DEPTH | DEPTH_WRITE)) memcpy(zAt, &zv, 2);
 	}
 }
 

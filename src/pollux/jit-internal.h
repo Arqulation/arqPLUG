@@ -100,10 +100,15 @@ struct JitSite {
 	uint32_t at, pc, before;
 };
 
+struct PlxMapped {
+	uint32_t first, second, rights;
+};
+
 // A page of addresses that code was compiled at, and the memory it was then
 struct CodeMap {
 	uint32_t address;
 	const uint8_t* host;
+	struct PlxMapped how;
 };
 
 // How many of a core's pages of code were found where they were, with the domains as they were and at which number of mapsAt
@@ -187,6 +192,7 @@ const uint8_t* plxJitSystem(struct Plx*, uint32_t address, uint32_t count);
 // The memory behind a page when all of it can be used alike, or NULL (cpu.c)
 void plxForgetWrites(struct Plx*, const uint8_t* host);
 void plxRefetch(struct Plx*);
+struct PlxMapped plxMapped(struct Plx*, uint32_t address);
 uint8_t* plxWholePage(struct Plx*, uint32_t address, bool write, bool privileged);
 
 // The backend. Emits the shared routines at the start of the code memory and sets codeStart past them; false when this host
