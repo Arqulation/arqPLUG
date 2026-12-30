@@ -869,7 +869,7 @@ static void timersRun(struct Plx* m, uint32_t clocks) {
 }
 
 // The display: two layers of pixels, the second over the first, and one for video, whose place among them is set
-static uint32_t layerPixel(uint8_t const* p, uint32_t format, unsigned* alpha) {
+static inline __attribute__((always_inline)) uint32_t layerPixel(uint8_t const* p, uint32_t format, unsigned* alpha) {
 	*alpha = 255;
 	uint32_t c;
 	switch (format & 0x7FFF) {
@@ -904,6 +904,38 @@ static void drawVideo(struct Plx* m, uint32_t* picture) {
 	}
 }
 
+struct Layer {
+	uint32_t from, hidden;           // where the row starts, and the colour that isn't there
+	int32_t across;
+	bool hides, mixes, evenly;       // evenly: all by the same opacity
+	unsigned opacity;
+};
+
+// A row of a layer. Memory is in one piece for 64 bytes at least, however it is laid out
+static inline __attribute__((always_inline)) void layerRow(struct Plx* m, struct Layer const* given, uint32_t format, uint32_t* o, int n) {
+	struct Layer const l = *given;
+	uint32_t at = l.from, piece = ~at;
+	uint8_t const* start = NULL;
+	for (int x = 0; x < n; x++, at += (uint32_t) l.across) {
+		if ((at ^ piece) & ~63u) {
+			piece = at;
+			start = ramAt(m, at & ~63u);
+		}
+		if (!start) continue;
+		uint8_t const* const p = start + (at & 63);
+		if (p + 4 > m->ram + PLX_RAM) continue;
+		unsigned a;
+		uint32_t const c = layerPixel(p, format, &a);
+		if (l.hides && c == l.hidden) continue;
+		if (l.evenly) a = l.opacity;
+		if (!l.mixes || a == 255) { o[x] = c; continue; }
+		if (!a) continue;
+		uint32_t v = 0;
+		for (int k = 0; k < 24; k += 8) v |= (((c >> k & 255) * a + (o[x] >> k & 255) * (255 - a)) / 255) << k;
+		o[x] = v;
+	}
+}
+
 static void draw(struct Plx* m, uint32_t* picture) {
 	uint32_t const back = *regAt(m, 0x4008) & 0xFFFFFF;
 	for (unsigned i = 0; i < PLX_WIDTH * PLX_HEIGHT; i++) picture[i] = back;
@@ -917,18 +949,17 @@ static void draw(struct Plx* m, uint32_t* picture) {
 		int const x0 = (int16_t) (r[0] >> 16 << 4) >> 4, x1 = (int16_t) (r[0] << 4) >> 4, y0 = (int16_t) (r[1] >> 16 << 4) >> 4, y1 = (int16_t) (r[1] << 4) >> 4;
 		int32_t const across = (int32_t) r[7], down = (int32_t) r[8];
 		uint32_t const format = r[6] >> 16;
-		for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < PLX_HEIGHT; y++) for (int x = x0 < 0 ? 0 : x0; x <= x1 && x < PLX_WIDTH; x++) {
-			uint8_t const* const p = ramAt(m, r[11] + (uint32_t) ((y - y0) * down + (x - x0) * across));
-			if (!p || p + 4 > m->ram + PLX_RAM) continue;
-			unsigned a;
-			uint32_t const c = layerPixel(p, format, &a);
-			if (r[6] & 1 && c == (r[9] & 0xFFFFFF)) continue;   // the colour that isn't there
-			uint32_t* const o = &picture[y * PLX_WIDTH + x];
-			if (!(r[6] & 4)) { *o = c; continue; }
-			if (format & 0x4000 || (format & 0x7FFF) == 0x4432) a = (r[9] >> 28) * 17;
-			uint32_t v = 0;
-			for (int k = 0; k < 24; k += 8) v |= (((c >> k & 255) * a + (*o >> k & 255) * (255 - a)) / 255) << k;
-			*o = v;
+		struct Layer l = { .hidden = r[9] & 0xFFFFFF, .across = across, .hides = r[6] & 1, .mixes = r[6] & 4, .evenly = format & 0x4000 || (format & 0x7FFF) == 0x4432, .opacity = (r[9] >> 28) * 17 };
+		int const left = x0 < 0 ? 0 : x0, n = (x1 < PLX_WIDTH ? x1 + 1 : PLX_WIDTH) - left;
+		for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < PLX_HEIGHT; y++) {
+			l.from = r[11] + (uint32_t) ((y - y0) * down + (left - x0) * across);
+			uint32_t* const o = &picture[y * PLX_WIDTH + left];
+			switch (format) {   // (the same, with what doesn't change along a row settled for each kind)
+			case 0x4432: layerRow(m, &l, 0x4432, o, n); break;
+			case 0x3342: layerRow(m, &l, 0x3342, o, n); break;
+			case 0x0653: layerRow(m, &l, 0x0653, o, n); break;
+			default: layerRow(m, &l, format, o, n); break;
+			}
 		}
 	}
 }

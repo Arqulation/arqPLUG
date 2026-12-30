@@ -350,7 +350,9 @@ static inline __attribute__((always_inline)) void rowDrawn(struct Row const* giv
 			h = t->palette[u & 1 ? p & 15 : p >> 4];
 		} else if (format < 40) h = t->palette[byteAt(m, t->segment, t->x * 2 + (unsigned) u, ty)];
 		else h = halfAt(m, t->segment, t->x + (unsigned) u, ty);
-		if (row->tested && row->alphaTest == 4 && row->alphaWith >= 0 && !(format % 8 == 1 ? h & 15 : format % 8 == 2 ? h & 1 : 1)) continue;   // clear
+		if (!(format % 8 == 1 ? h & 15 : format % 8 == 2 ? h & 1 : 1)) {   // clear
+			if (row->tested ? row->alphaTest == 4 && row->alphaWith >= 0 : blend && !row->depthWrite) continue;
+		}
 		I4 now = __builtin_convertvector((a * row->colour[0] + b * row->colour[1] + c * row->colour[2]) * w, I4);
 		now &= ~(now < 0);
 		now = (now & (now <= 255)) | (255 & (now > 255));
