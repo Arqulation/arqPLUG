@@ -651,6 +651,13 @@ static bool cp15Write(struct Plx* m, uint32_t opcode, uint32_t value) {
 enum { PLX_DECODED = 1 << 16 };
 static struct Inst decoded[PLX_DECODED];
 
+// The place for an instruction about to run, r15 already past it. Thumb's BX PC from an address that isn't a word's leaves out the
+// low bits, as compiled code has it
+static inline struct Inst* decodedAt(struct Plx* m, uint32_t address) {
+	if (__builtin_expect((m->op & 0xFF78) == 0x4778, 0) && m->s.cpu.cpsr & PSR_T) m->s.cpu.r[15] &= ~3u;
+	return &decoded[address >> 1 & (PLX_DECODED - 1)];
+}
+
 #define ARM_V5TE 1
 #define ARM_COPROCESSOR 1
 #define ARM_CTX struct Plx*
@@ -670,7 +677,7 @@ static struct Inst decoded[PLX_DECODED];
 #define ARM_IRQ_TAKEN(m, pc) ((void) 0)
 #define ARM_STEP_HOOK(m) ((void) 0)
 #define ARM_STEP_TRAP(m, pc) stepBegin(m, pc)
-#define ARM_DECODED(m, address) (&decoded[(address) >> 1 & (PLX_DECODED - 1)])
+#define ARM_DECODED(m, address) decodedAt(m, address)
 #define ARM_VECTOR_BASE(m) (((m)->s.control & (1u << 13)) ? 0xFFFF0000u : 0)
 #define ARM_CP_READ cp15Read
 #define ARM_CP_WRITE cp15Write

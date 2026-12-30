@@ -913,7 +913,7 @@ static void emitSwap(struct Compiler* c, const struct Inst* in) {
 static void emitBx(struct Compiler* c, const struct Inst* in) {
 	struct Emitter* e = &c->e;
 	struct Inst from = *in;
-	from.address &= in->thumb ? ~3u : ~0u;   // (as step has it: BX PC goes to a whole word)
+	from.address &= in->thumb ? ~3u : ~0u;   // (as decodedAt has it: BX PC goes to a whole word)
 	flush(c);
 	uint8_t* skip = condSkip(c, in->cond);
 	aMov(e, R0, guest(c, in->rm, R0, &from));
