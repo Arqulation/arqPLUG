@@ -623,7 +623,12 @@ static bool cp15Write(struct Plx* m, uint32_t opcode, uint32_t value) {
 	if ((opcode >> 8 & 0xF) != 15) return false;
 	unsigned const crn = opcode >> 16 & 0xF, crm = opcode & 0xF, op2 = opcode >> 5 & 7;
 	switch (crn) {
-	case 1: m->s.control = value; tlbClear(m); break;
+	case 1:   // (a system may write it as it is at every interrupt)
+		if (m->s.control != value) {
+			m->s.control = value;
+			tlbClear(m);
+		}
+		break;
 	case 2:
 		m->s.ttb = value;
 		tlbClear(m);
@@ -745,12 +750,26 @@ void plxForgetWrites(struct Plx* m, const uint8_t* host) {
 	}
 }
 
+// Whether compiled code may write a register itself: not one that could have an interrupt waiting at the next instruction, or that
+// changes memory. All that a read changes something of are among them, so that a read is never done twice for a write that can't be
+static bool quietWrite(const struct Plx* m, uint32_t a, uint32_t v, uint32_t size) {
+	if (a >> 17 != 0xC0000000 >> 17) return true;   // the flash, or nothing
+	uint32_t const w = a & 0x1FFFC;
+	switch (w) {
+	case 0x07804: case 0x16010: return true;
+	case 0x00810: return size == 4 && !((uint32_t) m->s.irqLines & ~v);
+	case 0x00814: return size == 4 && !((uint32_t) (m->s.irqLines >> 32) & ~v);
+	case 0x00820: return size == 4 && !(v >> IRQ_PINS & 1);
+	case 0x00824: return true;
+	default: return w >= 0x01800 && w < 0x01A80;
+	}
+}
+
 uint64_t plxJitLoad(struct Plx* m, uint32_t va, uint32_t size, uint32_t isSigned) {
 	uint32_t phys;
 	if (va & (size - 1) || translate(m, va, !privileged(m), false, &phys)) return 0;
 	uint8_t const* const p = phys >> 30 ? NULL : ramAt(m, phys);
-	if (!p) return 0;
-	keepPage(m, va, false);
+	if (p) keepPage(m, va, false);
 	uint32_t v = physRead(m, p, phys, (int) size);
 	if (isSigned) v = size == 1 ? (uint32_t) (int8_t) v : (uint32_t) (int16_t) v;
 	return 1ull << 32 | v;
@@ -760,7 +779,11 @@ uint32_t plxJitStore(struct Plx* m, uint32_t va, uint32_t v, uint32_t size) {
 	uint32_t phys;
 	if (va & (size - 1) || translate(m, va, !privileged(m), true, &phys)) return 0;
 	uint8_t* const p = phys >> 30 ? NULL : ramAt(m, phys);
-	if (!p) return 0;
+	if (!p) {
+		if (!quietWrite(m, phys, v, size)) return 0;
+		ioWrite(m, phys, v, (int) size);
+		return 1;
+	}
 	uint32_t const at = (uint32_t) (p - m->ram);
 	if (m->codePages[at >> 12]) {
 		if (plxJitHolds(m, at, size)) return 0;
