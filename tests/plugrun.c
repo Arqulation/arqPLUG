@@ -10,6 +10,7 @@
 // sound as a WAV. PLUG_INPUT="frame:buttons:x:y,..." holds Plug's buttons (hex) and stick from each
 // frame on. PLUG_STATE_SAVE=frame:file writes a save state before that frame, and PLUG_STATE_LOAD=file
 // starts from one, its frames numbered on from where it was saved (so <frames> is still the last one).
+// PLUG_RUN_AHEAD=n runs n more frames after each and goes back, as a frontend's run-ahead does: nothing may change by it.
 // PLUG_TIME=1 prints the milliseconds a frame takes, PLUG_INTERPRET=1 turns the recompiler off and PLUG_HELPERS=n
 // sets how many threads may help the GPL16250 draw, 0 for none.
 #include "gpl/gpl.h"
@@ -137,6 +138,9 @@ int main(int argc, char** argv) {
 	keptMemory("PLUG_MEMORY_LOAD", "rb");   // a save file, as a frontend puts it in before the first frame
 	const char* const save = getenv("PLUG_STATE_SAVE");
 	unsigned long const saveAt = save ? strtoul(save, NULL, 10) : 0;
+	int const ahead = getenv("PLUG_RUN_AHEAD") ? atoi(getenv("PLUG_RUN_AHEAD")) : 0;
+	size_t const aheadSize = plugStateSize(&plug);
+	uint8_t* const aheadState = ahead ? malloc(aheadSize) : NULL;
 	for (unsigned long f = load ? (unsigned long) plug.frame : 0; f < frames; f++) {
 		if (save && f == saveAt && strchr(save, ':') && !saveState(strchr(save, ':') + 1)) {
 			fprintf(stderr, "%s: can't be written\n", save);
@@ -177,6 +181,11 @@ int main(int argc, char** argv) {
 			snprintf(name, sizeof name, "%s-%05lu.ppm", argv[3], f + 1);
 			writePicture(name);
 		}
+		if (aheadState) {
+			plugSave(&plug, aheadState);
+			for (int i = 0; i < ahead; i++) plugRunFrame(&plug);
+			if (!plugLoadState(&plug, aheadState, aheadSize)) return 1;
+		}
 	}
 	printf("sound %08lx\n", sound);
 	if (getenv("PLUG_TIME") && ran) {
@@ -188,6 +197,7 @@ int main(int argc, char** argv) {
 	}
 	bool const ok = argc <= 3 || writePicture(argv[3]);
 	keptMemory("PLUG_MEMORY_SAVE", "wb");
+	free(aheadState);
 	plugUnload(&plug);
 	return ok ? 0 : 1;
 }

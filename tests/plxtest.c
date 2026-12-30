@@ -5,7 +5,9 @@
 
 // plxtest [programs] [seed]: arqPALM's test of its processor, for the Pollux. Programs of random instructions, ARM's and Thumb's, are
 // run by the interpreter, by the operations that stand in for a recompiler, and by the recompiler, side by side: registers must be the same after each stretch, and memory at the end.
-// Loads and stores mostly reach a few KB, some of it the programs' own code; what goes astray faults alike
+// Loads and stores mostly reach a few KB, some of it the programs' own code; what goes astray faults alike.
+// With an even seed there are page tables: all but the RAM faults, and r8 to r10 at times reach the data where it is only to be
+// read, is the system's alone, or isn't
 
 #define RAM 0u
 #define CODE 0x100000u
@@ -90,11 +92,27 @@ static uint16_t thumbInstruction(void) {
 	}
 }
 
+// (The tables are out of the programs' reach: a change to them counts only once the buffers are cleared)
+enum { TABLES = 0x01F00000, READ_ONLY = 0x02000000, SYSTEMS = 0x02100000, NOTHING = 0x02200000 };
+
+static void map(struct Plx* m) {
+	uint32_t* const table = (uint32_t*) (void*) (m->ram + TABLES);
+	for (uint32_t i = 0; i < TABLES >> 20; ++i) {
+		table[i] = i << 20 | 3 << 10 | 0x12;
+	}
+	table[READ_ONLY >> 20] = 2 << 10 | 0x12;
+	table[SYSTEMS >> 20] = 1 << 10 | 0x12;
+	m->s.ttb = TABLES;
+	m->s.dac = 1;
+	m->s.control = 3;
+	plxLoaded(m);
+}
+
 static bool same(struct Plx* const* m, int program, int stretch, bool say) {
 	const struct PlxCpu* const a = &m[0]->s.cpu;
 	for (int w = 1; w < WAYS; ++w) {
 		const struct PlxCpu* const b = &m[w]->s.cpu;
-		if (!memcmp(a->r, b->r, sizeof(a->r)) && a->cpsr == b->cpsr && a->spsr == b->spsr && a->mode == b->mode && a->irqMasked == b->irqMasked && !memcmp(a->prefetch, b->prefetch, sizeof(a->prefetch))) {
+		if (!memcmp(a->r, b->r, sizeof(a->r)) && a->cpsr == b->cpsr && a->spsr == b->spsr && a->mode == b->mode && a->irqMasked == b->irqMasked && !memcmp(a->prefetch, b->prefetch, sizeof(a->prefetch)) && !memcmp(m[0]->ram + DATA, m[w]->ram + DATA, 0x4000)) {
 			continue;
 		}
 		if (say) {
@@ -155,7 +173,10 @@ static bool stepRuns(struct Plx* m, unsigned count) {
 		run(m, 1);
 		uint32_t const size = m->s.cpu.cpsr & PSR_T ? 2 : 4;
 		for (uint32_t k = 0; k < 2; ++k) {
-			uint32_t const at = (m->s.cpu.r[15] + k * size - size) & ~(size - 1);
+			uint32_t at = (m->s.cpu.r[15] + k * size - size) & ~(size - 1);
+			if (m->s.control & 1 && at >= READ_ONLY && at < NOTHING) {   // (the first MB again)
+				at &= 0xFFFFF;
+			}
 			uint32_t now = 0;
 			if (at < PLX_RAM) {
 				memcpy(&now, m->ram + at, size);
@@ -195,6 +216,10 @@ int main(int argc, char** argv) {
 	}
 	printf("%s\n", m[1]->jit && m[2]->jit ? m[2]->jit->native ? "all three ways" : "no recompiler for this host, the operations twice" : "not all ways are there");
 	int left = 0;
+	bool const mapped = argc > 2 && !(atoi(argv[2]) & 1);
+	for (int w = 0; mapped && w < WAYS; ++w) {
+		map(m[w]);
+	}
 	for (int p = 0; p < programs; ++p) {
 		bool const thumb = p & 1;
 		uint8_t code[PROGRAM];
@@ -209,6 +234,10 @@ int main(int argc, char** argv) {
 		uint32_t const at = CODE + (uint32_t) p % 4096 * PROGRAM;
 		for (int i = 8; i < 11; ++i) {
 			regs[i] = RAM + (below(6) ? DATA + (below(4096) & ~3u) : at + (below(PROGRAM) & ~3u));
+			if (mapped && !below(5)) {
+				static const uint32_t places[3] = { READ_ONLY, SYSTEMS, NOTHING };
+				regs[i] = places[below(3)] + DATA + (below(4096) & ~3u);
+			}
 		}
 		regs[13] = RAM + DATA + 0x2000 + (below(1024) & ~3u);
 		if (thumb) {
