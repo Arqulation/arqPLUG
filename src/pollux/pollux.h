@@ -66,7 +66,25 @@ struct PlxTlb {
 	uint8_t* host;  // its bytes, NULL for registers
 };
 
+// For compiled code: a page last used, its address (another number for none), and where it is in the host's memory less that
+struct PlxPage {
+	uint64_t tag;
+	uint8_t* host;
+};
+
+enum { PLX_JIT_PAGES = 512, PLX_TAKEN = 256, PLX_PAGE_SETS = 4 };
+struct PlxPages {
+	struct PlxPage page[2][2][PLX_JIT_PAGES];   // [privileged][writing]
+	uint16_t taken[PLX_TAKEN];                  // which of them are, to forget them all; more than fit when all may be
+	unsigned takenCount;
+	uint32_t domains;                           // as they were
+};
+
 struct Plx {
+	// What compiled code uses comes first, in reach of its loads and stores
+	int32_t left;            // instructions of this slice
+	uintptr_t jitSite;       // where compiled code left for the interpreter
+	struct PlxPages* pages;  // those that go with the domains as they are
 	struct PlxState s;
 	uint8_t* ram;
 	uint8_t const* nand;
@@ -81,6 +99,10 @@ struct Plx {
 	uint8_t const* runHost;             // and where its bytes are
 	uint32_t before[15], op;            // the registers before this instruction, to put back if it faults
 	jmp_buf fault;
+	struct PlxJit* jit;                 // the recompiler (jit.h), NULL without
+	uint8_t* codePages;                 // and the RAM's pages it has code from
+	struct PlxPages pageSets[PLX_PAGE_SETS];
+	unsigned nextSet;
 	int16_t sound[2 * 2048];
 	size_t sounds;
 	uint32_t keys;   // pressed: PLX_LEFT and the rest
@@ -90,6 +112,7 @@ struct Plx {
 };
 
 bool plxInit(struct Plx* m, uint8_t const* nand, size_t nandSize, uint8_t const* cart, size_t cartSize);
+void plxWrote(struct Plx* m, size_t at, size_t n);   // RAM changed other than by the processor: code from it is dropped
 void plxLoaded(struct Plx* m);   // after a state's s, RAM and flash are put in place
 void plxFree(struct Plx* m);
 void plxReset(struct Plx* m);

@@ -1674,6 +1674,8 @@ uint32_t unspJitRun(struct UnspJit* j, struct Unsp* c, uint32_t left, bool* tail
 
 #else
 
+#include <stddef.h>
+
 struct UnspJit* unspJitNew(const struct UnspJitMemory* memory) {
 	(void) memory;
 	return NULL;

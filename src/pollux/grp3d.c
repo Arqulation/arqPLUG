@@ -19,7 +19,9 @@ typedef float V4[4];
 
 // A segment of picture memory: 2048 bytes across and 1024 rows, two of them side by side in each 4 MB
 static uint8_t* pixelAt(struct Plx* m, unsigned segment, unsigned x, unsigned y) {
-	return m->ram + ((((uint32_t) segment >> 1 << 22) | (segment & 1) << 16 | (y & 0x3E0) << 12 | (x & 0x7C0) << 5 | (y & 31) << 6 | (x & 62)) & (PLX_RAM - 1));
+	size_t const at = (((uint32_t) segment >> 1 << 22) | (segment & 1) << 16 | (y & 0x3E0) << 12 | (x & 0x7C0) << 5 | (y & 31) << 6 | (x & 62)) & (PLX_RAM - 1);
+	if (m->codePages && m->codePages[at >> 12]) plxWrote(m, at, 2);
+	return m->ram + at;
 }
 
 // A texture's tiles have their rows in pairs, taking turns every four bytes

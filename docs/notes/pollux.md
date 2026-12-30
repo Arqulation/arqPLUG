@@ -47,4 +47,11 @@ constants. Points and lines aren't drawn yet: nothing tried has used them.
 
 ## Speed
 
-The processor is run at 3 million instructions a frame, fewer than the real one manages. Even so it is some 80% of the work.
+The processor is run at 3 million instructions a frame, fewer than the real one manages. Interpreted, that is some 80% of
+the work, so there is a recompiler (jit.c, with backends for 64-bit and 32-bit ARM and x86-64), which more than doubles the speed.
+It counts instructions as the interpreter does and gives the same pictures; PLX_JIT=0 turns it off.
+
+- Linux gives each program its own address space at the same addresses, so code is kept apart for the kernel and for each of the
+  last five programs, told by where their page tables are.
+- The kernel changes the domains' rights on its way in and out, so pages last used are kept in four sets, by those rights.
+- Whatever writes to memory (the processor, DMA, the 3D unit) drops the code compiled from there.

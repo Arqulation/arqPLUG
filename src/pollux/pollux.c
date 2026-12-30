@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "pollux.h"
+#include "jit-internal.h"
 
 #include "../../arqulators/cpu/arm/arm.h"
 
@@ -268,6 +269,7 @@ static void dmaStart(struct Plx* m, unsigned c, uint32_t const* r) {
 	if (m->debug && m->frames < 1500) fprintf(stderr, "plx: dma %u from %08x to %08x, %u bytes, as %04x, mode %08x\n", c, j[0], j[1], j[2], r[2] >> 16, j[3]);
 	if (j[0] < PLX_RAM && j[1] < PLX_RAM && j[0] + j[2] <= PLX_RAM && j[1] + j[2] <= PLX_RAM) {
 		memmove(m->ram + j[1], m->ram + j[0], j[2]);
+		plxWrote(m, j[1], j[2]);
 		dmaDone(m, c);
 	}
 }
@@ -394,10 +396,66 @@ static uint8_t* ramAt(struct Plx* m, uint32_t phys) {
 	return phys < PLX_RAM ? m->ram + phys : NULL;
 }
 
-static void tlbClear(struct Plx* m) {
-	memset(m->tlb, 0, sizeof m->tlb);
+enum { NO_PAGE = 1 };
+
+static void forgetSet(struct Plx* m, struct PlxPages* set) {
+	struct PlxPage* const pages = &set->page[0][0][0];
+	if (set->takenCount <= PLX_TAKEN) {
+		for (unsigned i = 0; i < set->takenCount; i++) pages[set->taken[i]].tag = NO_PAGE;
+	} else {
+		for (unsigned i = 0; i < 4 * PLX_JIT_PAGES; i++) pages[i].tag = NO_PAGE;
+	}
+	set->takenCount = 0;
+	set->domains = m->s.dac;
+}
+
+static void runForget(struct Plx* m) {
 	m->runPage = 1;
 	m->runHost = NULL;
+}
+
+// Every page may be elsewhere
+static void tlbClear(struct Plx* m) {
+	memset(m->tlb, 0, sizeof m->tlb);
+	runForget(m);
+	for (unsigned i = 0; i < PLX_PAGE_SETS; i++) forgetSet(m, &m->pageSets[i]);
+	m->pages = &m->pageSets[0];
+	plxJitRemap(m);
+}
+
+// One page may be
+static void tlbForget(struct Plx* m, uint32_t va) {
+	unsigned const at = va >> 12 & (PLX_TLB - 1), jitAt = va >> 12 & (PLX_JIT_PAGES - 1);
+	for (unsigned i = 0; i < 4; i++) {
+		m->tlb[i >> 1][i & 1][at].tag = 0;
+		for (unsigned k = 0; k < PLX_PAGE_SETS; k++) m->pageSets[k].page[i >> 1][i & 1][jitAt].tag = NO_PAGE;
+	}
+	runForget(m);
+	plxJitRemapPage(m, va);
+}
+
+// The domains' rights changed: the pages last used with them so, or a set for them
+static void domainsChanged(struct Plx* m) {
+	memset(m->tlb, 0, sizeof m->tlb);
+	runForget(m);
+	for (unsigned i = 0; i < PLX_PAGE_SETS; i++) {
+		if (m->pageSets[i].domains == m->s.dac) {
+			m->pages = &m->pageSets[i];
+			return;
+		}
+	}
+	m->nextSet = (m->nextSet + 1) % PLX_PAGE_SETS;
+	m->pages = &m->pageSets[m->nextSet];
+	forgetSet(m, m->pages);
+}
+
+void plxWrote(struct Plx* m, size_t at, size_t n) {
+	if (!m->codePages) return;
+	for (size_t end = at + n; at < end;) {
+		size_t const next = (at | 0xFFF) + 1, to = next < end ? next : end;
+		if (m->codePages[at >> 12]) plxJitWrote(m, (uint32_t) at, (uint32_t) (to - at));
+		at = to;
+	}
 }
 
 static uint32_t ramWord(struct Plx* m, uint32_t phys) {
@@ -493,12 +551,16 @@ static void busWrite(struct Plx* m, uint32_t a, uint32_t v, int size) {
 	struct PlxTlb const* const t = lookup(m, a, asUser(m), true, &status);
 	if (!t) dataFault(m, a, status);
 	a &= ~(uint32_t) (size - 1);
-	if (t->host) memcpy(t->host + (a & 0xFFF), &v, (size_t) size);
-	else {
+	if (t->host) {
+		memcpy(t->host + (a & 0xFFF), &v, (size_t) size);
+		plxWrote(m, t->phys | (a & 0xFFF), (size_t) size);
+	} else {
 		uint32_t const phys = t->phys | (a & 0xFFF);
 		uint8_t* const p = !(phys >> 30) && phys & 0x20000000 ? ramAt(m, phys) : NULL;
-		if (p) memcpy(p, &v, (size_t) size);
-		else ioWrite(m, phys, v, size);
+		if (p) {
+			memcpy(p, &v, (size_t) size);
+			plxWrote(m, (size_t) (p - m->ram), (size_t) size);
+		} else ioWrite(m, phys, v, size);
 	}
 }
 
@@ -561,12 +623,24 @@ static bool cp15Write(struct Plx* m, uint32_t opcode, uint32_t value) {
 	unsigned const crn = opcode >> 16 & 0xF, crm = opcode & 0xF, op2 = opcode >> 5 & 7;
 	switch (crn) {
 	case 1: m->s.control = value; tlbClear(m); break;
-	case 2: m->s.ttb = value; tlbClear(m); break;
-	case 3: m->s.dac = value; tlbClear(m); break;
+	case 2:
+		m->s.ttb = value;
+		tlbClear(m);
+		plxJitSpace(m, value & ~0x3FFFu);
+		break;
+	case 3:
+		if (m->s.dac != value) {
+			m->s.dac = value;
+			domainsChanged(m);
+		}
+		break;
 	case 5: *(op2 ? &m->s.ifsr : &m->s.dfsr) = value; break;
 	case 6: m->s.far = value; break;
 	case 7: if (crm == 0 && op2 == 4) m->s.cpu.halted = true; break;
-	case 8: tlbClear(m); break;
+	case 8:   // all of them, or one
+		if (op2 == 1) tlbForget(m, value);
+		else tlbClear(m);
+		break;
 	case 13: m->s.pid = value; break;
 	default: break;
 	}
@@ -608,10 +682,104 @@ static struct Inst decoded[PLX_DECODED];
 #include "../../arqulators/cpu/arm/arm-run.inc"
 #pragma GCC diagnostic pop
 
+// What compiled code needs
+
+static bool privileged(const struct Plx* m) { return (m->s.cpu.cpsr & 0x1F) != MODE_USER; }
+
+static uint8_t* wholePage(struct Plx* m, uint32_t va, bool write, bool privileged) {
+	uint32_t const page = va & ~0xFFFu;
+	uint32_t phys, other;
+	if (translate(m, page, !privileged, write, &phys)) return NULL;
+	for (uint32_t q = 1024; q < 4096; q += 1024) {   // (quarters of a page may have rights of their own)
+		if (translate(m, page + q, !privileged, write, &other) || (other ^ phys) >> 12) return NULL;
+	}
+	return phys & 0x20000000 ? NULL : ramAt(m, phys & ~0xFFFu);
+}
+
+uint8_t* plxWholePage(struct Plx* m, uint32_t va, bool write, bool privileged) { return wholePage(m, va, write, privileged); }
+
+// Notes a page as last used, if all of it can be used alike. Writes to one with compiled code have to be looked at
+static uint8_t* keepPage(struct Plx* m, uint32_t va, bool write) {
+	bool const p = privileged(m);
+	uint8_t* const host = wholePage(m, va, write, p);
+	if (!host || (write && m->codePages[(host - m->ram) >> 12])) return NULL;
+	uint32_t const page = va & ~0xFFFu;
+	struct PlxPages* const set = m->pages;
+	struct PlxPage* const at = &set->page[p][write][page >> 12 & (PLX_JIT_PAGES - 1)];
+	if (at->tag == NO_PAGE) {
+		if (set->takenCount < PLX_TAKEN) set->taken[set->takenCount] = (uint16_t) (at - &set->page[0][0][0]);
+		if (set->takenCount <= PLX_TAKEN) set->takenCount++;
+	}
+	*at = (struct PlxPage) { page, host - page };
+	return at->host;
+}
+
+void plxForgetWrites(struct Plx* m, const uint8_t* host) {
+	for (unsigned k = 0; k < 2 * PLX_PAGE_SETS; k++) {
+		for (unsigned i = 0; i < PLX_JIT_PAGES; i++) {
+			struct PlxPage* const page = &m->pageSets[k / 2].page[k & 1][1][i];
+			if (page->tag != NO_PAGE && page->host + page->tag == host) page->tag = NO_PAGE;
+		}
+	}
+}
+
+uint64_t plxJitLoad(struct Plx* m, uint32_t va, uint32_t size, uint32_t isSigned) {
+	uint32_t phys;
+	if (va & (size - 1) || translate(m, va, !privileged(m), false, &phys)) return 0;
+	uint8_t const* const p = phys >> 30 ? NULL : ramAt(m, phys);
+	if (!p) return 0;
+	keepPage(m, va, false);
+	uint32_t v = physRead(m, p, phys, (int) size);
+	if (isSigned) v = size == 1 ? (uint32_t) (int8_t) v : (uint32_t) (int16_t) v;
+	return 1ull << 32 | v;
+}
+
+uint32_t plxJitStore(struct Plx* m, uint32_t va, uint32_t v, uint32_t size) {
+	uint32_t phys;
+	if (va & (size - 1) || translate(m, va, !privileged(m), true, &phys)) return 0;
+	uint8_t* const p = phys >> 30 ? NULL : ramAt(m, phys);
+	if (!p) return 0;
+	uint32_t const at = (uint32_t) (p - m->ram);
+	if (m->codePages[at >> 12]) {
+		if (plxJitHolds(m, at, size)) return 0;
+	} else keepPage(m, va, true);
+	memcpy(p, &v, size);
+	return 1;
+}
+
+uint8_t* plxJitProbe(struct Plx* m, uint32_t va, uint32_t write) { return keepPage(m, va, write); }
+
+void plxDecode(struct Inst* in, uint32_t address, uint32_t opcode, bool thumb) {
+	if (thumb) plx_decodeThumb(in, address, (uint16_t) opcode);
+	else plx_decodeArm(in, address, opcode);
+}
+
+// One of the system's own instructions (systemCall) at an address, done as the interpreter does it. False, and nothing done, when an
+// interrupt waits: which instruction it comes at is the interpreter's to say
+bool plxJitSystemStep(struct Plx* m, uint32_t address) {
+	if (irqLine(m)) return false;
+	struct PlxCpu* const cpu = &m->s.cpu;
+	bool const thumb = cpu->cpsr & PSR_T;
+	uint32_t const width = thumb ? 2 : 4, opcode = codeRead(m, address, (int) width);
+	struct Inst* const in = &decoded[address >> 1 & (PLX_DECODED - 1)];
+	if (in->address != address || in->opcode != opcode || in->thumb != thumb) plxDecode(in, address, opcode, thumb);
+	m->op = opcode;
+	cpu->r[15] = address + 2 * width;
+	cpu->irqMasked = cpu->cpsr & PSR_I;
+	plx_stepExecute(m, in);
+	return true;
+}
+
+void plxRefetch(struct Plx* m) {
+	plx_stepRefetch(m);
+	m->s.cpu.irqMasked = m->s.cpu.cpsr & PSR_I;
+	m->s.cpu.fetchSeq = false;
+}
+
 // Runs so many instructions; a fault comes back here, its instruction undone
 static void run(struct Plx* m, unsigned steps) {
-	static volatile unsigned left;
-	left = steps;
+	int32_t volatile wait = 0;   // instructions the interpreter is to run before compiled code is worth asking for again
+	m->left = (int32_t) steps;
 	int const kind = setjmp(m->fault);
 	if (kind == 1) {
 		bool const thumb = m->s.cpu.cpsr & PSR_T;
@@ -621,12 +789,18 @@ static void run(struct Plx* m, unsigned steps) {
 	} else if (kind == 2) {
 		plx_exception(m, MODE_ABORT, 0x0C, m->op + 4);
 	}
-	while (left) {
-		left--;
+	while (m->left > 0) {
 		if (m->s.cpu.halted) {
 			if (!irqLine(m)) return;
 			m->s.cpu.halted = false;
 		}
+		// Compiled code while no interrupt is to be taken: none will be before the interpreter has run something
+		if (m->jit && wait <= 0 && m->s.cpu.irqMasked == !!(m->s.cpu.cpsr & PSR_I) && (m->s.cpu.irqMasked || !irqLine(m))) {
+			wait = plxJitRun(m);
+			if (m->left <= 0) break;
+		}
+		wait = wait - 1;
+		m->left--;
 		plx_stepInstruction(m);
 	}
 }
@@ -725,19 +899,24 @@ bool plxInit(struct Plx* m, uint8_t const* nand, size_t nandSize, uint8_t const*
 	m->stepsPerFrame = getenv("PLX_STEPS") ? (unsigned) atoi(getenv("PLX_STEPS")) : 3000000;
 	memset(decoded, 0xFF, sizeof decoded);
 	if (!m->ram || !m->flash) { plxFree(m); return false; }
+	for (unsigned i = 0; i < PLX_PAGE_SETS; i++) m->pageSets[i].takenCount = PLX_TAKEN + 1;
+	plxJitCreate(m);
 	plxReset(m);
 	return true;
 }
 
 void plxLoaded(struct Plx* m) {
 	m->flashSeen = m->powerOn = false;
+	plxJitFlush(m);
 	tlbClear(m);
+	plxJitSpace(m, m->s.ttb & ~0x3FFFu);
 	for (unsigned c = 0; c < 8; c++) {   // a crafted state's queue brought into range
 		if (m->s.dma[c].jobs > 5) m->s.dma[c].jobs = 5;
 	}
 }
 
 void plxFree(struct Plx* m) {
+	plxJitDestroy(m);
 	free(m->ram);
 	free(m->flash);
 	m->ram = NULL;
@@ -749,6 +928,7 @@ void plxReset(struct Plx* m) {
 	memset(m->ram, 0, PLX_RAM);
 	m->powerOn = true;
 	m->flashSeen = false;
+	plxJitFlush(m);
 	tlbClear(m);
 	memcpy(m->ram, m->nand, 2048);   // the chip's ROM reads the first page to 0 and starts it
 	*regAt(m, 0x810) = *regAt(m, 0x814) = ~0u;

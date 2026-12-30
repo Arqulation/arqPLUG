@@ -19,8 +19,8 @@ families: SPG110, GeneralPlus GPL16250, XaviX, Elan, VT1682, SPG29x and GeneralP
   The units with a keyboard take the computer's.
 - **SPG29x and GeneralPlus's ARM chips**: most of the sets with a complete dump run.
 - **The cartridge handheld on the GPL16250**: its cartridges run with their touch screen and keyboard.
-- **The handheld on MagicEyes' Pollux**: it and its cartridges run, but the chip is a heavy one and nothing plays at full
-  speed yet.
+- **The handheld on MagicEyes' Pollux**: it and its cartridges run, but the chip is a heavy one: it takes a fast handheld to
+  come near full speed.
 - **Smaller families**: a 68000 board, a few Z80 boards and some one-off chips.
 
 Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The
