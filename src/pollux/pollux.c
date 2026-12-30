@@ -396,7 +396,8 @@ static uint8_t* ramAt(struct Plx* m, uint32_t phys) {
 	return phys < PLX_RAM ? m->ram + phys : NULL;
 }
 
-enum { NO_PAGE = 1 };
+// (Compiled code compares a page and the low bits an address of a word must not have, so no 1, 2 or 3)
+enum { NO_PAGE = 0xFFF };
 
 static void forgetSet(struct Plx* m, struct PlxPages* set) {
 	struct PlxPage* const pages = &set->page[0][0][0];

@@ -42,13 +42,14 @@ enum JitExit {
 // Keys are the address with bit 0 set for Thumb; tables have them by their low bits
 static inline uint32_t jitSlot(uint32_t key) { return key >> 1 & ((1u << JIT_TABLE_BITS) - 1); }
 
-// For compiled code's indirect jumps: by jitSlot of the key, the key and its block's code (NO_KEY for none)
+// For compiled code's indirect jumps: by jitSlot of the key, the key and its block's code. Any address may be jumped to, so
+// one with none has a key that belongs in another slot
 struct JitEntry {
 	uint32_t key;
 	uint32_t unused;
 	uint8_t* entry;
 };
-enum { NO_KEY = -1 };
+static inline uint32_t noKey(uint32_t slot) { return (slot ^ 1) << 1; }
 
 // A loop that only reads: a block ending in a branch back to its start, with loads and register operations alone. When the
 // registers it writes (and the flags) come out of a pass as they came out of the one before, so will they from every pass

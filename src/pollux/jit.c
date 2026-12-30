@@ -111,7 +111,7 @@ void plxJitFlush(struct Plx* m) {
 		memset(c->seen, 0, sizeof(c->seen));
 		memset(c->table, 0, sizeof(c->table));
 		for (uint32_t k = 0; k < (1u << JIT_TABLE_BITS); ++k) {
-			c->entries[k] = (struct JitEntry) { .key = (uint32_t) NO_KEY };
+			c->entries[k] = (struct JitEntry) { .key = noKey(k) };
 			c->links[k].used = false;
 			c->links[k].count = 0;
 		}
@@ -140,7 +140,7 @@ static void forget(struct PlxJit* j, uint32_t entry) {
 	b->valid = false;
 	struct JitEntry* const fast = &j->core[entry >> 28].entries[jitSlot(b->key)];
 	if (fast->key == b->key) {
-		fast->key = (uint32_t) NO_KEY;
+		fast->key = noKey(jitSlot(b->key));
 	}
 	backendPatchJump(b->guard, b->leave);
 }
