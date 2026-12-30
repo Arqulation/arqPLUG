@@ -617,6 +617,7 @@ void plugRunFrame(struct Plug* p) {
 		for (unsigned i = 0; i < 12; i++) {
 			if (p->buttons >> i & 1) p->plx->keys |= keys[i];
 		}
+		if (p->buttons & PLUG_L2) p->plx->keys |= PLX_POWER;
 		p->soundFrames = plxRunFrame(p->plx, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;

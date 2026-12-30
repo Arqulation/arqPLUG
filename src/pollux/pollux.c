@@ -67,6 +67,11 @@ static void flashCheck(struct Plx* m) {
 	struct PlxFlash* const f = m->flash;
 	if (f->mark != MARK) memset(f->map, 0, sizeof f->map);
 	f->mark = MARK;
+	// The console notes that it is on, and takes it off when switched off with its button; one that finds the note at power-on checks
+	// its disk, and with the least thing amiss asks for a computer to repair it and does nothing more. An emulator is mostly just
+	// closed, so those notes (the second partition, which has nothing else) are as dumped at every power-on
+	if (m->powerOn) memset(f->map + 64, 0, (512 - 64) * sizeof *f->map);
+	m->powerOn = false;
 	memset(m->taken, 0, sizeof m->taken);
 	m->nextPage = 0;
 	for (unsigned i = 0; i < PLX_PAGES; i++) {
@@ -169,7 +174,7 @@ static void nandAddress(struct Plx* m, uint8_t v) {
 
 // The pins: the buttons are on port C, low when pressed, and A18 is low with a cartridge in
 static uint32_t pinsIn(const struct Plx* m, unsigned port) {
-	return port == 2 ? ~(m->keys & 0x3F9F) : port == 0 && m->cart ? ~(1u << 18) : 0xFFFFFFFF;
+	return port == 2 ? ~(m->keys & 0x3F9F) & ~(m->keys & PLX_POWER ? 0u : 1u << 20) : port == 0 && m->cart ? ~(1u << 18) : 0xFFFFFFFF;
 }
 
 static uint32_t ioRead(struct Plx* m, uint32_t a, int size) {
@@ -725,7 +730,7 @@ bool plxInit(struct Plx* m, uint8_t const* nand, size_t nandSize, uint8_t const*
 }
 
 void plxLoaded(struct Plx* m) {
-	m->flashSeen = false;
+	m->flashSeen = m->powerOn = false;
 	tlbClear(m);
 	for (unsigned c = 0; c < 8; c++) {   // a crafted state's queue brought into range
 		if (m->s.dma[c].jobs > 5) m->s.dma[c].jobs = 5;
@@ -742,6 +747,8 @@ void plxFree(struct Plx* m) {
 void plxReset(struct Plx* m) {
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->ram, 0, PLX_RAM);
+	m->powerOn = true;
+	m->flashSeen = false;
 	tlbClear(m);
 	memcpy(m->ram, m->nand, 2048);   // the chip's ROM reads the first page to 0 and starts it
 	*regAt(m, 0x810) = *regAt(m, 0x814) = ~0u;

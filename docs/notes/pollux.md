@@ -14,6 +14,9 @@ graphics library do with each register, and works for what has been tried (the m
   picks between them. A pin (A18) is low with a cartridge in, and C0019018 bits 10 to 13 say its kind: 7 for a game sold.
 - The set's files are used as the reader gave them, with no bytes swapped.
 - Pages written are kept apart, up to 8192 of them. They are the save file, and in the save states too.
+- The console notes in its second partition that it is on, and removes the note when switched off with its button. If it finds the
+  note at power-on it checks its disk, and with the least thing amiss it asks to be connected to a computer and stops. As an
+  emulator is mostly just closed, that partition starts as dumped at every power-on.
 
 ## Peripherals
 
@@ -30,7 +33,8 @@ graphics library do with each register, and works for what has been tried (the m
 | C0016000 | The serial port, where Linux writes its messages |
 | C001A000 | The 3D unit |
 
-Port C has the buttons, low when pressed: left 0, right 1, up 2, down 3, L 4, R 7, A 8, B 9, menu 10, hint 11, pause 12, light 13.
+Port C has the buttons, low when pressed: left 0, right 1, up 2, down 3, L 4, R 7, A 8, B 9, menu 10, hint 11, pause 12, light 13,
+and power 20 the other way round (L2 here).
 
 ## The 3D unit
 

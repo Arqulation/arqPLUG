@@ -15,7 +15,7 @@ enum { PLX_RAM = 32 << 20, PLX_WIDTH = 320, PLX_HEIGHT = 240, PLX_SOUND_RATE = 3
 enum { PLX_PAGE = 2048 + 64, PLX_BLOCK = 64 * PLX_PAGE, PLX_BLOCKS = 2048, PLX_CART_BLOCKS = 512, PLX_CART_PAGE = 528 };
 enum { PLX_PAGES = (PLX_BLOCKS + PLX_CART_BLOCKS) * 64, PLX_POOL = 8192 };   // the console's flash then the cartridge's, and how many pages can be kept written
 
-enum { PLX_LEFT = 1, PLX_RIGHT = 2, PLX_UP = 4, PLX_DOWN = 8, PLX_L = 0x10, PLX_R = 0x80, PLX_A = 0x100, PLX_B = 0x200, PLX_MENU = 0x400, PLX_HINT = 0x800, PLX_PAUSE = 0x1000, PLX_LIGHT = 0x2000 };
+enum { PLX_LEFT = 1, PLX_RIGHT = 2, PLX_UP = 4, PLX_DOWN = 8, PLX_L = 0x10, PLX_R = 0x80, PLX_A = 0x100, PLX_B = 0x200, PLX_MENU = 0x400, PLX_HINT = 0x800, PLX_PAUSE = 0x1000, PLX_LIGHT = 0x2000, PLX_POWER = 0x100000 };
 
 struct PlxCpu {
 	uint32_t r[16], cpsr, spsr;
@@ -72,7 +72,8 @@ struct Plx {
 	uint8_t const* nand;
 	uint8_t const* cart;   // a game's own flash, or none
 	struct PlxFlash* flash;
-	bool flashSeen;           // looked over since it came from outside
+	bool flashSeen;
+	bool powerOn;                       // reset, and nothing has run since           // looked over since it came from outside
 	bool taken[PLX_POOL];     // the pool's pages in use
 	unsigned nextPage;
 	struct PlxTlb tlb[2][2][PLX_TLB];   // user or not, read or write
