@@ -30,7 +30,7 @@ graphics library do with each register, and works for what has been tried (the m
 | C000D000 | Sound: 16-bit stereo, 32000 a second |
 | C000E000 | I2C, to the sound chip |
 | C000F000 | Clocks |
-| C0016000 | The serial port, where Linux writes its messages |
+| C0016000 | The serial port, where Linux writes its messages. +18: interrupts wanted, bit 4 to send and bit 5 for what comes in, and in bits 0 and 1 which is meant, cleared by writing 1 |
 | C001A000 | The 3D unit |
 
 Port C has the buttons, low when pressed: left 0, right 1, up 2, down 3, L 4, R 7, A 8, B 9, menu 10, hint 11, pause 12, light 13,

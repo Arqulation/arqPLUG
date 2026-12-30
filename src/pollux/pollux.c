@@ -994,12 +994,12 @@ size_t plxRunFrame(struct Plx* m, uint32_t* picture, int16_t* sound, size_t max)
 	for (unsigned i = 0; i < SLICES; i++) {
 		run(m, m->stepsPerFrame / SLICES);
 		timersRun(m, 4593750 / 60 / SLICES);
-		if (*regAt(m, 0x16018) & 0x20) {   // the serial port, ready for more
-			*regAt(m, 0x16018) |= 2;
+		if (*regAt(m, 0x16018) & 0x10) {   // the serial port, ready for more while the system has some to send
+			*regAt(m, 0x16018) |= 1;
 			irqRaise(m, IRQ_SERIAL);
 		}
-		if (m->typed && *m->typed && *regAt(m, 0x16018) & 0x10) {
-			*regAt(m, 0x16018) |= 1;
+		if (m->typed && *m->typed && *regAt(m, 0x16018) & 0x20) {
+			*regAt(m, 0x16018) |= 2;
 			irqRaise(m, IRQ_SERIAL);
 		}
 		m->s.soundPart += PLX_SOUND_RATE;
