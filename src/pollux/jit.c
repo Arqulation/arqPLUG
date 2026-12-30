@@ -7,11 +7,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef PLX_NATIVE
 #include <sys/mman.h>
+#endif
 #include <unistd.h>
 
 // Blocks: from an address to the first instruction that leaves it, or that the interpreter always runs, and never past the
-// end of a 4K page, so each is in one page of memory. A backend (a64/backend.c) compiles them
+// end of a 4K page, so each is in one page of memory. A backend (a64/backend.c) compiles them; without one, or where the host lets
+// nobody make code, they become operations that C runs (ops/backend.c)
 
 void plxDecode(struct Inst*, uint32_t address, uint32_t opcode, bool thumb);
 bool plx_instEndsBlock(const struct Inst*);
@@ -25,9 +28,64 @@ void jitNameCode(const void* start, const void* end, const char* name) {
 	}
 }
 
+static bool compileBlock(struct PlxJit* j, int core, struct Block* b, const struct Inst* insts, struct JitLink* links, int* linkCount) {
+#ifdef PLX_NATIVE
+	if (j->native) {
+		return backendCompile(j, core, b, insts, links, linkCount);
+	}
+#endif
+	return opsCompile(j, core, b, insts, links, linkCount);
+}
+
+static void patchJump(const struct PlxJit* j, uint8_t* site, const void* target) {
+#ifdef PLX_NATIVE
+	if (j->native) {
+		backendPatchJump(site, target);
+		return;
+	}
+#endif
+	opsPatchJump(site, target);
+}
+
+static void freeCode(struct PlxJit* j) {
+#ifdef PLX_NATIVE
+	if (j->native) {
+		munmap(j->code, CODE_SIZE);
+		j->code = NULL;
+	}
+#endif
+	free(j->code);
+	j->code = NULL;
+	j->native = false;
+}
+
+// The memory for code, and a backend that can use it
+static bool startCode(struct PlxJit* j, bool native) {
+#ifdef PLX_NATIVE
+	if (native) {
+		void* const code = mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (code != MAP_FAILED) {
+			j->code = code;
+			j->codeEnd = j->code + CODE_SIZE;
+			j->native = true;
+			if (backendInit(j)) {
+				return true;
+			}
+			freeCode(j);
+		}
+	}
+#endif
+	j->code = calloc(1, CODE_SIZE);
+	if (!j->code) {
+		return false;
+	}
+	j->codeEnd = j->code + CODE_SIZE;
+	return opsInit(j);
+}
+
 bool plxJitCreate(struct Plx* m) {
 	const char* const env = getenv("PLX_JIT");
-	if (env && !atoi(env)) {
+	if (env && !strcmp(env, "step")) {
 		return false;
 	}
 	struct PlxJit* const j = calloc(1, sizeof(*j));
@@ -55,14 +113,7 @@ bool plxJitCreate(struct Plx* m) {
 		}
 		perfMap = fopen(name, "w");
 	}
-	void* const code = all ? mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
-	if (code == MAP_FAILED) {
-		plxJitDestroy(m);
-		return false;
-	}
-	j->code = code;
-	j->codeEnd = j->code + CODE_SIZE;
-	if (!backendInit(j)) {
+	if (!all || !startCode(j, !env || atoi(env))) {
 		plxJitDestroy(m);
 		return false;
 	}
@@ -78,9 +129,7 @@ void plxJitDestroy(struct Plx* m) {
 	if (!j) {
 		return;
 	}
-	if (j->code) {
-		munmap(j->code, CODE_SIZE);
-	}
+	freeCode(j);
 	for (int i = 0; i < JIT_CORES; ++i) {
 		struct JitCore* const c = &j->core[i];
 		for (uint32_t k = 0; c->links && k < (1u << JIT_TABLE_BITS); ++k) {
@@ -142,7 +191,7 @@ static void forget(struct PlxJit* j, uint32_t entry) {
 	if (fast->key == b->key) {
 		fast->key = noKey(jitSlot(b->key));
 	}
-	backendPatchJump(b->guard, b->leave);
+	patchJump(j, b->guard, b->leave);
 }
 
 // A page of addresses isn't the memory it was: what a core compiled at it goes
@@ -506,7 +555,7 @@ static struct Block* compile(struct Plx* m, int core, uint32_t address, bool thu
 	struct JitLink links[MAX_LINKS];
 	int linkCount = 0;
 	uint8_t* const start = j->codeNext;
-	if (!backendCompile(j, core, b, insts, links, &linkCount) || (b->page >= 0 && !addToPage(m, b, (uint32_t) core << 28 | index))) {
+	if (!compileBlock(j, core, b, insts, links, &linkCount) || (b->page >= 0 && !addToPage(m, b, (uint32_t) core << 28 | index))) {
 		return NULL;
 	}
 	++c->blockCount;
@@ -518,13 +567,13 @@ static struct Block* compile(struct Plx* m, int core, uint32_t address, bool thu
 	for (int i = 0; i < linkCount; ++i) {
 		const struct Block* const to = links[i].key == b->key ? b : lookup(c, links[i].key);
 		if (to) {
-			backendPatchJump(links[i].site, to->entry);
+			patchJump(j, links[i].site, to->entry);
 		}
 		addSite(linkSites(c, links[i].key, true), links[i].site);
 	}
 	const struct LinkSites* const l = linkSites(c, b->key, false);
 	for (uint32_t i = 0; l && i < l->count; ++i) {
-		backendPatchJump(l->sites[i], b->entry);
+		patchJump(j, l->sites[i], b->entry);
 	}
 	b->next = c->table[jitSlot(b->key)];
 	c->table[jitSlot(b->key)] = index + 1;

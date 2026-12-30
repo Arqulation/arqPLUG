@@ -4,15 +4,15 @@
 #include "../src/pollux/pollux.c"
 
 // plxtest [programs] [seed]: arqPALM's test of its processor, for the Pollux. Programs of random instructions, ARM's and Thumb's, are
-// run by the interpreter and by the recompiler side by side: registers must be the same after each stretch, and memory at the end.
+// run by the interpreter, by the operations that stand in for a recompiler, and by the recompiler, side by side: registers must be the same after each stretch, and memory at the end.
 // Loads and stores mostly reach a few KB, some of it the programs' own code; what goes astray faults alike
 
 #define RAM 0u
 #define CODE 0x100000u
 #define DATA 0x80000u
 #define PROGRAM 512
-#define WAYS 2
-static const char* const ways[WAYS] = { "0", "1" };
+#define WAYS 3
+static const char* const ways[WAYS] = { "step", "0", "1" };
 
 static uint32_t seed = 1;
 static uint32_t any(void) {
@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 	}
-	printf("%s\n", m[1]->jit ? "both ways" : "no recompiler here");
+	printf("%s\n", m[1]->jit && m[2]->jit ? m[2]->jit->native ? "all three ways" : "no recompiler for this host, the operations twice" : "not all ways are there");
 	int left = 0;
 	for (int p = 0; p < programs; ++p) {
 		bool const thumb = p & 1;

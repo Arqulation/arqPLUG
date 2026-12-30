@@ -49,7 +49,7 @@ constants. Points and lines aren't drawn yet: nothing tried has used them.
 
 The processor is run at 3 million instructions a frame, fewer than the real one manages. Interpreted, that is some 80% of
 the work, so there is a recompiler (jit.c, with backends for 64-bit and 32-bit ARM and x86-64), which more than doubles the speed.
-It counts instructions as the interpreter does and gives the same pictures; PLX_JIT=0 turns it off.
+It counts instructions as the interpreter does and gives the same pictures; PLX_JIT=step turns it off. Where the host lets nobody make code, blocks become operations that C runs, which PLX_JIT=0 asks for anywhere.
 
 - Linux gives each program its own address space at the same addresses, so code is kept apart for the kernel and for each of the
   last five programs, told by where their page tables are.

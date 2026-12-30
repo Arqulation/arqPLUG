@@ -159,6 +159,8 @@ struct PageBlocks {
 };
 
 struct PlxJit {
+	// The host's own code, or rows of operations for C to run (ops/backend.c)
+	bool native;
 	uint8_t* code;
 	uint8_t* codeStart;
 	uint8_t* codeNext;
@@ -204,5 +206,10 @@ bool backendInit(struct PlxJit*);
 bool backendCompile(struct PlxJit*, int core, struct Block*, const struct Inst*, struct JitLink* links, int* linkCount);
 // Puts a jump at site, or points the one there somewhere else
 void backendPatchJump(uint8_t* site, const void* target);
+
+// The same for ops/backend.c, which every host has
+bool opsInit(struct PlxJit*);
+bool opsCompile(struct PlxJit*, int core, struct Block*, const struct Inst*, struct JitLink* links, int* linkCount);
+void opsPatchJump(uint8_t* site, const void* target);
 
 #endif

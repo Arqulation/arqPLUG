@@ -12,7 +12,8 @@
 // and registers (the chip, faults, changes of mode, writes to code) it leaves to that, one instruction at a time. Linux gives each
 // program an address space of its own, so code is kept apart for each of the last few and for the kernel
 
-// False without one: a host none is written for, no memory, or PLX_JIT=0 in the environment
+// False without one: no memory, or PLX_JIT=step in the environment, for the interpreter alone. With PLX_JIT=0, and on hosts no
+// backend is written for, blocks become operations that C runs instead of the host's own code
 bool plxJitCreate(struct Plx*);
 void plxJitDestroy(struct Plx*);
 // Runs compiled code from r15 on for up to m->left instructions, counting them; returns how many the interpreter is to run
