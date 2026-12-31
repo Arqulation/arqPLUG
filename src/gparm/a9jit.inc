@@ -89,6 +89,10 @@ static bool a9Write(struct GpArm* m, uint32_t a, uint32_t v, uint32_t size) {
 		uint32_t const cpsr = m->s.cpu.cpsr, mask = a == 0xD0100030 ? v : m->s.irqMask;
 		bool const none = a == 0xD0100038 ? v & 1 : m->s.irqOff;
 		if (!none && ((!(cpsr & PSR_I) && (!a9Settled(m) || (m->s.irqLines & ~mask))) || (!(cpsr & PSR_F) && (m->s.fiqLines & ~m->s.fiqMask & 0xF)))) return false;
+		if (a == 0xD0100030) {
+			m->s.irqMask = *regAt(m, a) = v;
+			return true;
+		}
 	} else if (a >= 0xC0090000 && a <= 0xC009000C) {
 		if (m->oldNand) return false;
 	} else if ((a & 0xFFFFFE00) == 0xD0300000) {   // (but not to start a copy)
@@ -110,6 +114,10 @@ uint64_t plxJitLoad(struct GpArm* m, uint32_t va, uint32_t size, uint32_t isSign
 		if (va == 0xC00A0014 && !m->card) return 1ull << 32 | 0x03CC;
 		if (va == 0xC0040050) return 1ull << 32 | *regAt(m, va);
 	}
+	if (size == 4 && va == 0xD0100030) return 1ull << 32 | m->s.irqMask;
+	if (size == 4 && va - 0xC0090000 < 0x14 && !m->oldNand) {   // the clock on its own supply, asked over and over
+		return 1ull << 32 | (va == 0xC0090004 ? 0 : va == 0xC0090010 ? m->s.dayReg[*regAt(m, 0xC0090008) >> 3 & 15] : *regAt(m, va));
+	}
 	if (!memAt(m, va)) return size == 4 && a9Read(m, va, &v) ? 1ull << 32 | v : 0;
 	a9Page(m, va, false);
 	v = busRead(m, va, (int) size);
@@ -120,6 +128,14 @@ uint64_t plxJitLoad(struct GpArm* m, uint32_t va, uint32_t size, uint32_t isSign
 uint32_t plxJitStore(struct GpArm* m, uint32_t va, uint32_t v, uint32_t size) {
 	if (size == 4 && (va & 0xFFFFFFE3) == 0xC00A0000 && !m->card && !m->cortex) {   // (as ioWrite does with no card)
 		*regAt(m, va) = va == 0xC00A0008 ? v & ~0xC0u : v;
+		return 1;
+	}
+	if (size == 4 && (va & 0xFFFFFFF3) == 0xC0090000 && !m->oldNand && !m->debug) {
+		clockWrite(m, va, v);
+		return 1;
+	}
+	if (size == 4 && (va == 0xD0500140 || va == 0xD050016C) && !m->debug) {   // a picture sent to a panel a word at a time
+		ppuWrite(m, va, v, 4);
 		return 1;
 	}
 	uint8_t* const p = memAt(m, va);

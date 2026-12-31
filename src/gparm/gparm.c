@@ -821,6 +821,16 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 	return v;
 }
 
+// The clock on its own supply
+static void clockWrite(struct GpArm* m, uint32_t a, uint32_t v) {
+	if (a == 0xC0090000 && (v & 1) && (*regAt(m, 0xC0090008) & 1)) {   // one of its registers written, a set bit clearing one of its status
+		unsigned const at = *regAt(m, 0xC0090008) >> 3 & 15;
+		uint8_t const w = (uint8_t) *regAt(m, 0xC009000C);
+		m->s.dayReg[at] = at == 9 ? (uint8_t) (m->s.dayReg[9] & ~w) : w;
+	}
+	*regAt(m, a) = v;
+}
+
 static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	if (m->cortex && a >> 28 == 0xE) {
 		cmSystemWrite(m, a, v, size);
@@ -866,10 +876,9 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 		return;
 	}
 	if (m->oldNand && a == 0xC0000024 && (v & 0x2000)) m->s.tiltData = false;   // its chip select
-	if (!m->oldNand && a == 0xC0090000 && (v & 1) && (*regAt(m, 0xC0090008) & 1)) {   // a register of the clock's written, a set bit clearing one of its status
-		unsigned const at = *regAt(m, 0xC0090008) >> 3 & 15;
-		uint8_t const w = (uint8_t) *regAt(m, 0xC009000C);
-		m->s.dayReg[at] = at == 9 ? (uint8_t) (m->s.dayReg[9] & ~w) : w;
+	if (!m->oldNand && (a & 0xFFFFFFF3) == 0xC0090000) {
+		clockWrite(m, a, v);
+		return;
 	}
 	if (a == 0xC0060000 && m->debug) {   // the debug port: a byte out, shown a line at a time
 		char const ch = (char) v;
