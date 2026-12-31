@@ -945,3 +945,7 @@ programs send and check; they start over for good if a check fails.
   programs write 7 to register 6 and have to read it back.
 
 The songs keep the same pace at twice the CPU's clock, so nothing says it has a faster one.
+
+The slot machine console's start button (port 0's pin 5) and medal slot (port 1's pin 0) are high at rest and low when used,
+which MAME has the other way round. Every cartridge's program turns those two over as it reads them. Most only look for a
+change, but one looks at the level and took both as held down.

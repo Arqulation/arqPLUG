@@ -606,6 +606,9 @@ OWN_BUTTONS = {
 	"lexibds": (HIGH, {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7)}),
 	"wfart": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
 	"wfcentro": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
+	# the slot machine console: left, down and right stop the reels, A spins them (and moves on in menus), B bets, Start
+	# picks and pauses, Select is a medal. The spin button and the medal slot are high at rest, by every cartridge's program
+	"gcslottv": ((0x0020, 0x0001, 0), {1: (0, 1), 2: (0, 0), 3: (0, 2), 4: (0, 5), 5: (0, 7), 10: (0, 3), 11: (1, 0)}),
 	"pocketmr": ((0, 0x1A00, 0), {5: (1, 11), 6: (1, 12), 11: (1, 9)}),
 	"fpsport": ((0, 0x0003, 0), {0: (4, 0), 1: (4, 1), 2: (4, 2), 3: (4, 3), 4: (4, 4), 5: (4, 7), 6: (4, 8), 7: (4, 9)}),
 	# the arrows, the mouse's button, and on the keyboard its three menu keys, the decide key and three more the games test
