@@ -699,6 +699,53 @@ static void emitAlu(struct Compiler* c, const struct Inst* in) {
 	}
 }
 
+// Interrupts turned off or on as jitQuickMsr does it, but in the block, with none waiting; the flags stay where they are. Returns
+// the jump past the way for all else, which follows, or NULL: the block's last instruction is always that way's, as the interrupt
+// mask is looked at one instruction late
+static uint8_t* emitQuickMsr(struct Compiler* c, const struct Inst* in, bool last) {
+	static const uint32_t lines[2][2] = JIT_LINES;
+	struct Emitter* const e = &c->e;
+	if (last || !systemCall(c->core, in) || in->spsr || in->fieldMask != 0xFF) {
+		return NULL;
+	}
+	int value = 1;
+	if (in->op2.isImm) {
+		aMovImm(e, 1, in->op2.imm);
+	} else {
+		value = hostReg[in->op2.rm];
+	}
+	aLdr(e, 0, PLX_AT, CPSR);
+	aDp(e, A_EOR, 16, 0, value, S_LSL, 0);
+	aLogicImm(e, A_AND_IMM, 16, 16, 0x3F);
+	uint8_t* const other = aCbnz(e, 16, NULL);
+	uint8_t* waits[2] = { NULL, NULL };
+	uint8_t* off = NULL;
+	if (!in->op2.isImm || (in->op2.imm & (PSR_I | PSR_F)) != (PSR_I | PSR_F)) {
+		aDp(e, A_ORN, 16, 31, value, S_LSL, 0);
+		aLogicImm(e, A_AND_IMM, 16, 16, PSR_I | PSR_F);
+		off = aCbz(e, 16, NULL);
+		for (int i = 0; i < 2; ++i) {
+			aAddImmX(e, 16, PLX_AT, lines[i][0] & ~0xFFFu);
+			aLdr(e, 16, 16, lines[i][0] & 0xFFF);
+			aAddImmX(e, 17, PLX_AT, lines[i][1] & ~0xFFFu);
+			aLdr(e, 17, 17, lines[i][1] & 0xFFF);
+			aDp(e, A_BIC, 16, 16, 17, S_LSL, 0);
+			waits[i] = aCbnz(e, 16, NULL);
+		}
+		patchHere(e, off);
+	}
+	aBfi(e, 0, value, 0, 8);
+	aStr(e, 0, PLX_AT, CPSR);
+	uint8_t* const done = aB(e, NULL);
+	patchHere(e, other);
+	for (int i = 0; i < 2; ++i) {
+		if (waits[i]) {
+			patchHere(e, waits[i]);
+		}
+	}
+	return done;
+}
+
 // Leaves an instruction to the interpreter; true when what follows in the block is never come to
 static bool emitInterpret(struct Compiler* c, const struct Inst* in) {
 	if (systemCall(c->core, in)) {
@@ -1280,7 +1327,12 @@ bool backendCompile(struct PlxJit* jit, int core, struct Block* block, const str
 			break;
 		}
 		if (!compiled) {
+			uint8_t* const done = in->kind == I_MSR ? emitQuickMsr(c, in, i == count - 1) : NULL;
 			ended = emitInterpret(c, in);
+			if (done) {
+				patchHere(e, done);
+				ended = false;
+			}
 		}
 	}
 	if (!ended) {

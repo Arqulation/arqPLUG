@@ -19,6 +19,8 @@
 #define PLX_RAM GPARM_SDRAM
 #define PLX_JIT_PAGES GPARM_JIT_PAGES
 #define JIT_SETTING "GPARM_JIT"
+// (with all of them held off by irqOff, one raised only makes a slower way of it)
+#define JIT_LINES { { offsetof(struct GpArm, s.irqLines), offsetof(struct GpArm, s.irqMask) }, { offsetof(struct GpArm, s.fiqLines), offsetof(struct GpArm, s.fiqMask) } }
 
 #define plxJitCreate gpArmJitCreate
 #define plxJitDestroy gpArmJitDestroy

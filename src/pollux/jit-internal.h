@@ -203,6 +203,10 @@ static inline bool jitQuickMsr(struct PlxCpu* cpu, const struct Inst* in) {
 	cpu->cpsr = (cpu->cpsr & ~0xFFu) | (value & 0xFF);
 	return true;
 }
+// Where the machine keeps the interrupts raised, and beside each word of them those turned off
+#ifndef JIT_LINES
+#define JIT_LINES { { offsetof(struct Plx, s.irqLines), offsetof(struct Plx, s.reg) + 0x810 }, { offsetof(struct Plx, s.irqLines) + 4, offsetof(struct Plx, s.reg) + 0x814 } }
+#endif
 // The same for compiled code to call, the instructions of the block up to it counted; returns the code to go on at, or NULL
 // when it is left to the interpreter
 const uint8_t* plxJitSystem(struct Plx*, uint32_t address, uint32_t count);
