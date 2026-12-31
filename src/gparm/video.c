@@ -190,10 +190,29 @@ static inline uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, 
 	return yuvColour(p[order[x & 1]], (int) (p[order[2]] ^ sign) - 128, (int) (p[order[3]] ^ sign) - 128, fade);
 }
 
+// Pairs of them that are all in memory; a loop for each order of the bytes
+static inline __attribute__((always_inline)) void yuvRow(uint8_t const* restrict p, unsigned pairs, unsigned sign, int fade, uint32_t* restrict to, unsigned y0, unsigned y1, unsigned atU, unsigned atV) {
+	for (unsigned i = 0; i < pairs; i++) {
+		int const u = (int) (p[4 * i + atU] ^ sign) - 128, v = (int) (p[4 * i + atV] ^ sign) - 128;
+		to[2 * i] = yuvColour(p[4 * i + y0], u, v, fade);
+		to[2 * i + 1] = yuvColour(p[4 * i + y1], u, v, fade);
+	}
+}
+
 // A row of them
 static void readYuvRow(const struct GpArm* m, uint32_t row, unsigned w, int fade, uint32_t* to) {
 	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
 	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
+	uint8_t const* const whole = w & 1 ? NULL : wholeRow(m, row, w * 2);
+	if (whole) {
+		switch (reg(m, P_ENABLE) >> 20 & 3) {
+		case 0: yuvRow(whole, w / 2, sign, fade, to, 0, 2, 1, 3); break;
+		case 1: yuvRow(whole, w / 2, sign, fade, to, 1, 3, 0, 2); break;
+		case 2: yuvRow(whole, w / 2, sign, fade, to, 0, 2, 3, 1); break;
+		default: yuvRow(whole, w / 2, sign, fade, to, 1, 3, 2, 0); break;
+		}
+		return;
+	}
 	for (unsigned x = 0; x < w; x += 2) {
 		uint8_t const* const p = gfxWord(m, row + 2 * x);
 		int const u = (int) (p[order[2]] ^ sign) - 128, v = (int) (p[order[3]] ^ sign) - 128;
@@ -958,6 +977,8 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 		return;
 	}
 	uint32_t const from = tv ? reg(m, P_FBI) : reg(m, P_TFT_FBI);
+	uint16_t column[640];   // where each pixel shown is in a wider row
+	for (unsigned x = 0; x < outW; x++) column[x] = (uint16_t) (x * w / outW);
 	for (unsigned y = 0; y < outH; y++) {
 		uint32_t const row = from + (y * h / outH) * w * 2;
 		if (ppu && outW == w && yuvBuffer(m)) {
@@ -969,8 +990,15 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 			fadedRow(m, picture + y * outW, whole, w);
 			continue;
 		}
+		uint8_t const* const wide = outW == w || (ppu && yuvBuffer(m)) ? NULL : wholeRow(m, row, w * 2);
+		if (wide) {
+			uint16_t made[640];
+			for (unsigned x = 0; x < outW; x++) memcpy(&made[x], wide + 2 * column[x], 2);
+			fadedRow(m, picture + y * outW, (uint8_t const*) made, outW);
+			continue;
+		}
 		for (unsigned x = 0; x < outW; x++) {
-			unsigned const px = x * w / outW;
+			unsigned const px = column[x];
 			picture[y * outW + x] = ppu && yuvBuffer(m) ? readYuv(m, row, px, (int) (reg(m, P_FADE) & 0xFF)) : rgb888(m, gfxHalf(m, row + px * 2));
 		}
 	}
