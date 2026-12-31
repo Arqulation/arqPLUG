@@ -271,6 +271,8 @@ struct GpArm {
 	uint16_t line[GPARM_LINE_MAX];    // a line as the picture unit draws it, RGB555 (bit 15 clear)
 	struct GpArmSprite sprites[4][512];   // by depth, for the picture being drawn
 	unsigned spriteCount[4];
+	uint64_t spritesOn[4][1024][8];   // and which of them each line has, a bit each
+	uint16_t colours[2048];           // the palette as that picture has it
 	uint8_t* code;                 // where the later chip's program was last fetched from, and its page (addresses' upper 20 bits)
 	uint32_t codePage;
 	struct CmJit* cmJit;            // the Cortex-M4's recompiler, NULL without one
