@@ -1558,7 +1558,7 @@ static inline uint32_t sooner(uint32_t most, uint64_t cycles) {
 static uint32_t cmQuiet(const struct GpArm* m) {
 	const struct GpArmState* const s = &m->s;
 	uint32_t n = SLICES - m->slice;
-	if (m->slice < PICTURE_END && PICTURE_END + 1 - m->slice < n) n = PICTURE_END + 1 - m->slice;
+	if (m->slice <= PICTURE_END && PICTURE_END + 1 - m->slice < n) n = PICTURE_END + 1 - m->slice;
 	if (s->jpeg.busy | s->jpeg.scaling) return 1;
 	n = sooner(n, (4096 - s->soundPart + 2) / 3);
 	n = sooner(n, 96000000 / 2048 - s->rtcPart);
