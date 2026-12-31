@@ -594,11 +594,58 @@ static inline __attribute__((always_inline)) void directRow(struct GpArm* m, uns
 	}
 }
 
+// Eight pixels that are a colour's number and how much of it, over what's there; in steps that each do one simple thing
+static void blendEight(struct GpArm const* m, uint8_t const* restrict p, unsigned base, bool solid, uint16_t* restrict at) {
+	uint16_t over[8], level[8], under[8];
+	for (unsigned k = 0; k < 8; k++) over[k] = colour(m, (base + p[2 * k]) & 0x7FF);
+	memcpy(under, at, sizeof under);
+	if (solid) {
+		for (unsigned k = 0; k < 8; k++) under[k] = over[k] & 0x8000 ? under[k] : over[k];
+		memcpy(at, under, sizeof under);
+		return;
+	}
+	for (unsigned k = 0; k < 8; k++) level[k] = (uint16_t) (((p[2 * k + 1] & 0x3F) + 1) >> 1);
+	for (unsigned k = 0; k < 8; k++) {
+		uint16_t const l = level[k], rest = (uint16_t) (32 - l), o = over[k], u = under[k] & 0x8000 ? 0 : under[k];
+		uint16_t const r = (uint16_t) ((uint16_t) ((u >> 10) * rest + (o >> 10 & 31) * l) >> 5);
+		uint16_t const g = (uint16_t) ((uint16_t) ((u >> 5 & 31) * rest + (o >> 5 & 31) * l) >> 5);
+		uint16_t const b = (uint16_t) ((uint16_t) ((u & 31) * rest + (o & 31) * l) >> 5);
+		uint16_t const made = (uint16_t) (r << 10 | g << 5 | b);
+		under[k] = (o & 0x8000) || !l ? under[k] : made;
+	}
+	memcpy(at, under, sizeof under);
+}
+
+static bool blendRow(struct GpArm const* m, uint8_t const* p, unsigned w, bool flipX, unsigned base, uint16_t* to) {
+	if (w & 7) return false;
+	static uint8_t const levels[8] = { 0, 0x3F, 0, 0x3F, 0, 0x3F, 0, 0x3F };
+	uint64_t mask;
+	memcpy(&mask, levels, 8);
+	for (unsigned i = 0; i < w; i += 8, p += 16) {
+		uint64_t four[2];
+		memcpy(four, p, 16);
+		// (long stretches with nothing of them to see are common, and so are solid ones)
+		if (!((four[0] | four[1]) & mask)) continue;
+		bool const solid = (four[0] & four[1] & mask) == mask;
+		if (!flipX) {
+			blendEight(m, p, base, solid, to + i);
+			continue;
+		}
+		uint16_t* const at = to + w - 8 - i;
+		uint16_t turned[8];
+		for (unsigned k = 0; k < 8; k++) turned[k] = at[7 - k];
+		blendEight(m, p, base, solid, turned);
+		for (unsigned k = 0; k < 8; k++) at[7 - k] = turned[k];
+	}
+	return true;
+}
+
 // directRow's 16-bit pixels that are a colour's number and how much of it, or RGB565, all of them on the line and in one piece
 static bool halfRow(struct GpArm* m, unsigned from, unsigned w, uint32_t row, bool flipX, unsigned format, unsigned base) {
 	if ((format != SPRITE_BLEND && format != SPRITE_RGB565) || (w & 3) || from + w > m->lineWidth || from + w > 0x400) return false;
 	uint8_t const* p = rowBytes(m, row, w * 2);
 	if (!p) return false;
+	if (format == SPRITE_BLEND && blendRow(m, p, w, flipX, base, m->line + from)) return true;
 	int const step = flipX ? -1 : 1;
 	uint16_t* to = m->line + from + (flipX ? w - 1 : 0);
 	uint32_t const clear = reg(m, 0x1F4), without = clear & 0x1000000 ? clear & 0xFFFF : ~0u;
