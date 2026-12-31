@@ -543,7 +543,7 @@ static bool halfRow(struct GpArm* m, unsigned from, unsigned w, uint32_t row, bo
 	uint16_t* to = m->line + from + (flipX ? w - 1 : 0);
 	uint32_t const clear = reg(m, 0x1F4), without = clear & 0x1000000 ? clear & 0xFFFF : ~0u;
 	for (unsigned i = 0; i < w; i += 4, p += 8, to += 4 * step) {
-		// (four with nothing of them to see are common)
+		// (long stretches with nothing of them to see are common)
 		if (format == SPRITE_BLEND && !((p[1] | p[3] | p[5] | p[7]) & 0x3F)) continue;
 		for (int k = 0; k < 4; k++) {
 			unsigned const pixel = p[2 * k] | (unsigned) p[2 * k + 1] << 8;
@@ -874,12 +874,14 @@ static inline uint16_t rgb565(uint16_t c) {
 static void yuvOf(uint16_t const* restrict line, uint8_t* restrict to, uint8_t const* order, unsigned sign) {
 	int16_t r[2][YUV_PAIRS], g[2][YUV_PAIRS], b[2][YUV_PAIRS];
 	uint8_t made[4][YUV_PAIRS];
+	uint16_t half[2][YUV_PAIRS];
+	for (unsigned i = 0; i < YUV_PAIRS; i++) half[0][i] = line[2 * i], half[1][i] = line[2 * i + 1];
 	for (unsigned k = 0; k < 2; k++) {
 		for (unsigned i = 0; i < YUV_PAIRS; i++) {   // (five bits to eight: times 255 over 31)
-			unsigned const c = line[2 * i + k];
-			r[k][i] = (int16_t) ((c >> 10 & 31) * 539087 >> 16);
-			g[k][i] = (int16_t) ((c >> 5 & 31) * 539087 >> 16);
-			b[k][i] = (int16_t) ((c & 31) * 539087 >> 16);
+			uint16_t const c = half[k][i];
+			r[k][i] = (int16_t) ((uint16_t) ((c >> 10 & 31) * 1053) >> 7);
+			g[k][i] = (int16_t) ((uint16_t) ((c >> 5 & 31) * 1053) >> 7);
+			b[k][i] = (int16_t) ((uint16_t) ((c & 31) * 1053) >> 7);
 		}
 		for (unsigned i = 0; i < YUV_PAIRS; i++) made[k][i] = (uint8_t) ((77 * r[k][i] + 150 * g[k][i] + 29 * b[k][i] + 128) >> 8);   // (255 at the most)
 	}
