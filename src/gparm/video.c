@@ -101,6 +101,17 @@ static inline __attribute__((always_inline)) void stripPixel(uint16_t* to, uint1
 static inline __attribute__((always_inline)) void stripOf(uint16_t* to, uint8_t const* from, unsigned w, unsigned bpp, uint16_t const* colours, int step, bool blend, unsigned level) {
 	if (bpp == 8) {
 		for (unsigned i = 0; i < w; i++, to += step) stripPixel(to, colours[from[i]], blend, level);
+	} else if (bpp == 6) {
+		for (unsigned i = 0; i < w / 4; i++, from += 3, to += 4 * step) {
+			uint32_t const four = (uint32_t) from[0] << 16 | (uint32_t) from[1] << 8 | from[2];
+			if (!four && colours[0] & 0x8000) continue;
+			for (int k = 0; k < 4; k++) stripPixel(to + k * step, colours[four >> (18 - 6 * k) & 63], blend, level);
+		}
+	} else if (bpp == 2) {
+		for (unsigned i = 0; i < w / 4; i++, to += 4 * step) {
+			if (!from[i] && colours[0] & 0x8000) continue;
+			for (int k = 0; k < 4; k++) stripPixel(to + k * step, colours[from[i] >> (6 - 2 * k) & 3], blend, level);
+		}
 	} else {
 		for (unsigned i = 0; i < w / 2; i++, to += 2 * step) {
 			if (!from[i] && colours[0] & 0x8000) continue;
@@ -114,14 +125,21 @@ static void strip(struct GpArm* m, int x, unsigned w, uint32_t addr, unsigned bp
                   bool blend, unsigned level, unsigned wrap) {
 	uint32_t bits = 0;
 	unsigned have = 0;
-	uint8_t const* const row = !(bpp & 3) ? wholeRow(m, addr, w * bpp / 8) : NULL;
-	if (row && !(w & 1) && x >= 0 && (unsigned) x + w <= m->lineWidth && (unsigned) x + w <= wrap + 1 && base + (1u << bpp) <= 2048) {   // most of them
+	uint8_t const* const row = wholeRow(m, addr, w * bpp / 8);
+	if (row && !(w & 3) && x >= 0 && (unsigned) x + w <= m->lineWidth && (unsigned) x + w <= wrap + 1 && base + (1u << bpp) <= 2048) {   // most of them
 		uint16_t* const to = m->line + x + (flipX ? w - 1 : 0);
 		uint16_t const* const colours = m->colours + base;
 		int const step = flipX ? -1 : 1;
-		if (blend) bpp == 8 ? stripOf(to, row, w, 8, colours, step, true, level) : stripOf(to, row, w, 4, colours, step, true, level);
-		else if (flipX) bpp == 8 ? stripOf(to, row, w, 8, colours, -1, false, 0) : stripOf(to, row, w, 4, colours, -1, false, 0);
-		else bpp == 8 ? stripOf(to, row, w, 8, colours, 1, false, 0) : stripOf(to, row, w, 4, colours, 1, false, 0);
+		switch (bpp) {   // (each a loop of its own)
+#define STRIP(bpp) case bpp: \
+			if (blend) stripOf(to, row, w, bpp, colours, step, true, level); \
+			else if (flipX) stripOf(to, row, w, bpp, colours, -1, false, 0); \
+			else stripOf(to, row, w, bpp, colours, 1, false, 0); \
+			break;
+		STRIP(2) STRIP(4) STRIP(6) STRIP(8)
+#undef STRIP
+		default: break;
+		}
 		return;
 	}
 	for (unsigned i = 0; i < w; i++) {
@@ -514,6 +532,25 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 		bottom = py[i] > bottom ? py[i] : bottom;
 	}
 	if ((int) line < top || (int) line > bottom) return;
+	if (!format && px[0] == px[3] && px[1] == px[2] && py[0] == py[1] && py[2] == py[3] && px[1] > px[0] && py[3] > py[0]) {
+		// Upright, as most are: what's below comes to a row of the picture and, from one pixel to the next, the same step along it
+		unsigned const across = (unsigned) (px[1] - px[0]) + 1, down = (unsigned) (py[3] - py[0]) + 1;
+		unsigned const ty = (2 * (line - (unsigned) py[0]) + 1) * h / (2 * down);
+		uint32_t const row = at + bytesPerRow * ((attr & 8) ? h - 1 - ty : ty);
+		if (across == w && left >= 0 && right < (int) m->lineWidth) {
+			strip(m, left, w, row, bpp, attr & 4, base, attr & 0x4000, level, 0x3FF);
+			return;
+		}
+		int const first = left < 0 ? 0 : left;
+		unsigned tx = (2 * (unsigned) (first - left) + 1) * w / (2 * across), part = (2 * (unsigned) (first - left) + 1) * w % (2 * across);
+		for (int x = first; x <= right && x < (int) m->lineWidth; x++) {
+			uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, (attr & 4) ? w - 1 - tx : tx)) & 0x7FF);
+			uint16_t* const to = &m->line[x];
+			if (!(rgb & 0x8000)) *to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
+			for (part += 2 * w; part >= 2 * across; part -= 2 * across) tx++;
+		}
+		return;
+	}
 	struct { int64_t ux, uy, vx, vy, det, ulen, vlen; } half[2];
 	for (unsigned i = 0; i < 2; i++) {
 		// Across: the edge 0 to 1 or 3 to 2; down: 1 to 2 or 0 to 3
