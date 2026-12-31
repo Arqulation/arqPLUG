@@ -1182,7 +1182,25 @@ static bool cp15Write(struct GpArm* m, uint32_t opcode, uint32_t value) {
 	return true;
 }
 
+// Code is nearly always in the SDRAM
+static inline uint32_t codeRead(struct GpArm* m, uint32_t a, int size) {
+	if (__builtin_expect(!GPARM_IN_SDRAM(a), 0)) return busRead(m, a, size);
+	uint8_t const* const p = m->sdram + (a & (GPARM_SDRAM - 1) & ~(uint32_t) (size - 1));
+	if (size == 2) {
+		uint16_t v;
+		memcpy(&v, p, 2);
+		return v;
+	}
+	uint32_t v;
+	memcpy(&v, p, 4);
+	return v;
+}
+
+enum { GPARM_DECODED = 1 << 15 };
+static struct Inst decoded[GPARM_DECODED];   // instructions as last decoded, by address
+
 #define ARM_V5TE 1
+#define ARM_DECODED(m, address) (&decoded[(address) >> 1 & (GPARM_DECODED - 1)])
 #define ARM_COPROCESSOR 1
 #define ARM_CTX struct GpArm*
 #define ARM_CPU_TYPE struct GpArmCpu
@@ -1190,10 +1208,10 @@ static bool cp15Write(struct GpArm* m, uint32_t opcode, uint32_t value) {
 #define ARM(name) gparm_##name
 #define ARM_READ(m, address, size, seq) busRead(m, address, size)
 #define ARM_WRITE(m, address, value, size, seq) busWrite(m, address, value, size)
-#define ARM_FETCH(m, address, thumb) busRead(m, address, (thumb) ? 2 : 4)
+#define ARM_FETCH(m, address, thumb) codeRead(m, address, (thumb) ? 2 : 4)
 #define ARM_IDLE(m) ((void) 0)
-#define ARM_CODE16(m, address) busRead(m, address, 2)
-#define ARM_CODE32(m, address) busRead(m, address, 4)
+#define ARM_CODE16(m, address) codeRead(m, address, 2)
+#define ARM_CODE32(m, address) codeRead(m, address, 4)
 #define ARM_JUMPED(m, pc) ((void) 0)
 #define ARM_FETCH_NEEDED(m, pc, thumb) true
 #define ARM_BLOCK_ADDRESS(m, address) ((address) & ~3u)
@@ -1264,6 +1282,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->nand = nand;
 	m->nandSize = nandSize;
 	m->debug = getenv("GPARM_DEBUG") != NULL;
+	memset(decoded, 0xFF, sizeof decoded);
 	// 2048-byte pages with 64 or 128 spare bytes: whichever makes a power of two of pages
 	m->nandPage = 2048;
 	m->nandSpare = 64;
@@ -1552,12 +1571,41 @@ static void cmCatchUp(struct GpArm* m) {
 	m->left = 32 - (done - whole * 32);
 }
 
+// An FIQ: the core's exception entry, F set too
+static void fiqTake(struct GpArm* m) {
+	bool const thumb = m->s.cpu.cpsr & PSR_T;
+	gparm_stepException(m, MODE_FIQ, 0x1C, m->s.cpu.r[15] - (thumb ? 2 : 4) + 4);
+	m->s.cpu.cpsr |= PSR_F;
+	m->s.cpu.irqMasked = true;
+}
+
 static void cmFrame(struct GpArm* m) {
 	while (m->slice < SLICES) {
 		m->ahead = m->left = (int32_t) cmQuiet(m) * 32;
 		cmRun(m);
 		int32_t const all = m->ahead, done = all - m->left;
 		m->ahead = 0;
+		passed(m, (unsigned) (m->left && done && done / 32 + 1 < all / 32 ? done / 32 + 1 : all / 32));   // (halted: no more in this part)
+	}
+}
+
+// The ARM926's frame goes by the same way, an instruction at a time
+static void armFrame(struct GpArm* m) {
+	struct GpArmCpu* const cpu = &m->s.cpu;
+	while (m->slice < SLICES) {
+		m->ahead = m->left = (int32_t) cmQuiet(m) * 32;
+		while (m->left > 0) {
+			if (cpu->halted) {
+				if (!irqLine(m) && !fiqLine(m)) break;
+				cpu->halted = false;
+			}
+			if (fiqLine(m) && !(cpu->cpsr & PSR_F)) fiqTake(m);
+			m->left--;
+			gparm_stepInstruction(m);
+		}
+		int32_t const all = m->ahead, done = all - m->left;
+		m->ahead = 0;
+		m->steps += (unsigned) done;
 		passed(m, (unsigned) (m->left && done && done / 32 + 1 < all / 32 ? done / 32 + 1 : all / 32));   // (halted: no more in this part)
 	}
 }
@@ -1590,7 +1638,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	m->soundFrames = 0;
 	m->soundMax = max;
 	m->slice = 0;
-	if (m->cortex && !m->debug) cmFrame(m);
+	if (!m->debug) m->cortex ? cmFrame(m) : armFrame(m);
 	while (m->slice < SLICES) {
 		for (int k = 0; k < 32; k++) {
 			if (m->cortex) {
@@ -1611,12 +1659,7 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 				if (irqLine(m) || fiqLine(m)) m->s.cpu.halted = false;
 				else break;
 			}
-			if (fiqLine(m) && !(m->s.cpu.cpsr & PSR_F)) {   // an FIQ: the core's exception entry, F set too
-				bool const thumb = m->s.cpu.cpsr & PSR_T;
-				gparm_stepException(m, MODE_FIQ, 0x1C, m->s.cpu.r[15] - (thumb ? 2 : 4) + 4);
-				m->s.cpu.cpsr |= PSR_F;
-				m->s.cpu.irqMasked = true;
-			}
+			if (fiqLine(m) && !(m->s.cpu.cpsr & PSR_F)) fiqTake(m);
 			if (m->steps >= traceFrom && m->steps < traceTo) fprintf(stderr, "gp: t %llu %08x %08x r0 %08x r1 %08x r2 %08x r3 %08x sp %08x lr %08x\n", (unsigned long long) m->steps, m->s.cpu.r[15], m->s.cpu.cpsr, m->s.cpu.r[0], m->s.cpu.r[1], m->s.cpu.r[2], m->s.cpu.r[3], m->s.cpu.r[13], m->s.cpu.r[14]);
 			if (m->s.cpu.r[15] == stopAt && stops < 8) {
 				stops++;
