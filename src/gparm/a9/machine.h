@@ -19,6 +19,8 @@
 #define PLX_RAM GPARM_SDRAM
 #define PLX_JIT_PAGES GPARM_JIT_PAGES
 #define JIT_SETTING "GPARM_JIT"
+// Its RAM is at 0, and again with this bit of the address, over and over up to 0x10000000
+#define JIT_FLAT 0x20000000u
 // (with all of them held off by irqOff, one raised only makes a slower way of it)
 #define JIT_LINES { { offsetof(struct GpArm, s.irqLines), offsetof(struct GpArm, s.irqMask) }, { offsetof(struct GpArm, s.fiqLines), offsetof(struct GpArm, s.fiqMask) } }
 

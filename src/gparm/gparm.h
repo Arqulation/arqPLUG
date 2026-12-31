@@ -223,12 +223,12 @@ struct GpArm {
 	unsigned slice;
 	uintptr_t jitSite;
 	struct GpArmPages* pages;      // the ARM926's compiled code finds memory by
+	uint8_t* ram;                  // the SDRAM, to the ARM926's recompiler
 	struct GpArmJit* jit;          // the ARM926's recompiler, NULL without one
 	struct GpArmState s;
 	bool cortex;                   // a Cortex-M4, in place of the ARM926
 	uint8_t* sdram;
-	uint8_t* ram;                  // the same, to the ARM926's recompiler, and its pages with compiled code from them
-	uint8_t* codePages;
+	uint8_t* codePages;            // the pages of it with compiled code from them
 	uint8_t* spi;                  // the SPI flash, a copy the program can write
 	uint32_t spiSize;
 	const uint8_t* nand;

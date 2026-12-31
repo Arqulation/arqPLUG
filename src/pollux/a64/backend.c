@@ -230,8 +230,20 @@ static void backRegisters(struct Emitter* e) {
 static void emitMemRoutine(struct Emitter* e, const struct JitCore* jc, int kind, const uint64_t* literals) {
 	int const size = accessSize(kind);
 	bool const store = isStore(kind);
-	uint8_t* const other = findPage(e, size, store);
 	static const uint32_t ops[MEM_KINDS] = { L_LDR, L_LDRH, L_LDRB, L_LDRSB, L_LDRSH, L_STR, L_STRH, L_STRB };
+#ifdef JIT_FLAT
+	if (!store) {   // the RAM first, where it is without asking
+		aLogicImm(e, A_AND_IMM, 16, 0, ~JIT_FLAT);
+		aLdrX(e, 8, PLX_AT, offsetof(struct Plx, ram));
+		aLogicImm(e, A_ANDS_IMM, ZR, 16, 0xF0000000u | (uint32_t) (size - 1));
+		aLogicImm(e, A_AND_IMM, 17, 0, PLX_RAM - 1);
+		uint8_t* const elsewhere = aBcond(e, C_NE, NULL);
+		aLdst(e, ops[kind], 0, 8, 17, L_UXTW);
+		aRet(e);
+		patchHere(e, elsewhere);
+	}
+#endif
+	uint8_t* const other = findPage(e, size, store);
 	aLdst(e, ops[kind], store ? 1 : 0, 8, 0, L_UXTW);
 	aRet(e);
 	patchHere(e, other);
