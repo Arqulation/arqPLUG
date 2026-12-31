@@ -296,6 +296,9 @@ static bool irqLine(const struct W90* m) {
 	return m->s.irqLines & m->s.irqMask;
 }
 
+enum { W90_DECODED = 1 << 14 };
+static struct Inst decoded[W90_DECODED];   // instructions as last decoded, by address
+
 #define ARM_CTX struct W90*
 #define ARM_CPU_TYPE struct W90Cpu
 #define ARM_CPU(m) (&(m)->s.cpu)
@@ -313,6 +316,7 @@ static bool irqLine(const struct W90* m) {
 #define ARM_IRQ_TAKEN(m, pc) ((void) 0)
 #define ARM_STEP_HOOK(m) ((void) 0)
 #define ARM_STEP_TRAP(m, pc) ((void) 0)
+#define ARM_DECODED(m, address) (&decoded[(address) >> 1 & (W90_DECODED - 1)])
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "../../arqulators/cpu/arm/arm-psr.inc"
