@@ -69,6 +69,7 @@ static bool a9Read(struct GpArm* m, uint32_t a, uint32_t* v) {
 		if (!a9Settled(m)) return false;
 	} else if ((a & 0xFFFFFFE0) == 0xC0090000) {   // the clock on its own supply; on the older boards the motion sensor
 		if (m->oldNand) return false;
+	} else if ((a & 0xFFFFFE00) == 0xD0300000) {   // the DMA unit
 	} else if ((a & 0xFFFFFFE0) == 0xC00A0000) {   // the SD card controller, which a set without a card may keep asking for one
 		if (m->card) return false;
 	} else if (a >= 0xC0000100 || a < 0xC0000000 || !(a & 0x1C)) {   // (the ports, but for their pins)
@@ -90,6 +91,8 @@ static bool a9Write(struct GpArm* m, uint32_t a, uint32_t v, uint32_t size) {
 		if (!none && ((!(cpsr & PSR_I) && (!a9Settled(m) || (m->s.irqLines & ~mask))) || (!(cpsr & PSR_F) && (m->s.fiqLines & ~m->s.fiqMask & 0xF)))) return false;
 	} else if (a >= 0xC0090000 && a <= 0xC009000C) {
 		if (m->oldNand) return false;
+	} else if ((a & 0xFFFFFE00) == 0xD0300000) {   // (but not to start a copy)
+		if ((a & 0xFFFFFE3F) == 0xD0300000 && (v & 1)) return false;
 	} else if ((a & 0xFFFFFFE0) == 0xC00A0000) {
 		if (m->card) return false;
 	} else if (a >= 0xC0000100 || a < 0xC0000000 || !(a & 0x1C) || (m->pins && m->pins->chip == 5)) {   // (a touch panel's chip interrupts)
