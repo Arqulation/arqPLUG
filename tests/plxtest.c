@@ -186,6 +186,9 @@ static bool stepRuns(struct Plx* m, unsigned count) {
 		uint32_t const size = m->s.cpu.cpsr & PSR_T ? 2 : 4;
 		for (uint32_t k = 0; k < 2; ++k) {
 			uint32_t at = (m->s.cpu.r[15] + k * size - size) & ~(size - 1);
+			if (at >> 30 && at >> 17 != 0xC0000000 >> 17) {   // (code from the flash's port: it moves on with every look at what comes next)
+				return false;
+			}
 			if (m->s.control & 1 && at >= READ_ONLY && at < NOTHING) {   // (the first MB again)
 				at &= 0xFFFFF;
 			}
