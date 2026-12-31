@@ -102,7 +102,7 @@ bool plxJitSystemStep(struct GpArm* m, uint32_t address) {
 	if (in->address != address || in->opcode != opcode || in->thumb != thumb) plxDecode(in, address, opcode, thumb);
 	cpu->r[15] = address + 2 * width;
 	cpu->irqMasked = cpu->cpsr & PSR_I;
-	gparm_stepExecute(m, in);
+	if (!jitQuickMsr(cpu, in)) gparm_stepExecute(m, in);
 	return true;
 }
 

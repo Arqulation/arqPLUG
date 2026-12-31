@@ -811,7 +811,7 @@ bool plxJitSystemStep(struct Plx* m, uint32_t address) {
 	m->op = opcode;
 	cpu->r[15] = address + 2 * width;
 	cpu->irqMasked = cpu->cpsr & PSR_I;
-	plx_stepExecute(m, in);
+	if (!jitQuickMsr(cpu, in)) plx_stepExecute(m, in);
 	return true;
 }
 

@@ -194,6 +194,15 @@ uint8_t* plxJitProbe(struct Plx*, uint32_t address, uint32_t write);
 // when that isn't known, or in a loop that may be cut short because all it reads stays the same
 int32_t plxJitWhen(const struct Plx*);
 bool plxJitSystemStep(struct Plx*, uint32_t address);
+// Interrupts turned off or on, the mode staying as it is: all that most MSRs do, and done often enough to be worth a way of its own.
+// False, and nothing done, for the rest
+static inline bool jitQuickMsr(struct PlxCpu* cpu, const struct Inst* in) {
+	if (in->kind != I_MSR || in->spsr || in->fieldMask != 0xFF) return false;
+	uint32_t const value = in->op2.isImm ? in->op2.imm : cpu->r[in->op2.rm];
+	if ((value ^ cpu->cpsr) & 0x3F) return false;
+	cpu->cpsr = (cpu->cpsr & ~0xFFu) | (value & 0xFF);
+	return true;
+}
 // The same for compiled code to call, the instructions of the block up to it counted; returns the code to go on at, or NULL
 // when it is left to the interpreter
 const uint8_t* plxJitSystem(struct Plx*, uint32_t address, uint32_t count);
