@@ -159,9 +159,12 @@ static void begin(struct Plx* const* m, bool flush, uint32_t at, const uint8_t* 
 }
 
 // The first instructions of a program that come out otherwise, one by one as the interpreter goes through them
-static void narrow(struct Plx* const* m, uint32_t at, const uint8_t* code, const uint32_t* regs, uint32_t cpsr) {
+static void narrow(struct Plx* const* m, const struct PlxState* chip, uint32_t at, const uint8_t* code, const uint32_t* regs, uint32_t cpsr) {
 	unsigned count = 0;
 	do {
+		for (int w = 0; w < WAYS; ++w) {
+			m[w]->s = *chip;
+		}
 		begin(m, true, at, code, regs, cpsr);
 		++count;
 		for (int w = 0; w < WAYS; ++w) {
@@ -169,6 +172,7 @@ static void narrow(struct Plx* const* m, uint32_t at, const uint8_t* code, const
 		}
 	} while (count < 400 && same(m, 0, 0, false));
 	same(m, 0, (int) count, true);
+	m[0]->s = *chip;
 	begin(m, true, at, code, regs, cpsr);
 	for (unsigned i = 0; i < count; ++i) {
 		const struct PlxCpu* const cpu = &m[0]->s.cpu;
@@ -204,9 +208,22 @@ static bool stepRuns(struct Plx* m, unsigned count) {
 	return true;
 }
 
+// What is written to the flash is beside the state
+static void shareFlash(struct Plx* const* m) {
+	for (int w = 1; w < WAYS; ++w) {
+		*m[w]->flash = *m[0]->flash;
+		memcpy(m[w]->taken, m[0]->taken, sizeof m[w]->taken);
+		m[w]->nextPage = m[0]->nextPage;
+		m[w]->flashSeen = m[0]->flashSeen;
+		m[w]->powerOn = m[0]->powerOn;
+	}
+}
+
 // The others go on from where the interpreter is
 static void follow(struct Plx* const* m) {
+	shareFlash(m);
 	for (int w = 1; w < WAYS; ++w) {
+		plxLoading(m[w], m[0]->ram);
 		m[w]->s = m[0]->s;
 		memcpy(m[w]->ram, m[0]->ram, PLX_RAM);
 		plxLoaded(m[w]);
@@ -220,11 +237,12 @@ int main(int argc, char** argv) {
 	seed = argc > 2 ? (uint32_t) atoi(argv[2]) * 2654435761u | 1 : 1;
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	uint8_t* const nand = calloc(PLX_BLOCKS, PLX_BLOCK);
+	struct PlxState* const chip = malloc(sizeof *chip);   // as it was before the program
 	struct Plx* m[WAYS];
 	for (int w = 0; w < WAYS; ++w) {
 		setenv("PLX_JIT", ways[w], 1);
 		m[w] = malloc(sizeof(**m));
-		if (!nand || !m[w] || !plxInit(m[w], nand, (size_t) PLX_BLOCKS * PLX_BLOCK, NULL, 0)) {
+		if (!nand || !chip || !m[w] || !plxInit(m[w], nand, (size_t) PLX_BLOCKS * PLX_BLOCK, NULL, 0)) {
 			puts("no memory");
 			return 1;
 		}
@@ -270,6 +288,7 @@ int main(int argc, char** argv) {
 			regs[0] = ~0u;
 		}
 		uint32_t const cpsr = (any() & 0xf0000000u) | (p & 2 ? MODE_SYSTEM : MODE_USER) | PSR_I | PSR_F | (thumb ? PSR_T : 0);
+		*chip = m[0]->s;
 		begin(m, p % 4096 == 0, at, code, regs, cpsr);
 		for (int s = 0; s < 6; ++s) {
 			unsigned const count = 1 + below(60);
@@ -282,7 +301,7 @@ int main(int argc, char** argv) {
 				run(m[w], count);
 			}
 			if (!same(m, p, s, true)) {
-				narrow(m, at, code, regs, cpsr);
+				narrow(m, chip, at, code, regs, cpsr);
 				return 1;
 			}
 		}
@@ -292,6 +311,10 @@ int main(int argc, char** argv) {
 			printf("memory isn't the same with PLX_JIT=%s\n", ways[w]);
 			return 1;
 		}
+		if (memcmp(m[0]->flash, m[w]->flash, sizeof *m[0]->flash)) {
+			printf("the flash isn't the same with PLX_JIT=%s\n", ways[w]);
+			return 1;
+		}
 	}
 	printf("%d programs, all the same; %d of them left when they changed what was already fetched\n", programs, left);
 	for (int w = 0; w < WAYS; ++w) {
@@ -299,5 +322,6 @@ int main(int argc, char** argv) {
 		free(m[w]);
 	}
 	free(nand);
+	free(chip);
 	return 0;
 }
