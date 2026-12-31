@@ -337,6 +337,12 @@ static void dacFeed(struct GpArm* m, unsigned c) {
 // The SPI port's transmit data is at C0080008 and its receive data at C0080010: a channel that feeds
 // the one and a channel that drains the other run together, a byte at a time, as the port shifts.
 // A channel feeding the DAC runs as the DAC takes its samples; others are done at once.
+// Where n bytes are when all of them are in the SDRAM in one piece, else NULL
+static uint8_t* sdramPiece(struct GpArm* m, uint32_t a, uint64_t n) {
+	uint32_t const at = a & (GPARM_SDRAM - 1);
+	return GPARM_IN_SDRAM(a) && n && at + n <= GPARM_SDRAM ? m->sdram + at : NULL;
+}
+
 static void dmaStart(struct GpArm* m, unsigned ch) {
 	uint32_t* const st = regAt(m, 0xD03001FC);
 	uint32_t* const c = regAt(m, 0xD0300000 + ch * 0x40);
@@ -392,7 +398,16 @@ static void dmaStart(struct GpArm* m, unsigned ch) {
 		unsigned const size = 1u << ((ctrl >> 12 & 3) < 3 ? (ctrl >> 12 & 3) : 2);
 		int const srcStep = (ctrl & 0x80) ? 0 : (ctrl & 0x20) ? -(int) size : (int) size;
 		int const dstStep = (ctrl & 0x40) ? 0 : (ctrl & 0x10) ? -(int) size : (int) size;
-		for (uint32_t i = 0; i < count; i++) {
+		uint64_t const bytes = (uint64_t) count * size;
+		bool const onward = srcStep > 0 && dstStep > 0 && !((src | dst) & (size - 1));
+		uint8_t const* const from = onward ? sdramPiece(m, src, bytes) : NULL;
+		uint8_t* const to = onward ? sdramPiece(m, dst, bytes) : NULL;
+		bool const whole = from && to && (from + bytes <= to || to + bytes <= from);
+		if (whole) {
+			memcpy(to, from, bytes);
+			gpArmWrote(m, dst, (uint32_t) bytes);
+		}
+		for (uint32_t i = 0; i < count && !whole; i++) {
 			busWrite(m, dst, busRead(m, src, (int) size), (int) size);
 			src += (uint32_t) srcStep;
 			dst += (uint32_t) dstStep;
@@ -1028,7 +1043,17 @@ static void ioWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	if (m->cortex && a == 0xC005000C && (v & 1)) cmClockPut(m, *regAt(m, 0xC0050004) & 0xFF, (uint8_t) *regAt(m, 0xC0050008));
 	if (a == 0xD0900000 && (v & 1) && m->nand) {   // NAND DMA: the length's bytes from the chip into memory, or with bit 1 back
 		uint32_t const to = *regAt(m, 0xD0900004), n = *regAt(m, 0xD0900008) & 0xFFFF;
-		for (uint32_t i = 0; i < n; i++) {
+		uint8_t* const whole = !(v & 2) && m->s.nandMode == 2 ? sdramPiece(m, to, n) : NULL;
+		if (whole) {   // a page's bytes, and nothing past its end
+			uint8_t const* const page = nandPageRead(m, m->s.nandRow);
+			uint32_t const col = m->s.nandCol, end = m->nandPage + m->nandSpare;
+			uint32_t const there = !page || col >= end ? 0 : n < end - col ? n : end - col;
+			if (there) memcpy(whole, page + col, there);
+			memset(whole + there, 0xFF, n - there);
+			m->s.nandCol += n;
+			gpArmWrote(m, to, n);
+		}
+		for (uint32_t i = 0; i < n && !whole; i++) {
 			if (v & 2) nandPut(m, (uint8_t) busRead(m, to + i, 1));
 			else busWrite(m, to + i, nandByte(m), 1);
 		}
