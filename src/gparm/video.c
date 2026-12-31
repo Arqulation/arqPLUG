@@ -1111,7 +1111,14 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 		uint8_t const* const wide = outW == w || (ppu && yuvBuffer(m)) ? NULL : wholeRow(m, row, w * 2);
 		if (wide) {
 			uint16_t made[640];
-			for (unsigned x = 0; x < outW; x++) memcpy(&made[x], wide + 2 * column[x], 2);
+			unsigned x = 0;
+			for (; x + 4 <= outW; x += 4) {   // (four on their way at once)
+				uint16_t four[4];
+				memcpy(&four[0], wide + 2 * column[x], 2), memcpy(&four[1], wide + 2 * column[x + 1], 2);
+				memcpy(&four[2], wide + 2 * column[x + 2], 2), memcpy(&four[3], wide + 2 * column[x + 3], 2);
+				memcpy(made + x, four, 8);
+			}
+			for (; x < outW; x++) memcpy(&made[x], wide + 2 * column[x], 2);
 			fadedRow(m, picture + y * outW, (uint8_t const*) made, outW);
 			continue;
 		}
