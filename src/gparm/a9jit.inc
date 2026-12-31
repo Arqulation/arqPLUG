@@ -48,20 +48,49 @@ static bool a9Timer(const struct GpArm* m, unsigned t, uint32_t* v) {
 	return true;
 }
 
-// The registers a read of which changes nothing, and that stay as they are till the clocks are moved on. (The interrupts raised
-// don't: a timer's comes back then, if the program cleared it with the timer's own flag still set)
+// The interrupts raised are what they will be once the clocks are moved on. They aren't when the program has let go of a timer's
+// and another timer with the same one, or the timer's own flag, has it raised: that comes back then
+static bool a9Settled(const struct GpArm* m) {
+	uint32_t lines = m->s.irqLines;
+	for (unsigned t = 0; t < 6; t++) {
+		uint32_t const c = m->s.timerControl[t], bit = timerIrq[t] ? 1u << (32 - timerIrq[t]) : 0;
+		if (c & 0x2000) lines = (c & 0xC000) == 0xC000 ? lines | bit : lines & ~bit;
+	}
+	return lines == m->s.irqLines;
+}
+
+// The registers a read of which changes nothing, and that stay as they are till the clocks are moved on
 static bool a9Read(struct GpArm* m, uint32_t a, uint32_t* v) {
 	if ((a & 0xFFFFFF1F) == 0xC0020010 && a < 0xC00200C0) return a9Timer(m, a >> 5 & 7, v);
 	uint32_t const off = a & 0x7FFC;
-	if ((a & 0xFFFF8000) != 0xD0500000 || off == 0x0E0 || (off >= 0x320 && off <= 0x330)) return false;
+	if ((a & 0xFFFF8000) == 0xD0500000) {
+		if (off == 0x0E0 || (off >= 0x320 && off <= 0x330)) return false;
+	} else if (a == 0xD0100028) {
+		if (!a9Settled(m)) return false;
+	} else if ((a & 0xFFFFFFE0) == 0xC0090000) {   // the clock on its own supply; on the older boards the motion sensor
+		if (m->oldNand) return false;
+	} else if (a >= 0xC0000100 || a < 0xC0000000 || !(a & 0x1C)) {   // (the ports, but for their pins)
+		if (a != 0xD0100030 && a != 0xD0100038 && !(a >= 0xC0020000 && a < 0xC00200C0) && !(a >= 0xC0030000 && a <= 0xC0030008) && !(a >= 0xC0040050 && a <= 0xC0040058)) return false;
+	}
 	*v = ioRead(m, a, 4);
 	return true;
 }
 
-// The picture unit's, but for those that raise or clear interrupts, copy or draw
+// Those a write to which neither copies nor draws, and brings nothing nearer that the clocks do. One that lets an interrupt
+// through is the interpreter's: it is taken right after it
 static bool a9Write(struct GpArm* m, uint32_t a, uint32_t v, uint32_t size) {
 	uint32_t const off = a & 0x7FFC;
-	if ((a & 0xFFFF8000) != 0xD0500000 || off == 0x188 || off == 0x18C || off == 0x1C8 || off == 0x1F0) return false;
+	if ((a & 0xFFFF8000) == 0xD0500000) {
+		if (off == 0x188 || off == 0x18C || off == 0x1C8 || off == 0x1F0) return false;
+	} else if (a == 0xD0100030 || a == 0xD0100038) {
+		uint32_t const cpsr = m->s.cpu.cpsr, mask = a == 0xD0100030 ? v : m->s.irqMask;
+		bool const none = a == 0xD0100038 ? v & 1 : m->s.irqOff;
+		if (!none && ((!(cpsr & PSR_I) && (!a9Settled(m) || (m->s.irqLines & ~mask))) || (!(cpsr & PSR_F) && (m->s.fiqLines & ~m->s.fiqMask & 0xF)))) return false;
+	} else if (a >= 0xC0090000 && a <= 0xC009000C) {
+		if (m->oldNand) return false;
+	} else if (a >= 0xC0000100 || a < 0xC0000000 || !(a & 0x1C) || (m->pins && m->pins->chip == 5)) {   // (a touch panel's chip interrupts)
+		return false;
+	}
 	ioWrite(m, a, v, (int) size);
 	return true;
 }
