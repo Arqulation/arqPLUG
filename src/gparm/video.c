@@ -488,6 +488,45 @@ static inline __attribute__((always_inline)) void directRow(struct GpArm* m, uns
 	}
 }
 
+// directRow's 16-bit pixels that are a colour's number and how much of it, or RGB565, all of them on the line and in one piece
+static bool halfRow(struct GpArm* m, unsigned from, unsigned w, uint32_t row, bool flipX, unsigned format, unsigned base) {
+	if ((format != SPRITE_BLEND && format != SPRITE_RGB565) || (w & 3) || from + w > m->lineWidth || from + w > 0x400) return false;
+	uint8_t const* p = rowBytes(m, row, w * 2);
+	if (!p) return false;
+	int const step = flipX ? -1 : 1;
+	uint16_t* to = m->line + from + (flipX ? w - 1 : 0);
+	uint32_t const clear = reg(m, 0x1F4), without = clear & 0x1000000 ? clear & 0xFFFF : ~0u;
+	for (unsigned i = 0; i < w; i += 4, p += 8, to += 4 * step) {
+		// (four with nothing of them to see are common)
+		if (format == SPRITE_BLEND && !((p[1] | p[3] | p[5] | p[7]) & 0x3F)) continue;
+		for (int k = 0; k < 4; k++) {
+			unsigned const pixel = p[2 * k] | (unsigned) p[2 * k + 1] << 8;
+			uint16_t* const at = to + k * step;
+			if (format == SPRITE_RGB565) {
+				if (pixel != without) *at = (uint16_t) ((pixel >> 1 & 0x7FE0) | (pixel & 0x1F));
+				continue;
+			}
+			uint16_t const rgb = colour(m, (base + (pixel & 0xFF)) & 0x7FF);
+			unsigned const level = ((pixel >> 8 & 0x3F) + 1) / 2;
+			if (rgb & 0x8000 || !level) continue;
+			*at = level == 32 ? rgb : rgbMix((*at & 0x8000) ? 0 : *at, rgb, level);
+		}
+	}
+	return true;
+}
+
+// A row of a sprite in 16 or 32 bits
+static void directSprite(struct GpArm* m, unsigned x, unsigned w, uint32_t from, bool flipX, unsigned format, unsigned base, bool blend, unsigned level) {
+	if (((format == SPRITE_YUYV && !blend) || format == SPRITE_ARGB32) && !flipX && quickRow(m, x & 0x3FF, w, from, format)) return;
+	if (halfRow(m, x & 0x3FF, w, from, flipX, format, base)) return;
+	switch (format) {   // (each a loop of its own)
+#define ROW(format) case format: directRow(m, x, w, from, flipX, format, base, blend, level); break;
+	ROW(SPRITE_RGBA) ROW(SPRITE_RGB565) ROW(SPRITE_BLEND) ROW(SPRITE_RGB555) ROW(SPRITE_ARGB32) ROW(SPRITE_YUYV)
+#undef ROW
+	default: break;
+	}
+}
+
 static int sext10(unsigned v) {
 	return (int) (v & 0x3FF) - (int) ((v & 0x200) << 1);
 }
@@ -532,21 +571,24 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 		bottom = py[i] > bottom ? py[i] : bottom;
 	}
 	if ((int) line < top || (int) line > bottom) return;
-	if (!format && px[0] == px[3] && px[1] == px[2] && py[0] == py[1] && py[2] == py[3] && px[1] > px[0] && py[3] > py[0]) {
+	if (px[0] == px[3] && px[1] == px[2] && py[0] == py[1] && py[2] == py[3] && px[1] > px[0] && py[3] > py[0]) {
 		// Upright, as most are: what's below comes to a row of the picture and, from one pixel to the next, the same step along it
 		unsigned const across = (unsigned) (px[1] - px[0]) + 1, down = (unsigned) (py[3] - py[0]) + 1;
 		unsigned const ty = (2 * (line - (unsigned) py[0]) + 1) * h / (2 * down);
 		uint32_t const row = at + bytesPerRow * ((attr & 8) ? h - 1 - ty : ty);
 		if (across == w && left >= 0 && right < (int) m->lineWidth) {
-			strip(m, left, w, row, bpp, attr & 4, base, attr & 0x4000, level, 0x3FF);
+			if (format) directSprite(m, (unsigned) left, w, row, attr & 4, format, base, attr & 0x4000, level);
+			else strip(m, left, w, row, bpp, attr & 4, base, attr & 0x4000, level, 0x3FF);
 			return;
 		}
 		int const first = left < 0 ? 0 : left;
 		unsigned tx = (2 * (unsigned) (first - left) + 1) * w / (2 * across), part = (2 * (unsigned) (first - left) + 1) * w % (2 * across);
 		for (int x = first; x <= right && x < (int) m->lineWidth; x++) {
-			uint16_t const rgb = colour(m, (base + pixelAt(m, row, bpp, (attr & 4) ? w - 1 - tx : tx)) & 0x7FF);
+			unsigned const in = (attr & 4) ? w - 1 - tx : tx;
 			uint16_t* const to = &m->line[x];
-			if (!(rgb & 0x8000)) *to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
+			uint16_t const rgb = format ? 0x8000 : colour(m, (base + pixelAt(m, row, bpp, in)) & 0x7FF);
+			if (format) directPixel(m, to, row, in, format, base, attr & 0x4000, level);
+			else if (!(rgb & 0x8000)) *to = (attr & 0x4000) && !(*to & 0x8000) ? rgbMix(*to, rgb, level) : rgb;
 			for (part += 2 * w; part >= 2 * across; part -= 2 * across) tx++;
 		}
 		return;
@@ -748,13 +790,7 @@ static void drawSprites(struct GpArm* m, unsigned line, unsigned depth) {
 			strip(m, (int) ((unsigned) s->x & wrap), w, from, s->bpp, attr & 4, s->base, blend, s->level, wrap);
 			continue;
 		}
-		if (((s->format == SPRITE_YUYV && !blend) || s->format == SPRITE_ARGB32) && !(attr & 4) && quickRow(m, (unsigned) s->x & wrap, w, from, s->format)) continue;
-		switch (s->format) {   // (each a loop of its own)
-#define ROW(format) case format: directRow(m, (unsigned) s->x, w, from, attr & 4, format, s->base, blend, s->level); break;
-		ROW(SPRITE_RGBA) ROW(SPRITE_RGB565) ROW(SPRITE_BLEND) ROW(SPRITE_RGB555) ROW(SPRITE_ARGB32) ROW(SPRITE_YUYV)
-#undef ROW
-		default: break;
-		}
+		directSprite(m, (unsigned) s->x, w, from, attr & 4, s->format, s->base, blend, s->level);
 	}
 }
 
