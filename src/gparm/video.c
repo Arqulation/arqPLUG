@@ -190,12 +190,44 @@ static inline uint32_t readYuv(const struct GpArm* m, uint32_t row, unsigned x, 
 	return yuvColour(p[order[x & 1]], (int) (p[order[2]] ^ sign) - 128, (int) (p[order[3]] ^ sign) - 128, fade);
 }
 
-// Pairs of them that are all in memory; a loop for each order of the bytes
-static inline __attribute__((always_inline)) void yuvRow(uint8_t const* restrict p, unsigned pairs, unsigned sign, int fade, uint32_t* restrict to, unsigned y0, unsigned y1, unsigned atU, unsigned atV) {
-	for (unsigned i = 0; i < pairs; i++) {
-		int const u = (int) (p[4 * i + atU] ^ sign) - 128, v = (int) (p[4 * i + atV] ^ sign) - 128;
-		to[2 * i] = yuvColour(p[4 * i + y0], u, v, fade);
-		to[2 * i + 1] = yuvColour(p[4 * i + y1], u, v, fade);
+// Pairs of them that are all in memory, 32 at a time and in steps that each do one simple thing to all of them, for the
+// compiler to make vectors of
+enum { YUV_PAIRS = 32 };
+static inline __attribute__((always_inline)) void yuvShade(uint32_t* restrict to, uint8_t const* restrict y, int16_t const* restrict r, int16_t const* restrict g, int16_t const* restrict b, int16_t fade, unsigned first) {
+	uint8_t made[3][YUV_PAIRS];
+	int16_t const* const by[3] = { r, g, b };
+	for (unsigned c = 0; c < 3; c++) {
+		int16_t const* const add = by[c];
+		uint8_t* const out = made[c];
+		for (unsigned i = 0; i < YUV_PAIRS; i++) {
+			int16_t v = (int16_t) (y[i] + add[i]);
+			v = v > 255 ? 255 : v;
+			v = (int16_t) (v - fade);   // (below nothing is nothing, before the fade or after it)
+			out[i] = (uint8_t) (v < 0 ? 0 : v);
+		}
+	}
+	for (unsigned i = 0; i < YUV_PAIRS; i++) to[2 * i + first] = (uint32_t) made[0][i] << 16 | (uint32_t) made[1][i] << 8 | made[2][i];
+}
+
+static void yuvRow(uint8_t const* restrict p, unsigned pairs, unsigned sign, int fade, uint32_t* restrict to, uint8_t const* order) {
+	for (unsigned at = 0; at < pairs; at += YUV_PAIRS) {
+		unsigned const n = pairs - at < YUV_PAIRS ? pairs - at : YUV_PAIRS;
+		uint8_t in[4 * YUV_PAIRS] = { 0 }, by[4][YUV_PAIRS];
+		uint32_t out[2 * YUV_PAIRS];
+		memcpy(in, p + 4 * at, 4 * n);
+		for (unsigned i = 0; i < YUV_PAIRS; i++) by[0][i] = in[4 * i], by[1][i] = in[4 * i + 1], by[2][i] = in[4 * i + 2], by[3][i] = in[4 * i + 3];
+		uint8_t const* const us = by[order[2]];
+		uint8_t const* const vs = by[order[3]];
+		int16_t r[YUV_PAIRS], g[YUV_PAIRS], b[YUV_PAIRS];
+		for (unsigned i = 0; i < YUV_PAIRS; i++) {
+			int const u = (int) (us[i] ^ sign) - 128, v = (int) (vs[i] ^ sign) - 128;
+			r[i] = (int16_t) ((359 * v + 128) / 256);
+			g[i] = (int16_t) -((88 * u + 183 * v) / 256);
+			b[i] = (int16_t) ((454 * u + 128) / 256);
+		}
+		yuvShade(out, by[order[0]], r, g, b, (int16_t) fade, 0);
+		yuvShade(out, by[order[1]], r, g, b, (int16_t) fade, 1);
+		memcpy(to + 2 * at, out, 8 * n);
 	}
 }
 
@@ -205,12 +237,7 @@ static void readYuvRow(const struct GpArm* m, uint32_t row, unsigned w, int fade
 	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
 	uint8_t const* const whole = w & 1 ? NULL : wholeRow(m, row, w * 2);
 	if (whole) {
-		switch (reg(m, P_ENABLE) >> 20 & 3) {
-		case 0: yuvRow(whole, w / 2, sign, fade, to, 0, 2, 1, 3); break;
-		case 1: yuvRow(whole, w / 2, sign, fade, to, 1, 3, 0, 2); break;
-		case 2: yuvRow(whole, w / 2, sign, fade, to, 0, 2, 3, 1); break;
-		default: yuvRow(whole, w / 2, sign, fade, to, 1, 3, 2, 0); break;
-		}
+		yuvRow(whole, w / 2, sign, fade, to, order);
 		return;
 	}
 	for (unsigned x = 0; x < w; x += 2) {
@@ -843,31 +870,43 @@ static inline uint16_t rgb565(uint16_t c) {
 	return (uint16_t) (r << 11 | g << 6 | (g >> 4) << 5 | b);
 }
 
+// 32 pairs of the line's pixels in YUV, again in steps that each do one simple thing
+static void yuvOf(uint16_t const* restrict line, uint8_t* restrict to, uint8_t const* order, unsigned sign) {
+	int16_t r[2][YUV_PAIRS], g[2][YUV_PAIRS], b[2][YUV_PAIRS];
+	uint8_t made[4][YUV_PAIRS];
+	for (unsigned k = 0; k < 2; k++) {
+		for (unsigned i = 0; i < YUV_PAIRS; i++) {   // (five bits to eight: times 255 over 31)
+			unsigned const c = line[2 * i + k];
+			r[k][i] = (int16_t) ((c >> 10 & 31) * 539087 >> 16);
+			g[k][i] = (int16_t) ((c >> 5 & 31) * 539087 >> 16);
+			b[k][i] = (int16_t) ((c & 31) * 539087 >> 16);
+		}
+		for (unsigned i = 0; i < YUV_PAIRS; i++) made[k][i] = (uint8_t) ((77 * r[k][i] + 150 * g[k][i] + 29 * b[k][i] + 128) >> 8);   // (255 at the most)
+	}
+	for (unsigned i = 0; i < YUV_PAIRS; i++) {
+		int const rr = r[0][i] + r[1][i], gg = g[0][i] + g[1][i], bb = b[0][i] + b[1][i];
+		int const u = (-43 * rr - 85 * gg + 128 * bb) / 512 + 128, v = (128 * rr - 107 * gg - 21 * bb) / 512 + 128;
+		made[2][i] = (uint8_t) ((u < 0 ? 0 : u > 255 ? 255 : u) ^ (int) sign);
+		made[3][i] = (uint8_t) ((v < 0 ? 0 : v > 255 ? 255 : v) ^ (int) sign);
+	}
+	uint8_t by[4][YUV_PAIRS];   // whose turn each byte is
+	for (unsigned i = 0; i < 4; i++) memcpy(by[order[i]], made[i], YUV_PAIRS);
+	for (unsigned i = 0; i < YUV_PAIRS; i++) to[4 * i] = by[0][i], to[4 * i + 1] = by[1][i], to[4 * i + 2] = by[2][i], to[4 * i + 3] = by[3][i];
+}
+
 static void writeYuvLine(struct GpArm* m, uint32_t at, unsigned w) {
 	uint8_t const* const order = yuvOrder[reg(m, P_ENABLE) >> 20 & 3];
 	unsigned const sign = (reg(m, P_ENABLE) >> 22 & 1) * 0x80;
 	uint8_t* const p = (uint8_t*) (uintptr_t) rowBytes(m, at, w * 2);
-	uint8_t made[4][GPARM_LINE_MAX / 2 + 1];
-	uint16_t const* const line = m->line;
 	unsigned const pairs = w / 2;
-	for (unsigned i = 0; i < pairs; i++) {
-		int const a = line[2 * i], b = line[2 * i + 1];
-		// (five bits to eight: times 255 over 31)
-		int const r0 = (a >> 10 & 31) * 539087 >> 16, g0 = (a >> 5 & 31) * 539087 >> 16, b0 = (a & 31) * 539087 >> 16;
-		int const r1 = (b >> 10 & 31) * 539087 >> 16, g1 = (b >> 5 & 31) * 539087 >> 16, b1 = (b & 31) * 539087 >> 16;
-		int const r = r0 + r1, g = g0 + g1, l = b0 + b1;
-		int const u = (-43 * r - 85 * g + 128 * l) / 512 + 128, v = (128 * r - 107 * g - 21 * l) / 512 + 128;
-		made[0][i] = (uint8_t) ((77 * r0 + 150 * g0 + 29 * b0 + 128) >> 8);   // (255 at the most)
-		made[1][i] = (uint8_t) ((77 * r1 + 150 * g1 + 29 * b1 + 128) >> 8);
-		made[2][i] = (uint8_t) ((u < 0 ? 0 : u > 255 ? 255 : u) ^ (int) sign);
-		made[3][i] = (uint8_t) ((v < 0 ? 0 : v > 255 ? 255 : v) ^ (int) sign);
-	}
-	uint8_t const* by[4];   // whose turn each byte is
-	for (unsigned i = 0; i < 4; i++) by[order[i]] = made[i];
-	if (p) {
-		for (unsigned i = 0; i < pairs; i++) p[4 * i] = by[0][i], p[4 * i + 1] = by[1][i], p[4 * i + 2] = by[2][i], p[4 * i + 3] = by[3][i];
-	} else {
-		for (unsigned i = 0; i < 4 * pairs; i++) m->sdram[(at + i) & (GPARM_SDRAM - 1)] = by[i & 3][i >> 2];
+	for (unsigned i = 0; i < pairs; i += YUV_PAIRS) {
+		unsigned const n = pairs - i < YUV_PAIRS ? pairs - i : YUV_PAIRS;
+		uint16_t in[2 * YUV_PAIRS] = { 0 };
+		uint8_t out[4 * YUV_PAIRS];
+		memcpy(in, m->line + 2 * i, 4 * n);
+		yuvOf(in, out, order, sign);
+		if (p) memcpy(p + 4 * i, out, 4 * n);
+		else for (unsigned k = 0; k < 4 * n; k++) m->sdram[(at + 4 * i + k) & (GPARM_SDRAM - 1)] = out[k];
 	}
 }
 
