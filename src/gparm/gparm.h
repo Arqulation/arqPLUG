@@ -219,6 +219,7 @@ struct GpArm {
 	// them, and the frame's part they are in (of 32); and where compiled code left to the interpreter. (First, where compiled code
 	// can reach them)
 	int32_t left, ahead;
+	bool caughtUp;                 // the clocks were, in the instruction that ran last
 	unsigned slice;
 	uintptr_t jitSite;
 	struct GpArmPages* pages;      // the ARM926's compiled code finds memory by

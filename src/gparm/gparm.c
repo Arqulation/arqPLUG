@@ -1584,6 +1584,7 @@ static void cmCatchUp(struct GpArm* m) {
 	if (whole) passed(m, (unsigned) whole);
 	m->ahead = 32;
 	m->left = 32 - (done - whole * 32);
+	m->caughtUp = true;
 }
 
 // An FIQ: the core's exception entry, F set too
@@ -1622,7 +1623,14 @@ static void armFrame(struct GpArm* m) {
 			}
 			wait--;
 			m->left--;
+			m->caughtUp = false;
 			gparm_stepInstruction(m);
+			if (m->caughtUp) {   // (not only to the end of this part: what it did is done, so what comes next is known)
+				int32_t const part = m->ahead - m->left;
+				m->ahead = (int32_t) cmQuiet(m) * 32;
+				m->left = m->ahead - part;
+				wait = 0;
+			}
 		}
 		int32_t const all = m->ahead, done = all - m->left;
 		m->ahead = 0;
