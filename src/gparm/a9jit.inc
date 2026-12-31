@@ -36,8 +36,7 @@ uint8_t* plxWholePage(struct GpArm* m, uint32_t va, bool write, bool privileged)
 	return GPARM_IN_SDRAM(va) ? m->ram + (va & (GPARM_SDRAM - 1) & ~0xFFFu) : NULL;
 }
 
-// A timer's count as it is at this instruction: the clocks are behind by the whole parts of the frame since then, in which it
-// doesn't overflow (cmQuiet)
+// A timer's count as it is at this instruction: the clocks are behind by the whole parts of the frame since then
 static bool a9Timer(const struct GpArm* m, unsigned t, uint32_t* v) {
 	int32_t const left = plxJitWhen(m);
 	if (left <= 0) return false;
@@ -45,6 +44,7 @@ static bool a9Timer(const struct GpArm* m, unsigned t, uint32_t* v) {
 	*v = m->s.timerCount[t];
 	if (!(c & 0x2000)) return true;
 	*v += (c & 15) < 2 ? (part + cycles) / (c & 1 ? 256 : 2) : (part + cycles * timerRate(c)) / 96000000;
+	if (*v > 0xFFFF) *v = m->s.timerPreload[t] + (*v - 0x10000) % (0x10000 - m->s.timerPreload[t]);
 	return true;
 }
 

@@ -1567,6 +1567,8 @@ static uint32_t cmQuiet(const struct GpArm* m) {
 	for (unsigned t = 0; t < 6; t++) {
 		uint32_t const c = s->timerControl[t], room = 0x10000 - s->timerCount[t];
 		if (!(c & 0x2000)) continue;
+		// (one with its flag up already and no interrupt goes round unnoticed; timer E is the DAC's clock)
+		if (t != 4 && (c & 0xC000) == 0x8000) continue;
 		if ((c & 15) < 2) {
 			n = sooner(n, (uint64_t) room * (c & 1 ? 256 : 2) - s->timerPart[t]);
 		} else if (timerRate(c)) {
