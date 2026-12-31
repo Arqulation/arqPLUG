@@ -35,7 +35,9 @@ A unit with a keyboard or keypad of its own takes the computer's keyboard. With 
 the picture (On-Screen Keyboard, under Input, on by default). Each stick moves over half of it and L2 and R2 type, or
 use the D-pad and A. Y holds a key down, X deletes and Start enters. Without sticks, set Two-Thumb Typing to Buttons: the
 D-pad moves over the left half, A, B, X and Y over the right, and L and R type. On a touch screen, touch the keys. The
-unit gets nothing from the controller while the keyboard is open.
+unit gets nothing from the controller while the keyboard is open. Keyboard Opacity sets how much of the picture the keys
+hide (10% to 100%, 50% at first), and Keyboard Position puts the keyboard at the bottom (at first) or the top. R3, or the
+arrow in its corner, moves it to the other end. Keyboard Typing Buttons picks which buttons type: L and R, or L2 and R2.
 
 ## Games
 

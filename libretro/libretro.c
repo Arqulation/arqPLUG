@@ -10,6 +10,7 @@
 #include "typing.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // The libretro core: a set's archive (.zip or .7z, by MAME's name or by its files), the family and board
@@ -39,6 +40,17 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"How two thumbs type on the on-screen keyboard. Buttons, for a controller without sticks: the D-pad moves over the "
 		"left half and A, B, X and Y over the right, and L and R type.",
 		NULL, "input", { { "sticks", "Sticks" }, { "buttons", "Buttons" }, { NULL, NULL } }, "sticks" },
+	{ "arq_plug_osk_type", "Keyboard Typing Buttons", NULL,
+		"Which buttons press the highlighted keys of the on-screen keyboard. Auto: L2 and R2 with sticks, L and R with "
+		"Two-Thumb Typing on Buttons. The other two take over what these did.",
+		NULL, "input", { { "auto", "Auto" }, { "l_r", "L and R" }, { "l2_r2", "L2 and R2" }, { NULL, NULL } }, "auto" },
+	{ "arq_plug_osk_opacity", "Keyboard Opacity", NULL,
+		"How much of the picture the on-screen keyboard's keys hide. 100%: nothing shows through them.",
+		NULL, "input", { OSK_OPACITY_VALUES, { NULL, NULL } }, "50" },
+	{ "arq_plug_osk_place", "Keyboard Position", NULL,
+		"Where the on-screen keyboard is over the picture. R3, or a touch on the arrow in its corner, moves it to the other "
+		"end until the game is closed.",
+		NULL, "input", { { "bottom", "Bottom" }, { "top", "Top" }, { NULL, NULL } }, "bottom" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
@@ -240,6 +252,12 @@ static bool typingShown;   // the on-screen keyboard is there to be opened
 static void useTyping(void) {
 	bool const wanted = loaded && plug.keyboard && !optionIs(environ_cb, "arq_plug_osk", "disabled");
 	oskPadThumbs(optionIs(environ_cb, "arq_plug_osk_thumbs", "buttons"));
+	oskTypeWith(optionIs(environ_cb, "arq_plug_osk_type", "l_r")     ? OSK_TYPE_L_R
+	            : optionIs(environ_cb, "arq_plug_osk_type", "l2_r2") ? OSK_TYPE_L2_R2
+	                                                                 : OSK_TYPE_AUTO);
+	char const* const opacity = optionValue(environ_cb, "arq_plug_osk_opacity");
+	oskOpacity(opacity ? (unsigned) atoi(opacity) : 50);
+	oskAtTop(optionIs(environ_cb, "arq_plug_osk_place", "top"));
 	oskSquarePixels(loaded && plug.gparm);   // (their panels', at any size)
 	if (wanted != typingShown) {
 		typingShown = wanted;
