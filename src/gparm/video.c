@@ -1033,6 +1033,9 @@ static void fadedRow(const struct GpArm* m, uint32_t* restrict to, uint8_t const
 
 // The picture the TV shows, at most 640 by 480 (wider or taller pictures are sampled down to it)
 void gpArmPicture(struct GpArm* m, uint32_t* picture) {
+	struct GpArmShown* const shown = m->shown;
+	bool const same = shown->picture == picture;
+	shown->picture = NULL;
 	if (gpArmPanelShown(m)) {
 		struct GpArmPanel const* const p = &m->s.panel;
 		m->width = p->shownW;
@@ -1097,8 +1100,22 @@ void gpArmPicture(struct GpArm* m, uint32_t* picture) {
 	uint32_t const from = tv ? reg(m, P_FBI) : reg(m, P_TFT_FBI);
 	uint16_t column[640];   // where each pixel shown is in a wider row
 	for (unsigned x = 0; x < outW; x++) column[x] = (uint16_t) (x * w / outW);
+	// (pairs of YUV pixels are only a row's own bytes if its pixels are even and it starts on a pair)
+	bool const keep = !m->turned && w <= GPARM_LINE_MAX && !(w & 1) && !(from & 3);
+	uint32_t const enable = reg(m, P_ENABLE), fade = reg(m, P_FADE) & 0xFF;
+	bool const still = keep && same && shown->enable == enable && shown->fade == fade && shown->w == w && shown->h == h && shown->ppu == ppu;
+	if (keep) {
+		shown->picture = picture;
+		shown->enable = enable, shown->fade = fade, shown->w = w, shown->h = h, shown->ppu = ppu;
+	}
 	for (unsigned y = 0; y < outH; y++) {
 		uint32_t const row = from + (y * h / outH) * w * 2;
+		if (keep) {
+			uint8_t const* const bytes = wholeRow(m, row, w * 2);
+			if (!bytes) shown->picture = NULL;   // (the next picture is made whole)
+			else if (still && !memcmp(shown->rows[y], bytes, w * 2)) continue;
+			else memcpy(shown->rows[y], bytes, w * 2);
+		}
 		if (ppu && outW == w && yuvBuffer(m)) {
 			readYuvRow(m, row, w, (int) (reg(m, P_FADE) & 0xFF), picture + y * outW);
 			continue;

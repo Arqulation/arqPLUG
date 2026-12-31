@@ -194,6 +194,15 @@ struct GpArmState {
 	uint32_t powerKey;             // the frames the power key that switched the unit on is still held
 };
 
+// The bytes each row of the picture was made from, and how: a row whose bytes are still the same is left as it is
+struct GpArmShown {
+	uint32_t const* picture;       // the picture it's about, NULL if what's there is something else
+	uint32_t enable, fade;
+	unsigned w, h;
+	bool ppu;
+	uint8_t rows[480][2 * GPARM_LINE_MAX];
+};
+
 // A sprite as the registers have it, for one picture (video.c)
 struct GpArmSprite {
 	uint32_t at;                   // its pixels
@@ -277,6 +286,7 @@ struct GpArm {
 	uint8_t* code;                 // where the later chip's program was last fetched from, and its page (addresses' upper 20 bits)
 	uint32_t codePage;
 	struct CmJit* cmJit;            // the Cortex-M4's recompiler, NULL without one
+	struct GpArmShown* shown;      // what the picture was last made from
 	uint8_t* codeLines;            // for each 256 bytes of memory (SDRAM, then the chip's own) whether there is compiled code from it
 };
 enum { GPARM_CODE_LINES = (GPARM_SDRAM + GPARM_IRAM) >> 8 };

@@ -1292,6 +1292,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->camera = camera;
 	if (card && !(m->card = calloc(1, sizeof *m->card))) return false;
 	m->turnLeft = turnLeft;
+	if (!(m->shown = calloc(1, sizeof *m->shown))) return false;
 	if ((onItsSide || turnLeft) && !(m->turned = malloc(PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT * sizeof *m->turned))) return false;
 	m->busData = busTurned ? 4 : 2;
 	m->busClock = busTurned ? 2 : 4;
@@ -1346,6 +1347,8 @@ void gpArmFree(struct GpArm* m) {
 	free(m->ecc);
 	free(m->card);
 	free(m->turned);
+	free(m->shown);
+	m->shown = NULL;
 	m->turned = NULL;
 	m->card = NULL;
 	m->nandPool = NULL;
@@ -1356,6 +1359,7 @@ void gpArmFree(struct GpArm* m) {
 // The boot ROM's work, as the boot code finds it: an SPI flash's program, after its 128-byte header,
 // in SDRAM at 0, and the CPU in supervisor mode at 0
 void gpArmReset(struct GpArm* m) {
+	m->shown->picture = NULL;
 	cmJitFlush(m);
 	a9Flush(m);
 	memset(&m->s, 0, sizeof m->s);
