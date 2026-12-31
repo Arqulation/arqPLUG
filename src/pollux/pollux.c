@@ -981,9 +981,10 @@ bool plxInit(struct Plx* m, uint8_t const* nand, size_t nandSize, uint8_t const*
 	return true;
 }
 
+void plxLoading(struct Plx* m, uint8_t const* ram) { plxJitLoading(m, ram); }
+
 void plxLoaded(struct Plx* m) {
 	m->flashSeen = m->powerOn = false;
-	plxJitFlush(m);
 	tlbClear(m);
 	plxJitSpace(m, m->s.ttb & ~0x3FFFu);
 	for (unsigned c = 0; c < 8; c++) {   // a crafted state's queue brought into range

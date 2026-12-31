@@ -165,6 +165,10 @@ There's no documentation for the chip here: all of this is from the two programs
 - The programs never wait for an interrupt: both run all 1.6 million instructions of every frame, so the CPU is most of the
   work. It has a recompiler on 64-bit ARM and x86-64 (`cmjit.c`); other hosts interpret. `GPARM_JIT=0` turns it off, and
   `GPARM_JITLOG=1` lists what it leaves to the interpreter, by the instructions' first halfword.
+- The ARM926's recompiler and block interpreter are the Pollux's (`src/pollux/jit.c` and its backends), compiled a second time
+  for this machine (`src/gparm/a9/machine.h` has the names, `a9jit.inc` what they ask of it). Every register of the chip is left
+  to the interpreter, which brings the clocks up to that instruction first. `GPARM_JIT=0` is the block interpreter here and
+  `GPARM_JIT=step` the plain one: all three give the same pictures and sound.
 - The CPU runs up to the next thing that can happen: a sound sample, a timer, the picture's end (`cmQuiet`). The other
   counters catch up before each device access (`cmCatchUp`), so results are as if everything went 32 instructions at a time.
 - Anything else that writes SDRAM has to say so (`gpArmWrote`), or compiled code from there would be out of date.

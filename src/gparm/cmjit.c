@@ -467,7 +467,7 @@ bool cmJitCreate(struct GpArm* m) {
 	const char* const env = getenv("GPARM_JIT");
 	if (env && !atoi(env)) return false;
 	struct CmJit* const j = calloc(1, sizeof *j);
-	m->jit = j;
+	m->cmJit = j;
 	m->codeLines = calloc(CODE_LINES, 1);
 	if (!j || !m->codeLines) {
 		cmJitDestroy(m);
@@ -512,10 +512,10 @@ bool cmJitCreate(struct GpArm* m) {
 }
 
 void cmJitDestroy(struct GpArm* m) {
-	struct CmJit* const j = m->jit;
+	struct CmJit* const j = m->cmJit;
 	free(m->codeLines);
 	m->codeLines = NULL;
-	m->jit = NULL;
+	m->cmJit = NULL;
 	if (!j) return;
 	if (j->count) {
 		fprintf(stderr, "gp: entered %llu, blocks %u, code %u KB; to the interpreter:", (unsigned long long) j->entered, j->blockCount, (unsigned) ((j->codeNext - j->code) >> 10));
@@ -541,7 +541,7 @@ void cmJitDestroy(struct GpArm* m) {
 }
 
 void cmJitFlush(struct GpArm* m) {
-	struct CmJit* const j = m->jit;
+	struct CmJit* const j = m->cmJit;
 	if (!j) return;
 	j->blockCount = 0;
 	j->linksUsed = 0;
@@ -622,7 +622,7 @@ static struct Block* lookup(struct CmJit* j, uint32_t key) {
 }
 
 static bool addToLine(struct GpArm* m, uint32_t line, uint32_t index) {
-	struct LineBlocks* const l = &m->jit->lines[line];
+	struct LineBlocks* const l = &m->cmJit->lines[line];
 	if (l->count == l->capacity) {
 		uint32_t const capacity = l->capacity ? l->capacity * 2 : 8;
 		uint32_t* const list = realloc(l->list, capacity * sizeof *list);
@@ -636,7 +636,7 @@ static bool addToLine(struct GpArm* m, uint32_t line, uint32_t index) {
 }
 
 void cmJitWrote(struct GpArm* m, uint32_t offset, uint32_t size) {
-	struct CmJit* const j = m->jit;
+	struct CmJit* const j = m->cmJit;
 	for (uint32_t line = offset >> 8; line <= (offset + size - 1) >> 8 && line < CODE_LINES; line++) {
 		struct LineBlocks* const l = &j->lines[line];
 		for (uint32_t i = 0; i < l->count;) {
@@ -655,7 +655,7 @@ static bool full(const struct CmJit* j) {
 
 // NULL where code isn't in plain memory
 static struct Block* compile(struct GpArm* m, uint32_t address) {
-	struct CmJit* const j = m->jit;
+	struct CmJit* const j = m->cmJit;
 	const uint8_t* const host = gpArmMemory(m, address);
 	if (!host || (address & 1)) return NULL;
 	if (full(j)) cmJitFlush(m);
@@ -721,7 +721,7 @@ static struct Block* compile(struct GpArm* m, uint32_t address) {
 }
 
 bool cmJitRun(struct GpArm* m) {
-	struct CmJit* const j = m->jit;
+	struct CmJit* const j = m->cmJit;
 	while (m->left > 0) {
 		uint32_t const key = m->s.cpu.r[15];
 		struct JitEntry* const fast = &j->entries[jitSlot(key)];
@@ -736,7 +736,7 @@ bool cmJitRun(struct GpArm* m) {
 		case EXIT_LOOK: break;
 		case EXIT_REST: return true;
 		default: {
-			const struct JitSite* const site = findSite(j, (uint32_t) (m->jitSite - j->code));
+			const struct JitSite* const site = findSite(j, (uint32_t) (m->jitSite - (uintptr_t) j->code));
 			m->s.cpu.r[15] = site->pc;
 			m->s.cm.it = site->it;
 			m->left -= site->before;

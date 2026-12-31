@@ -204,16 +204,30 @@ struct GpArmSprite {
 	bool tilted;                   // a 2.5D one
 };
 
+// Pages of memory as last used, by address: [privileged][writing]
+enum { GPARM_JIT_PAGES = 512 };
+struct GpArmPage {
+	uint64_t tag;
+	uint8_t* host;
+};
+struct GpArmPages {
+	struct GpArmPage page[2][2][GPARM_JIT_PAGES];
+};
+
 struct GpArm {
 	// As the Cortex-M4 runs: the instructions left till the next thing to happen, those since the clocks were last moved on with
 	// them, and the frame's part they are in (of 32); and where compiled code left to the interpreter. (First, where compiled code
 	// can reach them)
 	int32_t left, ahead;
 	unsigned slice;
-	uint8_t* jitSite;
+	uintptr_t jitSite;
+	struct GpArmPages* pages;      // the ARM926's compiled code finds memory by
+	struct GpArmJit* jit;          // the ARM926's recompiler, NULL without one
 	struct GpArmState s;
 	bool cortex;                   // a Cortex-M4, in place of the ARM926
 	uint8_t* sdram;
+	uint8_t* ram;                  // the same, to the ARM926's recompiler, and its pages with compiled code from them
+	uint8_t* codePages;
 	uint8_t* spi;                  // the SPI flash, a copy the program can write
 	uint32_t spiSize;
 	const uint8_t* nand;
@@ -259,7 +273,7 @@ struct GpArm {
 	unsigned spriteCount[4];
 	uint8_t* code;                 // where the later chip's program was last fetched from, and its page (addresses' upper 20 bits)
 	uint32_t codePage;
-	struct CmJit* jit;             // the Cortex-M4's recompiler, NULL without one
+	struct CmJit* cmJit;            // the Cortex-M4's recompiler, NULL without one
 	uint8_t* codeLines;            // for each 256 bytes of memory (SDRAM, then the chip's own) whether there is compiled code from it
 };
 enum { GPARM_CODE_LINES = (GPARM_SDRAM + GPARM_IRAM) >> 8 };
@@ -270,6 +284,7 @@ void gpArmFree(struct GpArm* m);
 void gpArmReset(struct GpArm* m);
 void gpArmButtons(struct GpArm* m, uint16_t buttons, const int16_t stick[2]);
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max);
+void gpArmLoading(struct GpArm* m, const uint8_t* sdram);   // a state's SDRAM is about to take the place of this one's
 void gpArmLoaded(struct GpArm* m);
 // The memory at an address, NULL for what isn't, and its place in codeLines (in bytes)
 uint8_t* gpArmMemory(struct GpArm* m, uint32_t a);

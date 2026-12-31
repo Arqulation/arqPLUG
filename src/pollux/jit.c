@@ -84,7 +84,7 @@ static bool startCode(struct PlxJit* j, bool native) {
 }
 
 bool plxJitCreate(struct Plx* m) {
-	const char* const env = getenv("PLX_JIT");
+	const char* const env = getenv(JIT_SETTING);
 	if (env && !strcmp(env, "step")) {
 		return false;
 	}
@@ -506,6 +506,14 @@ static bool readingLoop(const struct Inst* insts, int count, uint32_t address, u
 
 static bool full(const struct PlxJit* j, const struct JitCore* c) {
 	return c->blockCount == MAX_BLOCKS || j->codeNext + BLOCK_ROOM > j->codeEnd || c->linksUsed > (1u << JIT_TABLE_BITS) / 2 || j->siteCount + 8 * MAX_INSTS > MAX_SITES;
+}
+
+void plxJitLoading(struct Plx* m, const uint8_t* ram) {
+	for (uint32_t p = 0; m->codePages && p < RAM_PAGES; ++p) {
+		if (m->codePages[p] && memcmp(m->ram + ((size_t) p << 12), ram + ((size_t) p << 12), 4096)) {
+			plxJitWrote(m, p << 12, 4096);
+		}
+	}
 }
 
 // NULL where code isn't in plain memory

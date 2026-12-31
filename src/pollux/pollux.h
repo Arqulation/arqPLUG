@@ -113,6 +113,7 @@ struct Plx {
 
 bool plxInit(struct Plx* m, uint8_t const* nand, size_t nandSize, uint8_t const* cart, size_t cartSize);
 void plxWrote(struct Plx* m, size_t at, size_t n);   // RAM changed other than by the processor: code from it is dropped
+void plxLoading(struct Plx* m, uint8_t const* ram);   // a state's RAM is about to take the place of this one's
 void plxLoaded(struct Plx* m);   // after a state's s, RAM and flash are put in place
 void plxFree(struct Plx* m);
 void plxReset(struct Plx* m);

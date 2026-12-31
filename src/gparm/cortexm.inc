@@ -1181,7 +1181,7 @@ static inline void cmStep(struct GpArm* m) {
 
 // The instructions left (m->left), or fewer if it halts. A device access may shorten that as it goes
 static __attribute__((noinline)) void cmRun(struct GpArm* m) {
-	bool compiled = m->jit;
+	bool compiled = m->cmJit;
 	while (m->left > 0) {
 		if (m->s.irqLines != m->s.cm.sources) cmSources(m);
 		if (m->s.cm.look) cmInterrupts(m);

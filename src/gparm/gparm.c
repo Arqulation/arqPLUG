@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "cmjit.h"
+#include "a9/machine.h"
+#include "../pollux/jit-internal.h"
 #include "gparm.h"
 #include "../pcf8563.h"
 #include "arm.h"
@@ -1100,8 +1102,15 @@ uint8_t* gpArmMemory(struct GpArm* m, uint32_t a) {
 }
 
 void gpArmWrote(struct GpArm* m, uint32_t a, uint32_t size) {
-	if (!m->codeLines || !size) return;
+	if (!size) return;
 	a &= GPARM_SDRAM - 1;
+	if (m->codePages) {
+		uint32_t const end = a + size > GPARM_SDRAM ? GPARM_SDRAM : a + size;
+		for (uint32_t at = a; at < end; at = (at | 0xFFF) + 1) {
+			if (m->codePages[at >> 12]) plxJitWrote(m, at, ((at | 0xFFF) + 1 < end ? (at | 0xFFF) + 1 : end) - at);
+		}
+	}
+	if (!m->codeLines) return;
 	for (uint32_t line = a >> 8; line <= (a + size - 1) >> 8 && line < GPARM_SDRAM >> 8; line++) {
 		if (m->codeLines[line]) {
 			cmJitWrote(m, a, size);
@@ -1149,7 +1158,9 @@ static void busWrite(struct GpArm* m, uint32_t a, uint32_t v, int size) {
 	} else {
 		*p = (uint8_t) v;
 	}
-	if (m->codeLines && m->codeLines[gpArmPlace(m, p) >> 8]) cmJitWrote(m, gpArmPlace(m, p), (uint32_t) size);
+	uint32_t const at = gpArmPlace(m, p);
+	if (m->codeLines && m->codeLines[at >> 8]) cmJitWrote(m, at, (uint32_t) size);
+	if (m->codePages && at < GPARM_SDRAM && m->codePages[at >> 12]) plxJitWrote(m, at, (uint32_t) size);
 }
 
 static bool cp15Read(struct GpArm* m, uint32_t opcode, uint32_t* value) {
@@ -1234,6 +1245,7 @@ static struct Inst decoded[GPARM_DECODED];   // instructions as last decoded, by
 // The code of the dump's pages, if nandecc.c knows it: most of the written ones among 256 spread over it match.
 // Some boards have another on their first pages
 #include "cortexm.inc"
+#include "a9jit.inc"
 
 static void nandEccFind(struct GpArm* m) {
 	uint32_t const stride = m->nandPage + m->nandSpare, rows = m->nandSize / stride;
@@ -1307,7 +1319,7 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 		if (!m->nandPool) return false;
 		nandEccFind(m);
 	}
-	if (m->cortex && !m->debug) cmJitCreate(m);
+	if (!m->debug) m->cortex ? (void) cmJitCreate(m) : a9Create(m);
 	m->width = 320;
 	m->height = 240;
 	for (unsigned i = 0; i < 8; i++) m->adc[i] = 0xFFC0;   // no key down
@@ -1317,6 +1329,8 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 
 void gpArmFree(struct GpArm* m) {
 	cmJitDestroy(m);
+	plxJitDestroy(m);
+	free(m->pages);
 	free(m->sdram);
 	free(m->spi);
 	free(m->nandPool);
@@ -1334,6 +1348,7 @@ void gpArmFree(struct GpArm* m) {
 // in SDRAM at 0, and the CPU in supervisor mode at 0
 void gpArmReset(struct GpArm* m) {
 	cmJitFlush(m);
+	a9Flush(m);
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
 	if (m->nandPool && !m->keepFlash) memset(m->nandPool, 0, m->nandPoolSize);
@@ -1589,17 +1604,23 @@ static void cmFrame(struct GpArm* m) {
 	}
 }
 
-// The ARM926's frame goes by the same way, an instruction at a time
+// The ARM926's frame goes by the same way: compiled code while no interrupt is to be taken, or an instruction at a time
 static void armFrame(struct GpArm* m) {
 	struct GpArmCpu* const cpu = &m->s.cpu;
 	while (m->slice < SLICES) {
 		m->ahead = m->left = (int32_t) cmQuiet(m) * 32;
+		int32_t wait = 0;   // instructions the interpreter is to run before compiled code is worth asking for again
 		while (m->left > 0) {
 			if (cpu->halted) {
 				if (!irqLine(m) && !fiqLine(m)) break;
 				cpu->halted = false;
 			}
 			if (fiqLine(m) && !(cpu->cpsr & PSR_F)) fiqTake(m);
+			if (m->jit && wait <= 0 && cpu->irqMasked == !!(cpu->cpsr & PSR_I) && (cpu->irqMasked || !irqLine(m))) {
+				wait = plxJitRun(m);
+				if (m->left <= 0) break;
+			}
+			wait--;
 			m->left--;
 			gparm_stepInstruction(m);
 		}
@@ -1709,6 +1730,8 @@ size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t 
 	}
 	return m->soundFrames;
 }
+
+void gpArmLoading(struct GpArm* m, const uint8_t* sdram) { plxJitLoading(m, sdram); }
 
 void gpArmLoaded(struct GpArm* m) {
 	cmJitFlush(m);

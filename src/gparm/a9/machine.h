@@ -1,0 +1,53 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#ifndef ARQPLUG_GPARM_A9_MACHINE_H
+#define ARQPLUG_GPARM_A9_MACHINE_H
+
+#include "../gparm.h"
+
+// The ARM926's recompiler is the Pollux's (../../pollux/jit.c and its backends), compiled again for this machine: its names for
+// the machine and its functions become this one's
+
+#define Plx GpArm
+#define PlxCpu GpArmCpu
+#define PlxJit GpArmJit
+#define PlxPage GpArmPage
+#define PlxPages GpArmPages
+#define PlxMapped GpArmMapped
+#define PLX_RAM GPARM_SDRAM
+#define PLX_JIT_PAGES GPARM_JIT_PAGES
+#define JIT_SETTING "GPARM_JIT"
+
+#define plxJitCreate gpArmJitCreate
+#define plxJitDestroy gpArmJitDestroy
+#define plxJitRun gpArmJitRun
+#define plxJitFlush gpArmJitFlush
+#define plxJitRemap gpArmJitRemap
+#define plxJitRemapPage gpArmJitRemapPage
+#define plxJitSpace gpArmJitSpace
+#define plxJitWrote gpArmJitWrote
+#define plxJitLoading gpArmJitLoading
+#define plxJitHolds gpArmJitHolds
+#define plxJitLoad gpArmJitLoad
+#define plxJitStore gpArmJitStore
+#define plxJitProbe gpArmJitProbe
+#define plxJitSystem gpArmJitSystem
+#define plxJitSystemStep gpArmJitSystemStep
+#define plxForgetWrites gpArmForgetWrites
+#define plxRefetch gpArmRefetch
+#define plxMapped gpArmMapped
+#define plxWholePage gpArmWholePage
+#define plxDecode gpArmDecode
+#define plx_instEndsBlock gparm_instEndsBlock
+#define jitNameCode gpArmJitNameCode
+#define jitAddSite gpArmJitAddSite
+#define backendInit gpArmBackendInit
+#define backendCompile gpArmBackendCompile
+#define backendPatchJump gpArmBackendPatchJump
+#define opsInit gpArmOpsInit
+#define opsCompile gpArmOpsCompile
+#define opsPatchJump gpArmOpsPatchJump
+
+#endif

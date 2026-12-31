@@ -5,7 +5,10 @@
 #ifndef ARQPLUG_POLLUX_JIT_H
 #define ARQPLUG_POLLUX_JIT_H
 
+#ifndef JIT_SETTING   // (another machine's, compiled again for it: ../gparm/a9/machine.h)
 #include "pollux.h"
+#define JIT_SETTING "PLX_JIT"   // the environment's say
+#endif
 
 // The recompiler, arqPALM's (laid out as arqGBA's): blocks of instructions compiled once, linked to one another, and dropped when
 // the memory they came from is written. It does what the interpreter does, instruction for instruction: whatever isn't plain memory
@@ -29,6 +32,8 @@ void plxJitRemapPage(struct Plx*, uint32_t address);
 void plxJitSpace(struct Plx*, uint32_t tables);
 // Bytes of RAM in a page with compiled code (m->codePages) changed
 void plxJitWrote(struct Plx*, uint32_t offset, uint32_t size);
+// Other bytes are about to take the RAM's place, all of them: code stays where they are the same
+void plxJitLoading(struct Plx*, const uint8_t* ram);
 // Whether any of them were compiled
 bool plxJitHolds(const struct Plx*, uint32_t offset, uint32_t size);
 

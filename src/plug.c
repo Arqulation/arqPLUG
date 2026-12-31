@@ -941,12 +941,14 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 	}
 	if (p->plx) {
 		memcpy(&p->plx->s, data + STATE_SIZE, sizeof p->plx->s);
+		plxLoading(p->plx, data + STATE_SIZE + sizeof p->plx->s);
 		memcpy(p->plx->ram, data + STATE_SIZE + sizeof p->plx->s, PLX_RAM);
 		memcpy(p->plx->flash, data + STATE_SIZE + sizeof p->plx->s + PLX_RAM, sizeof *p->plx->flash);
 		plxLoaded(p->plx);
 	}
 	if (p->gparm) {
 		memcpy(&p->gparm->s, data + STATE_SIZE, sizeof p->gparm->s);
+		gpArmLoading(p->gparm, data + STATE_SIZE + sizeof p->gparm->s);
 		memcpy(p->gparm->sdram, data + STATE_SIZE + sizeof p->gparm->s, GPARM_SDRAM);
 		uint8_t const* const flash = data + STATE_SIZE + sizeof p->gparm->s + GPARM_SDRAM;
 		if (p->gparm->spi) memcpy(p->gparm->spi, flash, p->gparm->spiSize);
