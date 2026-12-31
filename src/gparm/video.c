@@ -562,14 +562,12 @@ static bool spritesTopLeft(struct GpArm* m, uint32_t ctrl) {
 	return (ctrl & 2) && !reg(m, 0x36C);
 }
 
-// A 2.5D sprite, its picture stretched over the four corners
-static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint32_t ctrl, uint32_t at,
-                         unsigned w, unsigned h, unsigned bpp, unsigned bytesPerRow, unsigned attr, unsigned base,
-                         unsigned level, unsigned format) {
+// Where a 2.5D sprite's four corners are on the screen
+static void corners25(struct GpArm* m, uint32_t const* e, uint32_t ctrl, int px[4], int py[4]) {
 	unsigned const w0 = e[0] >> 16, w1 = e[1] & 0xFFFF, w2 = e[2] >> 16, w3 = e[3] & 0xFFFF, w4 = e[3] >> 16;
-	int px[4] = { sext10(w0), sext10(w2), sext10(w3), sext10(w4) };
-	int py[4] = { sext10(w1), sext10(w0 >> 10 | (w3 >> 10 & 15) << 6), sext10(w1 >> 10 | (w4 >> 10 & 15) << 6),
-	              sext10(w2 >> 10 | (w3 >> 14) << 6 | (w4 >> 14) << 8) };
+	px[0] = sext10(w0), px[1] = sext10(w2), px[2] = sext10(w3), px[3] = sext10(w4);
+	py[0] = sext10(w1), py[1] = sext10(w0 >> 10 | (w3 >> 10 & 15) << 6), py[2] = sext10(w1 >> 10 | (w4 >> 10 & 15) << 6);
+	py[3] = sext10(w2 >> 10 | (w3 >> 14) << 6 | (w4 >> 14) << 8);
 	for (unsigned i = 1; i < 4; i++) {   // (a sprite across the edge of the 1024 wraps round it)
 		px[i] = px[0] + sext10((unsigned) (px[i] - px[0]));
 		py[i] = py[0] + sext10((unsigned) (py[i] - py[0]));
@@ -580,6 +578,14 @@ static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint
 			py[i] = middleLine(m) - 1 - py[i];
 		}
 	}
+}
+
+// A 2.5D sprite, its picture stretched over the four corners
+static void drawSprite25(struct GpArm* m, unsigned line, uint32_t const* e, uint32_t ctrl, uint32_t at,
+                         unsigned w, unsigned h, unsigned bpp, unsigned bytesPerRow, unsigned attr, unsigned base,
+                         unsigned level, unsigned format) {
+	int px[4], py[4];
+	corners25(m, e, ctrl, px, py);
 	// Any four corners: the picture on two triangles, split from corner 0 to corner 2. Each corner is the
 	// middle of a corner pixel, so an edge of length n covers n + 1 pixels
 	int left = px[0], right = px[0], top = py[0], bottom = py[0];
@@ -756,6 +762,17 @@ static void readSprites(struct GpArm* m) {
 		// 2.5D sprites; one whose corner words are clear is a plain one
 		if (mode25 && corners) {
 			s->tilted = true;
+			int px[4], py[4];
+			corners25(m, &m->s.ppu[0x2000 / 4 + 4 * n], ctrl, px, py);
+			int top = py[0], bottom = py[0];
+			for (unsigned k = 1; k < 4; k++) {
+				top = py[k] < top ? py[k] : top;
+				bottom = py[k] > bottom ? py[k] : bottom;
+			}
+			if (top < 0) top = 0;   // (it doesn't come back at the other side)
+			if (bottom >= (int) m->lineHeight) bottom = (int) m->lineHeight - 1;
+			s->top = top;
+			s->rows = bottom < top ? 0 : (unsigned) (bottom - top) + 1;
 			spriteLines(m, s);
 			continue;
 		}
