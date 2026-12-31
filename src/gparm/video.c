@@ -288,6 +288,53 @@ static inline __attribute__((always_inline)) void layerYuv(const struct GpArm* m
 	*to = (uint16_t) ((c >> 19 & 31) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31));
 }
 
+// n pixels of a 16-bit layer onto the line, from the first one on of those at the pointer, which is at a whole pair of them
+static void layerPixels(const struct GpArm* m, uint16_t* restrict to, uint8_t const* restrict from, unsigned first, unsigned n, uint32_t attr) {
+	uint32_t const clear = reg(m, 0x1F4);
+	bool const some = clear & 0x1000000;
+	uint16_t const none = (uint16_t) clear;
+	uint8_t const* const own = from + 2 * first;
+	if ((attr & 3) == 3) {
+		uint32_t made[GPARM_LINE_MAX + 4];
+		yuvRow(from, (first + n + 1) / 2, (reg(m, P_ENABLE) >> 22 & 1) * 0x80, 0, made, yuvOrder[reg(m, P_ENABLE) >> 20 & 3]);
+		uint32_t const* const rgb = made + first;
+		for (unsigned i = 0; i < n; i++) {
+			uint16_t c;
+			memcpy(&c, own + 2 * i, 2);
+			uint16_t const is = (uint16_t) ((rgb[i] >> 9 & 0x7C00) | (rgb[i] >> 6 & 0x3E0) | (rgb[i] >> 3 & 31)), was = to[i];
+			to[i] = some && c == none ? was : is;
+		}
+	} else if ((attr & 3) == 1) {
+		for (unsigned i = 0; i < n; i++) {
+			uint16_t c;
+			memcpy(&c, own + 2 * i, 2);
+			uint16_t const is = (uint16_t) ((c >> 1 & 0x7FE0) | (c & 0x1F)), was = to[i];
+			to[i] = some && c == none ? was : is;
+		}
+	} else {
+		for (unsigned i = 0; i < n; i++) {
+			uint16_t c;
+			memcpy(&c, own + 2 * i, 2);
+			uint16_t const was = to[i];
+			to[i] = c & 0x8000 ? was : c;
+		}
+	}
+}
+
+// The same from a row at the address
+static void layerRun(const struct GpArm* m, uint16_t* to, uint32_t row, unsigned first, unsigned n, uint32_t attr) {
+	unsigned const lead = first & 1;
+	uint8_t const* const whole = wholeRow(m, row + 2 * (first - lead), 2 * ((lead + n + 1) & ~1u));
+	if (whole) {
+		layerPixels(m, to, whole, lead, n, attr);
+		return;
+	}
+	for (unsigned i = 0; i < n; i++) {
+		if ((attr & 3) == 3) layerYuv(m, to + i, row, first + i);
+		else layerPixel(m, to + i, gfxHalf(m, row + 2 * (first + i)), attr);
+	}
+}
+
 // A layer of 16-bit pixels (control bit 7): its map entries are 32 bits, each the byte offset of a tile
 // from the segment, 0 for none if enable bit 1 is set. The pixels are YUYV in colour mode 3
 static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32_t attr) {
@@ -297,23 +344,33 @@ static void drawWideLayer(struct GpArm* m, unsigned line, unsigned layer, uint32
 	unsigned const wide = 512u << (size / 2), high = 256u << ((size + 1) / 2);
 	unsigned const tileW = 8u << (attr >> 4 & 3), tileH = 8u << (attr >> 6 & 3), across = wide / tileW;
 	unsigned const y = (line + ypos) & (high - 1);
-	bool const yuv = (attr & 3) == 3;
-	for (unsigned x = 0; x < m->lineWidth;) {
+	// The tiles' rows are put one after another first, as far as they go without a gap, and drawn at once
+	uint8_t kept[2 * (GPARM_LINE_MAX + 2)];
+	unsigned const lead = xpos & 1;
+	unsigned start = 0, n = 0;
+	for (unsigned x = 0; x < m->lineWidth; x += n) {
 		unsigned const px = (x + xpos) & (wide - 1), in = px % tileW;
-		unsigned const n = m->lineWidth - x < tileW - in ? m->lineWidth - x : tileW - in;   // as far as this tile goes
-		uint16_t* const to = &m->line[x];
-		x += n;
+		n = m->lineWidth - x < tileW - in ? m->lineWidth - x : tileW - in;   // as far as this tile goes
 		uint32_t const entry = numbers + 4 * (px / tileW + across * (y / tileH));
 		uint32_t const tile = gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16;
-		if (!tile && (reg(m, P_ENABLE) & 2)) continue;
+		bool const none = !tile && (reg(m, P_ENABLE) & 2);
 		uint32_t const row = segment + tile + (y % tileH) * tileW * (layer32(attr) ? 4 : 2);
 		if (layer32(attr)) {
-			for (unsigned i = 0; i < n; i++) alphaPixel32(m, to + i, row + (in + i) * 4);
-		} else if (yuv) {
-			for (unsigned i = 0; i < n; i++) layerYuv(m, to + i, row, in + i);
-		} else {
-			for (unsigned i = 0; i < n; i++) layerPixel(m, to + i, gfxHalf(m, row + 2 * (in + i)), attr);
+			for (unsigned i = 0; i < n && !none; i++) alphaPixel32(m, &m->line[x + i], row + (in + i) * 4);
+			continue;
 		}
+		uint8_t const* const whole = none ? NULL : wholeRow(m, row, 2 * tileW);
+		if (whole) {   // (from a whole pair on, and to the end of one)
+			unsigned const from = in & ~1u, end = (in + n + 1) & ~1u;
+			memcpy(kept + 2 * (x + lead - (in - from)), whole + 2 * from, 2 * (end - from));
+			continue;
+		}
+		if (x > start) layerPixels(m, &m->line[start], kept + 2 * (start + lead - ((start + lead) & 1)), (start + lead) & 1, x - start, attr);
+		if (!none) layerRun(m, &m->line[x], row, in, n, attr);
+		start = x + n;
+	}
+	if (m->lineWidth > start && !layer32(attr)) {
+		layerPixels(m, &m->line[start], kept + 2 * (start + lead - ((start + lead) & 1)), (start + lead) & 1, m->lineWidth - start, attr);
 	}
 }
 
@@ -326,24 +383,27 @@ static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer, uint
 	if (layerRows(attr)) {
 		uint32_t const entry = reg(m, layerAttr[layer] + 8) + 4 * y;
 		uint32_t const from = reg(m, layerSegment[layer]) + (gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16);
-		bool const deep = layer32(attr);
-		for (unsigned x = 0; x < m->lineWidth; x++) {
-			unsigned const px = (x + xpos) & 0x1FF;
-			if (deep) alphaPixel32(m, &m->line[x], from + px * 4);
-			else layerPixel(m, &m->line[x], gfxHalf(m, from + px * 2), attr);
+		if (layer32(attr)) {
+			for (unsigned x = 0; x < m->lineWidth; x++) alphaPixel32(m, &m->line[x], from + ((x + xpos) & 0x1FF) * 4);
+			return;
+		}
+		for (unsigned x = 0; x < m->lineWidth;) {
+			unsigned const px = (x + xpos) & 0x1FF, n = m->lineWidth - x < 0x200 - px ? m->lineWidth - x : 0x200 - px;
+			layerRun(m, &m->line[x], from, px, n, attr);
+			x += n;
 		}
 		return;
 	}
 	uint32_t const row = reg(m, layerSegment[layer]) + y * m->lineWidth * 2;
-	bool const yuv = (attr & 3) == 3;
-	for (unsigned x = 0; x < m->lineWidth; x++) {
+	for (unsigned x = 0; x < m->lineWidth;) {
 		unsigned const px = (x + xpos) & 0x3FF;
-		if (px >= m->lineWidth) continue;
-		if (yuv) {
-			layerYuv(m, &m->line[x], row, px);
-		} else {
-			layerPixel(m, &m->line[x], gfxHalf(m, row + 2 * px), attr);
+		if (px >= m->lineWidth) {   // (nothing beyond its rows' ends)
+			x += 0x400 - px;
+			continue;
 		}
+		unsigned const n = m->lineWidth - x < m->lineWidth - px ? m->lineWidth - x : m->lineWidth - px;
+		layerRun(m, &m->line[x], row, px, n, attr);
+		x += n;
 	}
 }
 
