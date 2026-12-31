@@ -105,6 +105,11 @@ static bool a9Write(struct GpArm* m, uint32_t a, uint32_t v, uint32_t size) {
 uint64_t plxJitLoad(struct GpArm* m, uint32_t va, uint32_t size, uint32_t isSigned) {
 	uint32_t v;
 	if (va & (size - 1)) return 0;
+	if (size == 4 && va - 0xC0020000 < 0x80018) {   // what a program waiting for a card asks for all the time, answered as a9Read would
+		if ((va & 0xFFFFFF1F) == 0xC0020010 && va < 0xC00200C0) return a9Timer(m, va >> 5 & 7, &v) ? 1ull << 32 | v : 0;
+		if (va == 0xC00A0014 && !m->card) return 1ull << 32 | 0x03CC;
+		if (va == 0xC0040050) return 1ull << 32 | *regAt(m, va);
+	}
 	if (!memAt(m, va)) return size == 4 && a9Read(m, va, &v) ? 1ull << 32 | v : 0;
 	a9Page(m, va, false);
 	v = busRead(m, va, (int) size);
@@ -113,6 +118,10 @@ uint64_t plxJitLoad(struct GpArm* m, uint32_t va, uint32_t size, uint32_t isSign
 }
 
 uint32_t plxJitStore(struct GpArm* m, uint32_t va, uint32_t v, uint32_t size) {
+	if (size == 4 && (va & 0xFFFFFFE3) == 0xC00A0000 && !m->card && !m->cortex) {   // (as ioWrite does with no card)
+		*regAt(m, va) = va == 0xC00A0008 ? v & ~0xC0u : v;
+		return 1;
+	}
 	uint8_t* const p = memAt(m, va);
 	if (va & (size - 1)) return 0;
 	if (!p) return a9Write(m, va, v, size);
