@@ -43,6 +43,9 @@ static uint32_t armInstruction(void) {
 	case 3:
 		return below(2) ? cond | 0x016f0f10 | low | below(15) : cond | 0x01000050 | below(4) << 21 | below(15) << 16 | low | below(15);   // CLZ, QADD
 	case 4:
+		if (!below(3)) {   // interrupts off or on, in the system's mode; or from a register, which mostly changes the mode as well
+			return below(8) ? 0xe321f01f | below(4) << 6 : 0xe121f000 | below(15);
+		}
 		return below(2) ? cond | 0x010f0000 | low : cond | (below(2) ? 0x0128f000 | below(15) : 0x0328f000 | below(4096));   // MRS, MSR
 	case 5:
 	case 6:
