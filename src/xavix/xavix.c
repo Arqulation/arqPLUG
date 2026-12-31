@@ -884,6 +884,10 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	if (port == 0 && m->plainKeys) {
 		v ^= plainKeys(m);
 	}
+	if (port == 1 && m->keyGrid == 2) {
+		bool const high = (m->s.wordLines & 2) ? m->s.eeprom.out && m->s.cartEeprom.out : m->s.wordOut;
+		v = (uint8_t) ((v & ~0x20) | (high ? 0x20 : 0));
+	}
 	if (port == 1 && m->eeprom) {
 		v = (uint8_t) ((v & ~(1u << m->sdaBit)) | (m->s.eeprom.out ? 1u << m->sdaBit : 0));
 	}
@@ -1065,7 +1069,39 @@ static void xioLines(struct Xavix* m) {
 	}
 }
 
+// The music console's outside chips, on port 1 (docs/notes/xavix2000.md): two on an I2C bus of pins 5 (data) and 4, and one
+// that shares the data pin, with its clock on pin 1 and picked by pin 6 low. Its words are a register's number (4 bits), 1 to
+// read it, and 11 bits of data, taken as the clock rises and given as it falls
+static void musicChips(struct Xavix* m) {
+	struct XavState* const s = &m->s;
+	uint8_t const dir = s->portDir[1], out = s->portData[1];
+	bool const data = !(dir & 0x20) || (out & 0x20), clock = (dir & 0x10) && (out & 0x10);
+	i2cChipLines(&s->eeprom, 0xFC, clock, data);
+	i2cChipLines(&s->cartEeprom, 0x4A, clock, data);
+	uint8_t const lines = (uint8_t) (((dir & 2) && (out & 2) ? 1 : 0) | (!(dir & 0x40) || (out & 0x40) ? 2 : 0));
+	uint8_t const was = s->wordLines;
+	s->wordLines = lines;
+	if (lines & 2) {
+		s->wordBits = 0;
+		s->word = 0;
+		s->wordOut = true;
+		return;
+	}
+	if (was & 2) return;   // just picked
+	bool const reading = s->wordBits >= 5 && (s->word >> (s->wordBits - 5) & 1);
+	if ((lines & ~was & 1) && s->wordBits < 16) {
+		s->word = (uint16_t) (s->word << 1 | (reading ? s->wordOut : data));
+		if (++s->wordBits == 16 && !(s->word & 0x800)) s->wordRegs[s->word >> 12] = s->word & 0x7FF;
+	} else if ((was & ~lines & 1) && reading && s->wordBits < 16) {
+		s->wordOut = s->wordRegs[s->word >> (s->wordBits - 4) & 15] >> (15 - s->wordBits) & 1;
+	}
+}
+
 static void portLines(struct Xavix* m) {
+	if (m->keyGrid == 2) {
+		musicChips(m);
+		return;
+	}
 	if (!m->eeprom || m->extraEeprom) {
 		return;
 	}
@@ -2380,6 +2416,13 @@ void xavReset(struct Xavix* m, bool power) {
 	memcpy(s->eeprom.data, eeprom, sizeof eeprom);
 	i2cMemReset(&s->cartEeprom, m->cartEeprom ? m->cartEeprom : 256);
 	memcpy(s->cartEeprom.data, cartEeprom, sizeof cartEeprom);
+	if (m->keyGrid == 2) {   // (chips' registers, not memories; the first has its ID in one)
+		memset(s->eeprom.data, 0, sizeof s->eeprom.data);
+		memset(s->cartEeprom.data, 0, sizeof s->cartEeprom.data);
+		s->eeprom.data[0x0A] = 0xC1;
+		s->wordLines = 2;
+		s->wordOut = true;
+	}
 	i2cMemReset(&s->clock35, I2CMEM_MAX);
 	clockReset(m, true);
 	i2cMem64Reset(&s->eeprom64, 8192);
@@ -2520,6 +2563,8 @@ void xavLoaded(struct Xavix* m) {
 	i2cMemLoaded(&s->cartEeprom);
 	i2cMemLoaded(&s->clock35);
 	i2cMem64Loaded(&s->eeprom64);
+	s->wordOut = s->wordOut != 0;
+	s->wordBits = s->wordBits < 16 ? s->wordBits : 16;
 	s->cpu.nmi = s->cpu.nmi != 0;
 	s->cpu.intNow = s->cpu.intNow != 0;
 	s->cpu.intPrev = s->cpu.intPrev != 0;

@@ -114,6 +114,11 @@ struct XavState {
 	uint32_t radioClock;              // cycles into the bit on the line
 	uint64_t radioBits;               // those bits, lowest first; the line rests high
 	uint8_t rodStep, rodCount;        // the fishing rod's talk with the program: where it is, and the bits so far
+	// The music console's third outside chip: 16 registers of 11 bits, in words of 16
+	uint16_t wordRegs[16];
+	uint16_t word;                    // the bits so far
+	uint8_t wordBits, wordLines;      // how many, and its lines as last seen: 1 the clock, 2 not selected
+	bool wordOut;                     // what it puts on the data line
 	uint8_t rodLines;                 // its two lines, high at rest: 1 the clock, 2 the data
 	uint8_t rodTilt;                  // how the rod is held: 8 is level
 	int8_t rodReel;                   // how fast the reel turns, and which way

@@ -934,3 +934,14 @@ MAME gives many sets' ports as unnamed switches. Those boards' buttons are port 
 puts out a line, and port 1's bits 0 and 1 read back echo and effects (line 0), key down and up, backing down and up,
 tempo down and up, and select and cancel (line 4). The music console's grid has lines 1 to 4 and reads back on port 0's
 own low four bits. The drum console's two pads are on the converter's channels 0 and 1.
+
+The music console has three more chips on port 1, which nobody has identified. What they do here is what its cartridges'
+programs send and check; they start over for good if a check fails.
+
+- Two are on an I2C bus, pin 5 the data and pin 4 the clock. The one at device byte `0xFC` has to read `0xC1` in register
+  `0x0A`, its ID by the look of it. The one at `0x4A` is only written. Both are taken as 256 plain registers.
+- The third shares the data pin, has its clock on pin 1 and is picked by pin 6 low. It takes words of 16 bits: a register's
+  number (4), 1 to read it, and 11 of data, highest first, a bit taken as the clock rises and one given as it falls. The
+  programs write 7 to register 6 and have to read it back.
+
+The songs keep the same pace at twice the CPU's clock, so nothing says it has a faster one.
