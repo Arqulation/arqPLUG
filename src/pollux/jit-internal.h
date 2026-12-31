@@ -99,6 +99,7 @@ struct LinkSites {
 // fills): the instruction there, and how many before it aren't counted yet
 struct JitSite {
 	uint32_t at, pc, before;
+	bool idle;   // in a reading loop, whose passes may be left out
 };
 
 struct PlxMapped {
@@ -173,6 +174,7 @@ struct PlxJit {
 	struct PageBlocks pages[RAM_PAGES];
 	struct JitSite* sites;
 	uint32_t siteCount;
+	bool idleNow;   // the block being compiled is a reading loop
 	const struct JitSite* siteCache[SITE_CACHE_SIZE];   // what was last found for an address (its low bits)
 	// Another number whenever pages may be elsewhere
 	uint32_t mapsAt;
@@ -188,6 +190,9 @@ void jitAddSite(struct PlxJit*, const uint8_t* at, uint32_t pc, unsigned before)
 uint64_t plxJitLoad(struct Plx*, uint32_t address, uint32_t size, uint32_t isSigned);
 uint32_t plxJitStore(struct Plx*, uint32_t address, uint32_t value, uint32_t size);
 uint8_t* plxJitProbe(struct Plx*, uint32_t address, uint32_t write);
+// In plxJitLoad and plxJitStore: how many instructions of this slice were left before the one that is running, or a negative number
+// when that isn't known, or in a loop that may be cut short because all it reads stays the same
+int32_t plxJitWhen(const struct Plx*);
 bool plxJitSystemStep(struct Plx*, uint32_t address);
 // The same for compiled code to call, the instructions of the block up to it counted; returns the code to go on at, or NULL
 // when it is left to the interpreter

@@ -4,7 +4,8 @@
  */
 
 // What the ARM926's compiled code needs of the machine. There is no memory unit to speak of: the SDRAM and the chip's own RAM are
-// where they are, and what isn't memory is left to the interpreter, which has the clocks right to the instruction
+// where they are. What isn't memory is left to the interpreter, which has the clocks right to the instruction, but for the few
+// registers below that programs use all the time
 
 static uint8_t* a9Page(struct GpArm* m, uint32_t va, bool write) {
 	uint8_t* const host = memAt(m, va & ~0xFFFu);
@@ -35,16 +36,50 @@ uint8_t* plxWholePage(struct GpArm* m, uint32_t va, bool write, bool privileged)
 	return GPARM_IN_SDRAM(va) ? m->ram + (va & (GPARM_SDRAM - 1) & ~0xFFFu) : NULL;
 }
 
+// A timer's count as it is at this instruction: the clocks are behind by the whole parts of the frame since then, in which it
+// doesn't overflow (cmQuiet)
+static bool a9Timer(const struct GpArm* m, unsigned t, uint32_t* v) {
+	int32_t const left = plxJitWhen(m);
+	if (left <= 0) return false;
+	uint32_t const cycles = (uint32_t) (m->ahead - left) / 32 * 32, c = m->s.timerControl[t], part = m->s.timerPart[t];
+	*v = m->s.timerCount[t];
+	if (!(c & 0x2000)) return true;
+	*v += (c & 15) < 2 ? (part + cycles) / (c & 1 ? 256 : 2) : (part + cycles * timerRate(c)) / 96000000;
+	return true;
+}
+
+// The registers a read of which changes nothing, and that stay as they are till the clocks are moved on. (The interrupts raised
+// don't: a timer's comes back then, if the program cleared it with the timer's own flag still set)
+static bool a9Read(struct GpArm* m, uint32_t a, uint32_t* v) {
+	if ((a & 0xFFFFFF1F) == 0xC0020010 && a < 0xC00200C0) return a9Timer(m, a >> 5 & 7, v);
+	uint32_t const off = a & 0x7FFC;
+	if ((a & 0xFFFF8000) != 0xD0500000 || off == 0x0E0 || (off >= 0x320 && off <= 0x330)) return false;
+	*v = ioRead(m, a, 4);
+	return true;
+}
+
+// The picture unit's, but for those that raise or clear interrupts, copy or draw
+static bool a9Write(struct GpArm* m, uint32_t a, uint32_t v, uint32_t size) {
+	uint32_t const off = a & 0x7FFC;
+	if ((a & 0xFFFF8000) != 0xD0500000 || off == 0x188 || off == 0x18C || off == 0x1C8 || off == 0x1F0) return false;
+	ioWrite(m, a, v, (int) size);
+	return true;
+}
+
 uint64_t plxJitLoad(struct GpArm* m, uint32_t va, uint32_t size, uint32_t isSigned) {
-	if (va & (size - 1) || !a9Page(m, va, false)) return 0;
-	uint32_t v = busRead(m, va, (int) size);
+	uint32_t v;
+	if (va & (size - 1)) return 0;
+	if (!memAt(m, va)) return size == 4 && a9Read(m, va, &v) ? 1ull << 32 | v : 0;
+	a9Page(m, va, false);
+	v = busRead(m, va, (int) size);
 	if (isSigned) v = size == 1 ? (uint32_t) (int8_t) v : (uint32_t) (int16_t) v;
 	return 1ull << 32 | v;
 }
 
 uint32_t plxJitStore(struct GpArm* m, uint32_t va, uint32_t v, uint32_t size) {
 	uint8_t* const p = memAt(m, va);
-	if (va & (size - 1) || !p) return 0;
+	if (va & (size - 1)) return 0;
+	if (!p) return a9Write(m, va, v, size);
 	if (!a9Page(m, va, true) && plxJitHolds(m, (uint32_t) (p - m->ram), size)) return 0;
 	memcpy(p, &v, size);
 	return 1;

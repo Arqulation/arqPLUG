@@ -331,7 +331,7 @@ static bool addMap(struct JitCore* c, uint32_t address, const uint8_t* host) {
 
 void jitAddSite(struct PlxJit* j, const uint8_t* at, uint32_t pc, unsigned before) {
 	if (j->siteCount < MAX_SITES) {
-		j->sites[j->siteCount++] = (struct JitSite) { (uint32_t) (at - j->code), pc, before };
+		j->sites[j->siteCount++] = (struct JitSite) { (uint32_t) (at - j->code), pc, before, j->idleNow };
 	}
 }
 
@@ -351,6 +351,12 @@ static const struct JitSite* findSite(struct PlxJit* j, uint32_t at) {
 		}
 	}
 	return *cached = &j->sites[low];
+}
+
+int32_t plxJitWhen(const struct Plx* m) {
+	uint32_t const at = (uint32_t) (m->jitSite - (uintptr_t) m->jit->code);
+	const struct JitSite* const site = m->jitSite ? findSite(m->jit, at) : NULL;
+	return site && site->at == at && !site->idle ? m->left - (int32_t) site->before : -1;
 }
 
 static struct LinkSites* linkSites(struct JitCore* c, uint32_t key, bool add) {
@@ -560,6 +566,7 @@ static struct Block* compile(struct Plx* m, int core, uint32_t address, bool thu
 		.host = host,
 	};
 	b->isIdle = readingLoop(insts, count, address, &b->idle.written);
+	j->idleNow = b->isIdle;
 	struct JitLink links[MAX_LINKS];
 	int linkCount = 0;
 	uint8_t* const start = j->codeNext;
@@ -635,6 +642,7 @@ int32_t plxJitRun(struct Plx* m) {
 			*fast = (struct JitEntry) { .key = key, .entry = b->entry };
 		}
 		ran = true;
+		m->jitSite = 0;
 		uint32_t const why = j->enter(m, fast->entry);
 		if (why == EXIT_REST) {
 			steps = m->left;

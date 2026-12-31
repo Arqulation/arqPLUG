@@ -229,6 +229,10 @@ static void emitMemRoutine(struct Emitter* e, const struct JitCore* jc, int core
 	if (store) {
 		xLoad(e, 4, RDX, value);
 	}
+	// (for what depends on when this is: plxJitWhen)
+	xLoad(e, 8, RAX, M(RSP, 0));
+	xStore(e, 8, field(offsetof(struct Plx, jitSite)), RAX);
+	xStore(e, 4, field(offsetof(struct Plx, left)), LEFT);
 	keepRegisters(e);
 	xMovRR(e, 8, RDI, PLX_AT);
 	xMovRR(e, 4, RSI, RCX);

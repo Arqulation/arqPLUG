@@ -216,6 +216,9 @@ static void emitMemRoutine(struct Emitter* e, const struct JitCore* jc, int core
 	}
 	aBx(e, LR);
 	patchHere(e, other);
+	// (for what depends on when this is: plxJitWhen)
+	strF(e, LR, offsetof(struct Plx, jitSite));
+	strF(e, LEFT, offsetof(struct Plx, left));
 	aPush(e, (1u << R3) | (1u << LR));
 	if (store) {
 		aMovI(e, R3, (uint32_t) size);

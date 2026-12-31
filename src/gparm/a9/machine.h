@@ -33,6 +33,7 @@
 #define plxJitLoad gpArmJitLoad
 #define plxJitStore gpArmJitStore
 #define plxJitProbe gpArmJitProbe
+#define plxJitWhen gpArmJitWhen
 #define plxJitSystem gpArmJitSystem
 #define plxJitSystemStep gpArmJitSystemStep
 #define plxForgetWrites gpArmForgetWrites
