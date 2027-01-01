@@ -33,6 +33,8 @@ plan is in docs/PLAN.md.
 The left stick presses the D-pad too (Left Stick as D-Pad, under Input, on by default). On a unit with a stick,
 wheel, pedal, light gun, mouse, touch panel, camera or tilt of its own, the left stick works that instead.
 
+On the two sets with two light guns, the second controller's left stick and A are the second gun.
+
 On a unit that is both tilted and touched, the stick tilts it and A touches where the stick points. Hold B to keep the
 unit still while you pick the spot.
 

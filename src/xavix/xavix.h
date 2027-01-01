@@ -156,6 +156,8 @@ struct Xavix {
 	bool nvramZero; // its battery-kept RAM leaves the factory cleared, not filled
 	uint16_t buttons;
 	int16_t stick[2];
+	uint16_t buttons2;       // the second player's
+	int16_t stick2[2];
 	uint32_t palette[256];    // the palette's colours as 0RGB8888, kept up to date
 	uint8_t prio[2 * XAV_WIDTH];
 	bool drawn[2 * XAV_WIDTH];      // a layer or sprite drew the pixel, over the back colour
@@ -216,6 +218,7 @@ bool xavCart(struct Xavix* m, const uint8_t* rom, uint32_t size, unsigned eeprom
 void xavFree(struct Xavix* m);
 void xavReset(struct Xavix* m, bool power);
 void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]);
+void xavSecond(struct Xavix* m, uint16_t buttons, const int16_t stick[2]);
 // Runs a frame into picture (XAV_WIDTH by XAV_HEIGHT) and gives the stereo frames of sound made
 size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t most);
 // After a save state is put back into m->s

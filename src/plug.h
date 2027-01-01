@@ -104,6 +104,8 @@ struct Plug {
 	// right and down positive
 	uint16_t buttons;
 	int16_t stick[2];
+	uint16_t buttons2; // the second player's, where a unit has two of what they hold
+	int16_t stick2[2];
 	enum PlugKeyboard keyboard; // the unit's own, whose held keys are the bits above in typed
 	uint64_t typed;
 	bool touch; // the board has a touch panel: the stick points at it and A presses there
@@ -123,11 +125,13 @@ bool plugLoad(struct Plug* p, const char* path);
 void plugUnload(struct Plug* p);
 void plugReset(struct Plug* p);
 void plugRunFrame(struct Plug* p);
-// Whether anything on the board follows the stick: a stick, wheel, pedal, gun, mouse, touch panel, camera or tilt.
-// Otherwise the stick does nothing and is free to press the D-pad.
 // What time it is, for a unit with a clock of its own, in local seconds from 1 January 2005. Without it, always the same
 void plugClock(struct Plug* p, uint32_t seconds);
+// Whether anything on the board follows the stick: a stick, wheel, pedal, gun, mouse, touch panel, camera or tilt.
+// Otherwise the stick does nothing and is free to press the D-pad.
 bool plugStickUsed(const struct Plug* p);
+// Whether the unit has a second of what its player holds, which buttons2 and stick2 work.
+bool plugSecondPlayer(const struct Plug* p);
 // One of the memories above, or NULL (and size 0) where the set has none
 void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size);
 

@@ -197,7 +197,7 @@ static enum StickJob findStickJob(void) {
 }
 
 static void describeButtons(void) {
-	struct retro_input_descriptor descriptors[BUTTONS + 3];
+	struct retro_input_descriptor descriptors[BUTTONS + 6];
 	bool const beena = plug.beena && !plug.beena->keys;
 	for (size_t i = 0; i < BUTTONS; i++) {
 		descriptors[i] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
@@ -210,6 +210,11 @@ static void describeButtons(void) {
 			RETRO_DEVICE_ID_ANALOG_X, stickJob == STICK_DPAD ? "Left / Right" : "Stick X" };
 		descriptors[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 			RETRO_DEVICE_ID_ANALOG_Y, stickJob == STICK_DPAD ? "Up / Down" : "Stick Y" };
+	}
+	if (plugSecondPlayer(&plug)) {
+		descriptors[n++] = (struct retro_input_descriptor) { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Second Gun's Trigger" };
+		descriptors[n++] = (struct retro_input_descriptor) { 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Second Gun X" };
+		descriptors[n++] = (struct retro_input_descriptor) { 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Second Gun Y" };
 	}
 	descriptors[n] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
@@ -323,6 +328,14 @@ void retro_run(void) {
 		plug.stick[0] = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
 		plug.stick[1] = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
 		plug.buttons |= PLUG_A | PLUG_POINT;
+	}
+	if (plugSecondPlayer(&plug)) {
+		plug.buttons2 = 0;
+		for (size_t i = 0; i < BUTTONS; i++) {
+			plug.buttons2 |= input_state_cb(1, RETRO_DEVICE_JOYPAD, 0, buttons[i].id) ? buttons[i].bit : 0;
+		}
+		plug.stick2[0] = input_state_cb(1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		plug.stick2[1] = input_state_cb(1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 	}
 	typeKeys();
 	plugRunFrame(&plug);

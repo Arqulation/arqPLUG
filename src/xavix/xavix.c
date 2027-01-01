@@ -709,12 +709,18 @@ static bool batPulse(const struct Xavix* m, unsigned line) {
 // shot at the middle of the picture, and these give what it has before anyone calibrates it
 enum { GUN_SPOT = 6, GUN_LEFT = 17, GUN_TOP = 20, GUN_TOP_HUNT = 28 };   // (the hunting units' by shooting at a target)
 
-static unsigned gunLine(const struct Xavix* m) {
-	return (unsigned) (XAV_FIRST_LINE + XAV_HEIGHT / 2 + m->stick[1] * (XAV_HEIGHT / 2 - 1) / 32768);
+static bool gunSees(const int16_t stick[2], unsigned line) {
+	unsigned const at = (unsigned) (XAV_FIRST_LINE + XAV_HEIGHT / 2 + stick[1] * (XAV_HEIGHT / 2 - 1) / 32768);
+	return line + GUN_SPOT >= at && line <= at + GUN_SPOT;
 }
 
-static uint8_t gunRead(const struct Xavix* m, unsigned n) {
-	unsigned const x = (unsigned) (GUN_LEFT + 128 + m->stick[0] * 127 / 32768);
+// The second gun points away from the screen until someone holds it
+static bool gunHeld(const struct Xavix* m) {
+	return m->buttons2 || m->stick2[0] || m->stick2[1];
+}
+
+static uint8_t gunRead(const struct Xavix* m, const int16_t stick[2], unsigned n) {
+	unsigned const x = (unsigned) (GUN_LEFT + 128 + stick[0] * 127 / 32768);
 	unsigned const v = n < 2 ? x : m->s.line + m->gunTop;
 	return (uint8_t) (n & 1 ? v >> 8 : v);
 }
@@ -1029,6 +1035,9 @@ static uint8_t plainKeys(const struct Xavix* m) {
 	uint8_t v = 0;
 	for (unsigned i = 0; i < 8; i++) {
 		v |= (uint8_t) ((m->buttons & keys[i] ? 1u : 0u) << i);
+	}
+	if (m->gun == 1) {
+		v = (uint8_t) ((v & ~2) | (m->buttons2 & 0x10 ? 2 : 0));   // the second gun's trigger
 	}
 	return v;
 }
@@ -1610,7 +1619,8 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	case 0x6FF9: return m->region;
 	case 0x6FFA: return s->rasterX;
 	case 0x6FFB: return s->rasterY;
-	case 0x6FFC: case 0x6FFD: case 0x6FFE: case 0x6FFF: return m->gun ? gunRead(m, a & 3) : 0xFF;
+	case 0x6FFC: case 0x6FFD: case 0x6FFE: case 0x6FFF: return m->gun ? gunRead(m, m->stick, a & 3) : 0xFF;
+	case 0x7B18: case 0x7B19: case 0x7B1A: case 0x7B1B: return m->gun == 1 ? gunRead(m, m->stick2, a & 3) : 0xFF;
 	case 0x75F0: case 0x75F1: return s->sound[a & 15];
 	case 0x75F2: case 0x75F3: return 0;
 	case 0x75F4: case 0x75F5: {
@@ -2660,6 +2670,12 @@ void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]) {
 	m->stick[1] = stick[1];
 }
 
+void xavSecond(struct Xavix* m, uint16_t buttons, const int16_t stick[2]) {
+	m->buttons2 = buttons;
+	m->stick2[0] = stick[0];
+	m->stick2[1] = stick[1];
+}
+
 // Steps the timer by the CPU's cycles
 static void timerRun(struct Xavix* m, unsigned cycles) {
 	struct XavState* const s = &m->s;
@@ -2781,8 +2797,12 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 			s->eventStatus |= 1;
 			updateIrq(m);
 		}
-		if ((m->gun & s->eventEnable) && line + GUN_SPOT >= gunLine(m) && line <= gunLine(m) + GUN_SPOT) {
+		if ((m->gun & s->eventEnable) && gunSees(m->stick, line)) {
 			s->eventStatus |= m->gun;
+			updateIrq(m);
+		}
+		if (m->gun == 1 && (s->eventEnable & 2) && gunHeld(m) && gunSees(m->stick2, line)) {
+			s->eventStatus |= 2;
 			updateIrq(m);
 		}
 		if (line == XAV_FIRST_LINE + XAV_HEIGHT) {

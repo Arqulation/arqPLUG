@@ -194,7 +194,7 @@ an indirect mode** (`data bank : address`):
 | `0x7a00`–`0x7a03` | I/O ports 0 and 1: data and direction |
 | `0x7a80`, `0x7a81` | I/O event interrupt enable and status/ack |
 | `0x7b00`, `0x7b01`, `0x7b10`, `0x7b11` | Analog / mouse ports 0-3 |
-| `0x7b18`–`0x7b1b` | Light gun / pen 2: named, not emulated |
+| `0x7b18`–`0x7b1b` | Light gun / pen 2 position (read) |
 | `0x7b80`, `0x7b81` | ADC result and control |
 | `0x7b82`, `0x7b83` | Sleep control: named, not emulated |
 | `0x7c00`–`0x7c03` | Timer |
@@ -976,7 +976,9 @@ I2C devices.
 ### Other input devices
 
 - **Light gun / pen** (`0x6ffc`–`0x6fff`):
-  - Two guns of two bytes each, little-endian position.
+  - Two guns, each a little-endian X and line of two bytes. The first raises I/O event bit 0 as the beam passes it, the
+    second bit 1. On the two-gun boards the triggers are port 0 bits 0 and 1.
+  - Both programs add up every line's reading and take the middle, and drop a line count of `0xef` or `0xf0` and up.
   - One board adds `0x20` to the first byte and fires I/O event bit 0 every frame.
   - Unconnected reads give `0xff`.
 - **Steering wheel** (truck board):

@@ -562,6 +562,10 @@ void plugClock(struct Plug* p, uint32_t seconds) {
 	}
 }
 
+bool plugSecondPlayer(const struct Plug* p) {
+	return p->xav && p->xav->gun == 1;
+}
+
 bool plugStickUsed(const struct Plug* p) {
 	const struct PlugSet* const set = p->game.set;
 	if (p->beena) {
@@ -577,9 +581,6 @@ bool plugStickUsed(const struct Plug* p) {
 	}
 	if (p->xav) {
 		return p->xav->camera || p->xav->feet || p->xav->drawing || p->xav->mouse || p->xav->gun || p->xav->bat;
-	}
-	if (p->beena) {
-		return true;   // its pen
 	}
 	if (p->elan) {
 		return p->elan->gun;
@@ -624,6 +625,7 @@ void plugRunFrame(struct Plug* p) {
 	if (p->xav) {
 		p->xav->typed = p->typed;
 		xavButtons(p->xav, p->buttons, p->stick);
+		xavSecond(p->xav, p->buttons2, p->stick2);
 		p->soundFrames = xavRunFrame(p->xav, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->xav->width;
 		p->frame++;

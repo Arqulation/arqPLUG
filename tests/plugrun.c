@@ -8,7 +8,7 @@
 // as a PPM. PLUG_PPM_EVERY=n with a picture name writes every nth frame as <name>-<frame>.ppm too;
 // PLUG_REGIONS=1 prints each region the set loaded, its size and its CRC; PLUG_WAV=file writes the
 // sound as a WAV. PLUG_INPUT="frame:buttons:x:y,..." holds Plug's buttons (hex) and stick from each
-// frame on. PLUG_STATE_SAVE=frame:file writes a save state before that frame, and PLUG_STATE_LOAD=file
+// frame on, and PLUG_INPUT2 the second player's. PLUG_STATE_SAVE=frame:file writes a save state before that frame, and PLUG_STATE_LOAD=file
 // starts from one, its frames numbered on from where it was saved (so <frames> is still the last one).
 // PLUG_RUN_AHEAD=n runs n more frames after each and goes back, as a frontend's run-ahead does: nothing may change by it.
 // PLUG_CLOCK=n is the time a unit's clock starts at, in seconds from 1 January 2005.
@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
 		wavHeader(wav, 0);
 	}
 	const char* input = getenv("PLUG_INPUT");
+	const char* second = getenv("PLUG_INPUT2");
 	const char* const load = getenv("PLUG_STATE_LOAD");
 	if (getenv("PLUG_CLOCK")) {
 		plugClock(&plug, (uint32_t) strtoul(getenv("PLUG_CLOCK"), NULL, 10));
@@ -167,6 +168,12 @@ int main(int argc, char** argv) {
 			plug.stick[0] = (int16_t) x;
 			plug.stick[1] = (int16_t) y;
 			input += used + (input[used] == ',');
+		}
+		while (second && sscanf(second, "%lu:%x:%d:%d%n", &from, &buttons, &x, &y, &used) == 4 && from <= f) {
+			plug.buttons2 = (uint16_t) buttons;
+			plug.stick2[0] = (int16_t) x;
+			plug.stick2[1] = (int16_t) y;
+			second += used + (second[used] == ',');
 		}
 		struct timespec before, after;
 		clock_gettime(CLOCK_MONOTONIC, &before);
