@@ -164,7 +164,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - `pocketmr`: its camera gives no picture, which only what looks like a test screen asks for. Which way its motion
       sensor's Y axis points, for leaning left and right, isn't checked. In its photo app the creatures can be found and
       centred, but none has been caught in a picture yet.
-    - `pdcm2`: its camera is untried. What its key on port D pin 12 is called isn't known: alone it does nothing in the
+    - `pdcm2`: its camera's view is a plain grey picture, and its photo game with the frames doesn't switch the camera on
+      when OK is touched; why isn't known. Which camera chip it has isn't known either. What its key on port D pin 12 is called isn't known: alone it does nothing in the
       menu or the one game tried, so it has no button.
     - The toy stand: the toys' order on L and R follows the numbers their bases give, 1 to 6, and 7 isn't used. How
       long a real one takes to lock in after its number shows isn't known; a second works every time.

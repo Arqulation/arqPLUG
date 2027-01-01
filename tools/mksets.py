@@ -811,8 +811,8 @@ CARDS = {"jpad", "jpaddp", "segcarsh", "segdis16", "smatomo"}
 LOCKED = {"arcadege"}
 # Those whose panel tells of each frame on an interrupt pin
 FRAME_PULSES = {"kidizmp"}
-# Those with a camera (an OV2643)
-LENSES = {"kidizmp"}
+# Those with a camera (an OV2643; pdcm2's chip isn't known, and its program doesn't mind getting no answer)
+LENSES = {"kidizmp", "pdcm2"}
 # And with one on two lines of its own (a GC6153)
 LENSES_BESIDE = {"airobo"}
 # Those that measure a rechargeable cell and switch off when it's empty

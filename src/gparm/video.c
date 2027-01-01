@@ -382,7 +382,8 @@ static void drawBitmapLayer(struct GpArm* m, unsigned line, unsigned layer, uint
 	if (y >= m->lineHeight) return;
 	if (layerRows(attr)) {
 		uint32_t const entry = reg(m, layerAttr[layer] + 8) + 4 * y;
-		uint32_t const from = reg(m, layerSegment[layer]) + (gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16);
+		uint32_t const from = (m->oldNand ? 0 : reg(m, layerSegment[layer]))   // (the older chip's are whole addresses)
+		                      + (gfxHalf(m, entry) | (uint32_t) gfxHalf(m, entry + 2) << 16);
 		if (layer32(attr)) {
 			for (unsigned x = 0; x < m->lineWidth; x++) alphaPixel32(m, &m->line[x], from + ((x + xpos) & 0x1FF) * 4);
 			return;
