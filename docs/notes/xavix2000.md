@@ -949,3 +949,25 @@ The songs keep the same pace at twice the CPU's clock, so nothing says it has a 
 The slot machine console's start button (port 0's pin 5) and medal slot (port 1's pin 0) are high at rest and low when used,
 which MAME has the other way round. Every cartridge's program turns those two over as it reads them. Most only look for a
 change, but one looks at the level and took both as held down.
+
+## The toy robot controllers
+
+One console's controllers are toy robots, which talk to it down a serial line on port 1's pin 2. The pin rests high and its
+fall is I/O event 2. A byte is a start bit, eight data bits lowest first and upside down, and a stop bit, each 80 steps of
+the timer at prescaler 5 (5,120 cycles). The programs look a byte up in a table, where the ones they don't know are 0:
+
+| Value | Sent as | What |
+| --- | --- | --- |
+| `10`-`17` | `03 84 87 0f 90 1e 37 af` | The switches of a robot whose head is the cartridge |
+| `30`-`37` | `09 0a 95 96 18 1b 22 a5` | The switches of the first player's robot |
+| `70`-`77` | `28 2b ac 2e b2 b4 39 3a` | The same for the second player's |
+| `90`-`9f`, `b0`-`bf` | `40`-`4f`, `50`-`5f` | The first player's robot's number, and its complement |
+| `d0`-`df`, `f0`-`ff` | `60`-`6f`, `70`-`7f` | The same for the second player's |
+
+- The numbers are sent with even parity in bit 7. The console's own game knows 0 to 10.
+- The switches are bit 0, the attack, and bits 1 and 2, the two sides.
+- The program looks once a frame and drops both a number and a complement that don't match, so they have to come in the
+  same frame.
+- It forgets switches it hasn't heard of for three frames. Its own game takes any switches at all, even none down, for a
+  press, so a robot says nothing when it's left alone.
+- The second player's robot isn't connected, and neither are the two voltages the programs measure.

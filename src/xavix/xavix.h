@@ -174,6 +174,7 @@ struct Xavix {
 	bool fourKeys;   // four buttons on extra port 0's bits 0 to 3
 	bool mat;        // a mat's 40-bit register on extra port 2: bit 4 selects it, 3 is its clock, 5 its data
 	bool console0;   // the console cartridges that read those buttons on port 0 instead: bit 1 selects, 2 is the clock, 0 the data
+	bool robotHead;    // the toy robot on the line is a cartridge's own
 	uint8_t keyGrid;   // the buttons behind lines port 0 puts out: 1 the karaoke consoles', 2 the music console's
 	bool ball;         // a ball that raises I/O event 0 again and again while it moves
 	bool drums;        // two drum pads on the converter's channels 0 and 1

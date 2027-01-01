@@ -467,7 +467,8 @@ static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
 // ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
 
 // Whose motion controllers the console's receiver hears
-enum { RADIO_RACKET = 1, RADIO_BAT, RADIO_GOLF, RADIO_ROD };
+enum { RADIO_RACKET = 1, RADIO_BAT, RADIO_GOLF, RADIO_ROD, RADIO_ROBOT };
+enum { ROBOTS = 11 };   // the toy robots one console knows by number
 
 // The console's buttons, a bit of their register at a time, in the order they come: enter and back (A, B), then
 // down, up, left and right
@@ -501,7 +502,7 @@ static const uint8_t golfSwing[4] = { 6, 12, 4, 6 };
 
 // The cycles a bit lasts: what each program waits between two looks at the line, its interrupt's own time included
 static uint32_t radioBit(const struct Xavix* m) {
-	return m->radio == RADIO_RACKET ? 7434 : m->radio == RADIO_BAT ? 5650 : 8455;
+	return m->radio == RADIO_ROBOT ? 5180 : m->radio == RADIO_RACKET ? 7434 : m->radio == RADIO_BAT ? 5650 : 8455;
 }
 
 // Put bits at the end of the line's, first bit first
@@ -893,6 +894,8 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 	}
 	if (m->radio == RADIO_ROD) {
 		v = port ? (uint8_t) ((v & ~4) | (m->s.rodLines & 1) << 2) : (uint8_t) ((v & ~0x80) | (m->s.rodLines & 2) << 6);
+	} else if (port == 1 && m->radio == RADIO_ROBOT) {
+		v = (uint8_t) ((v & ~4) | (m->s.radioLeft ? m->s.radioBits & 1 : 1) << 2);
 	} else if (port == 1 && m->radio) {
 		v = (uint8_t) ((v & ~1) | (m->s.radioLeft ? m->s.radioBits & 1 : 1));
 	}
@@ -2357,6 +2360,10 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 		}
 	}
 	m->keyGrid = portsName == plugNameCrc("ekara", 5) ? 1 : portsName == plugNameCrc("hikara", 6) ? 2 : 0;
+	if (portsName == plugNameCrc("daig", 4)) {
+		m->radio = RADIO_ROBOT;
+		m->robotHead = set != plugNameCrc("tak_daig", 8);
+	}
 	m->ball = portsName == plugNameCrc("rad_fb", 6);
 	m->drums = portsName == plugNameCrc("taikodp", 7);
 	m->plainKeys = !m->keyGrid && !m->drums && !m->console0 && !m->mat && !m->drawing && !m->fourKeys;
@@ -2470,6 +2477,38 @@ static void timerRun(struct Xavix* m, unsigned cycles) {
 	}
 }
 
+// A byte as the toy robots send it: a start bit, the byte with its bits the other way up, a stop bit
+static uint32_t robotByte(unsigned byte) {
+	return (~byte & 0xFF) << 1 | 0x200;
+}
+
+static unsigned evenParity(unsigned code) {
+	return code | (0x6996u >> ((code ^ code >> 4) & 15) & 1) << 7;
+}
+
+// The toy robot that is the controller, silent until a switch is pressed: A, left and right are its three. One whose
+// head is the cartridge only says which are down. The console's own say who they are too, a number and its complement,
+// both in the same frame: the program looks once a frame, and drops a number without its complement. L and R change
+// which of the eleven it is; swing holds the number and, in its top two bits, whether they were down.
+static void robotTalk(struct Xavix* m) {
+	static const uint8_t heads[8] = { 0x03, 0x84, 0x87, 0x0F, 0x90, 0x1E, 0x37, 0xAF };
+	static const uint8_t others[8] = { 0x09, 0x0A, 0x95, 0x96, 0x18, 0x1B, 0x22, 0xA5 };
+	struct XavState* const s = &m->s;
+	unsigned const change = m->buttons >> 2 & 0xC0, fresh = change & ~s->swing;
+	unsigned const robot = ((s->swing & 15u) + (fresh & 0x80 ? 1 : fresh & 0x40 ? ROBOTS - 1 : 0)) % ROBOTS;
+	s->swing = (uint8_t) (change | robot);
+	if (s->radioLeft || !(m->buttons & 0x41C)) {
+		return;
+	}
+	unsigned const switches = (m->buttons >> 4 & 1) | (m->buttons >> 1 & 6);
+	s->radioClock = 0;
+	radioPut(m, robotByte((m->robotHead ? heads : others)[switches]) << 1 | 1, 11);   // its line rests high
+	if (!m->robotHead) {
+		radioPut(m, robotByte(evenParity(0x40u | robot)), 10);
+		radioPut(m, robotByte(evenParity(0x50u | (robot ^ 15u))), 10);
+	}
+}
+
 static void radioRun(struct Xavix* m, unsigned cycles) {
 	struct XavState* const s = &m->s;
 	if (m->radio == RADIO_ROD) {
@@ -2484,7 +2523,7 @@ static void radioRun(struct Xavix* m, unsigned cycles) {
 	s->radioBits >>= 1;
 	bool const is = --s->radioLeft ? s->radioBits & 1 : true;
 	if (was && !is) {
-		s->eventStatus |= s->eventEnable & 1;
+		s->eventStatus |= s->eventEnable & (m->radio == RADIO_ROBOT ? 4 : 1);
 		updateIrq(m);
 	}
 }
@@ -2512,6 +2551,8 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 		cameraHands(m);
 	} else if (m->feet) {
 		footSteps(m);
+	} else if (m->radio == RADIO_ROBOT) {
+		robotTalk(m);
 	} else if (m->radio == RADIO_ROD) {
 		rodMove(m);
 	} else if (m->radio) {
@@ -2571,7 +2612,11 @@ void xavLoaded(struct Xavix* m) {
 	s->cpu.jammed = s->cpu.jammed != 0;
 	s->highXUsed = s->highXUsed != 0;
 	s->timerRunning = s->timerRunning != 0;
-	s->swing = (uint8_t) (s->swing < 5 ? s->swing : 0);
+	if (m->radio == RADIO_ROBOT) {
+		s->swing = (uint8_t) ((s->swing & 0xC0) | (s->swing & 15) % ROBOTS);
+	} else {
+		s->swing = (uint8_t) (s->swing < 5 ? s->swing : 0);
+	}
 	s->radioLeft &= 63;
 	s->rodStep = (uint8_t) (s->rodStep <= ROD_SPEAK ? s->rodStep : ROD_IDLE);
 	s->rodLines &= 3;
