@@ -493,7 +493,7 @@ static void controlWrite(struct SpgSound* s, unsigned r, uint16_t v) {
 	case C_RAMP_DOWN:
 		s->control[r] = v & CTL(s, C_STATUS, first);
 		for (unsigned c = first; c < first + 16; c++) {
-			if ((old ^ s->control[r]) & v >> (c & 15) & 1) {
+			if ((old ^ s->control[r]) & v & BIT(c)) {
 				s->voice[c].rampFrames = rampFrames(s, c);
 			}
 		}
