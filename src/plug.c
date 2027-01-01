@@ -20,6 +20,7 @@
 #include "gparm/gparm.h"
 #include "w90/w90.h"
 #include "pollux/pollux.h"
+#include "pcf8563.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -559,6 +560,17 @@ void plugReset(struct Plug* p) {
 void plugClock(struct Plug* p, uint32_t seconds) {
 	if (p->beena) {
 		p->beena->s.began = seconds - (uint32_t) (p->beena->s.frames / 60);
+	}
+	// Two units' programs only show the time and the weekday, which one counts from Monday, and take 99 for the year as the
+	// mark of a clock that has been set
+	bool const rotom = p->gparm && p->game.set->name == plugNameCrc("rotom2", 6);
+	uint8_t* const r = p->gpl && p->gpl->motionUnit ? p->gpl->s.dayClock.data : p->gparm && p->gparm->clockChip ? p->gparm->s.clock.data : NULL;
+	if (r) {
+		pcf8563Set(r, seconds);
+		if (p->gpl) r[6] = (uint8_t) ((r[6] + 6) % 7);
+		if (p->gpl || rotom) r[8] = 0x99;
+	} else if (p->gparm && p->gparm->oldNand) {
+		ds1337Set(p->gparm->s.clock.data, seconds);
 	}
 }
 

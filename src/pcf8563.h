@@ -30,11 +30,48 @@ static inline void pcf8563Second(uint8_t* r) {
 	r[8] = r[8] < 0x99 ? bcdNext(r[8]) : 0;
 }
 
+static inline uint8_t bcdOf(uint32_t v) {
+	return (uint8_t) (v / 10 << 4 | v % 10);
+}
+
+// Set to a time, in seconds from 1 January 2005, as if its battery had kept it
+static inline void pcf8563Set(uint8_t* r, uint32_t seconds) {
+	static uint8_t const length[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	uint32_t days = seconds / 86400, year = 5, month = 0;
+	seconds %= 86400;
+	r[0] &= 0xDF;
+	r[2] = bcdOf(seconds % 60);
+	r[3] = bcdOf(seconds / 60 % 60);
+	r[4] = bcdOf(seconds / 3600);
+	r[6] = (uint8_t) ((days + 6) % 7);   // that day was a Saturday
+	while (days >= (year & 3 ? 365u : 366u)) days -= year++ & 3 ? 365 : 366;
+	for (;; month++) {
+		uint32_t const n = length[month] + (month == 1 && !(year & 3));
+		if (days < n) break;
+		days -= n;
+	}
+	r[5] = bcdOf(days + 1);
+	r[7] = bcdOf(month + 1);
+	r[8] = bcdOf(year % 100);
+}
+
 // The DS1337's (device byte D0): registers 0 to 6 are the seconds, minutes, hours, weekday from 1, day, month and year
 static inline void ds1337Second(uint8_t* r) {
 	uint8_t c[9] = { 0, 0, r[0], r[1], r[2], r[4], (uint8_t) ((r[3] + 6) % 7), r[5], r[6] };
 	pcf8563Second(c);
 	r[0] = c[2] & 0x7F;
+	r[1] = c[3];
+	r[2] = c[4];
+	r[3] = c[6] + 1;
+	r[4] = c[5];
+	r[5] = c[7];
+	r[6] = c[8];
+}
+
+static inline void ds1337Set(uint8_t* r, uint32_t seconds) {
+	uint8_t c[9] = { 0 };
+	pcf8563Set(c, seconds);
+	r[0] = c[2];
 	r[1] = c[3];
 	r[2] = c[4];
 	r[3] = c[6] + 1;

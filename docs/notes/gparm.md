@@ -128,6 +128,8 @@ the wirings in a table.
   to the right and 7 towards the player. The program takes the sensor for dead until register 6 has changed four times,
   as a real one's last bit always flickers, and the games then ignore it.
 - A clock chip like the DS1337 is at I2C address `0xD0`, on port D pins 14 (clock) and 15 (data).
+  The clock chips get the time of day from the frontend. `rotom2` wants 99 for the year, its mark of a clock that's set,
+  or it warns that the clock was reset.
 - The touch panel: port F pin 5 is low while touched, and its fall raises external interrupt 6 (`0xD0100020`, on in
   bits 0 and 1, seen in 6 and 7). A timer then reads across on ADC channel 1 and down on channel 0, in the top ten bits.
   The program's limits are 52 to 917 across and 719 to 99 down, which it takes as 5 and 230 on both.
