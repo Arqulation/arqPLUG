@@ -176,6 +176,16 @@ struct Xavix {
 	bool console0;   // the console cartridges that read those buttons on port 0 instead: bit 1 selects, 2 is the clock, 0 the data
 	bool robotHead;    // the toy robot on the line is a cartridge's own
 	uint8_t keyGrid;   // the buttons behind lines port 0 puts out: 1 the karaoke consoles', 2 the music console's
+	uint8_t keyboard;        // a keyboard on the external bus (1 or 2, its layout), its held keys in typed (plug.h)
+	uint64_t typed;
+	bool bat;                // a bat with a tilt sensor and a swing sensor
+	bool panels;             // a mat of six panels on extra port 0
+	bool mouse;              // a mouse on the second pair of axes, its button on port 0's pin 7
+	bool swapped;            // A and Y change places: the list has a gun's trigger on Y
+	bool downEnters;         // A is its down too, which is what chooses in its menus
+	uint8_t gun;             // a light gun, and the event that says it has seen the beam, as its bit
+	uint8_t gunTop;          // what its line count reads at the picture's first line, less that line
+	bool swords;             // swings coded as the rackets' are, by a board that says so on port 1's pin 5
 	bool ball;         // a ball that raises I/O event 0 again and again while it moves
 	bool drums;        // two drum pads on the converter's channels 0 and 1
 	bool plainKeys;    // no port list has its buttons: they're port 0's pins in order

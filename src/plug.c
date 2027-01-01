@@ -217,6 +217,8 @@ bool plugLoad(struct Plug* p, const char* path) {
 			memcpy(p->xav->s.eeprom.data, i2c->data, i2c->size < I2CMEM_MAX ? i2c->size : I2CMEM_MAX);
 		}
 		p->fps = p->xav->pal ? 50.0 : 60.0;
+		p->touch = p->xav->gun != 0;
+		p->keyboard = p->xav->keyboard ? PLUG_KEYBOARD_LAPTOP : PLUG_KEYBOARD_NONE;
 	} else if (p->family == PLUG_FAMILY_VT1682) {
 		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINROM];
 		struct PlugRegionData const* const eeprom = &p->game.region[PLUG_R_SEEPROM];
@@ -529,7 +531,7 @@ bool plugStickUsed(const struct Plug* p) {
 		return gplStickUsed(p->gpl);
 	}
 	if (p->xav) {
-		return p->xav->camera || p->xav->feet || p->xav->drawing;
+		return p->xav->camera || p->xav->feet || p->xav->drawing || p->xav->mouse || p->xav->gun || p->xav->bat;
 	}
 	if (p->x2) {
 		return x2Hands(p->x2);
@@ -569,6 +571,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->xav) {
+		p->xav->typed = p->typed;
 		xavButtons(p->xav, p->buttons, p->stick);
 		p->soundFrames = xavRunFrame(p->xav, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->width = p->xav->width;

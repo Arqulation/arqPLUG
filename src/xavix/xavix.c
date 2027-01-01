@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "xavix.h"
+#include "../plug.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -138,6 +139,53 @@ static inline uint8_t* extRamAt(const struct Xavix* m, uint32_t a) {
 	return NULL;
 }
 
+
+// A keyboard on the external bus at 0xE00000, a key a bit. The address's low lines pick from eight rows, or on the mail
+// console port 0's and port 1's first from nine. A number is a typed key's bit and one more, or from 128 a button's
+enum { KEYS_BANK = 0xE0 };
+#define BUTTON_KEY(n) (128 + (n))
+static const uint8_t keyRows[8][8] = {
+#define K(name) (PLUG_KEY_##name + 1)
+#define D(n) (PLUG_KEY_0 + (n) + 1)
+#define L(c) ((c) - 'A' + 1)
+	{ D(6), D(5), D(4), D(3), D(2), D(1), K(HOME), D(7) },
+	{ BUTTON_KEY(6), BUTTON_KEY(7), BUTTON_KEY(8), BUTTON_KEY(9), BUTTON_KEY(0), BUTTON_KEY(1), BUTTON_KEY(2), BUTTON_KEY(3) },
+	{ K(SMALL), K(MODE), K(ERASE), K(CARET), K(MINUS), D(0), D(9), D(8) },
+	{ L('I'), L('U'), L('Y'), L('T'), L('R'), L('E'), L('W'), L('Q') },
+	{ K(BRACKET), K(AT), L('P'), L('O'), L('F'), L('D'), L('S'), L('A') },
+	{ 0, K(COLON), K(SEMICOLON), L('L'), L('K'), L('J'), L('H'), L('G') },
+	{ L('M'), L('N'), L('B'), L('V'), L('C'), L('X'), L('Z'), 0 },
+	{ K(ENTER), K(SHIFT), K(RO), K(SLASH), K(PERIOD), K(COMMA), K(SPACE), 0 },
+};
+static const uint8_t mailRows[9][8] = {
+	{ D(1), D(2), D(3), D(4), BUTTON_KEY(0), BUTTON_KEY(2), BUTTON_KEY(1), BUTTON_KEY(3) },
+	{ D(5), D(6), D(7), D(8), D(9), D(0), K(MINUS), K(CARET) },
+	{ L('Q'), L('W'), L('E'), L('R'), L('T'), L('Y'), L('U'), L('I') },
+	{ BUTTON_KEY(4), BUTTON_KEY(5), K(ERASE), L('O'), L('P'), K(AT), K(ENTER), 0 },
+	{ L('A'), L('S'), L('D'), L('F'), L('G'), L('H'), L('J'), L('K') },
+	{ L('L'), K(SEMICOLON), K(COLON), K(COMMA), K(PERIOD), K(SLASH), BUTTON_KEY(8), K(SHIFT) },
+	{ 0, L('Z'), L('X'), L('C'), L('V'), L('B'), L('N'), L('M') },
+	{ K(HOME), BUTTON_KEY(11), 0, 0, 0, K(SPACE), 0, 0 },
+	{ 0, 0, BUTTON_KEY(7), BUTTON_KEY(9), BUTTON_KEY(6), 0, 0, 0 },
+#undef K
+#undef D
+#undef L
+};
+
+static uint8_t keyboardRead(const struct Xavix* m, uint32_t a) {
+	bool const mail = m->keyboard == 2;
+	unsigned const rows = mail ? (unsigned) (m->s.portData[0] & m->s.portDir[0]) | (m->s.portData[1] & m->s.portDir[1] & 1u) << 8 : a & 255;
+	uint8_t v = 0;
+	for (unsigned row = 0; row < 9; row++) {
+		for (unsigned i = 0; i < 8 && (rows >> row & 1); i++) {
+			unsigned const key = mail ? mailRows[row][i] : keyRows[row][i];
+			bool const down = key >= 128 ? m->buttons >> (key - 128) & 1 : key && (m->typed >> (key - 1) & 1);
+			v |= (uint8_t) (down << i);
+		}
+	}
+	return v;
+}
+
 static inline uint8_t extRead(const struct Xavix* m, uint32_t a) {
 	if (m->extRam) {
 		const uint8_t* const r = extRamAt(m, a);
@@ -192,6 +240,9 @@ static inline uint8_t bankRead(struct Xavix* m, uint8_t b, uint16_t a) {
 	}
 	if (m->flash && b >= 0xC0 && b < 0xE0) {
 		return busRead(m, (uint32_t) b << 16 | a);
+	}
+	if (m->keyboard && b == KEYS_BANK && a < 256) {
+		return keyboardRead(m, a);
 	}
 	uint32_t const at = ((uint32_t) b << 16 | a) & 0x7FFFFF;
 	// A cartridge's EEPROM answers at the top of the cartridge's space while 0x7901 bit 3 is set
@@ -467,7 +518,7 @@ static void soundWrite(struct Xavix* m, unsigned r, uint8_t v) {
 // ---- The I/O ports, with the EEPROM on port 1 and the buttons on the pins ----
 
 // Whose motion controllers the console's receiver hears
-enum { RADIO_RACKET = 1, RADIO_BAT, RADIO_GOLF, RADIO_ROD, RADIO_ROBOT };
+enum { RADIO_RACKET = 1, RADIO_BAT, RADIO_GOLF, RADIO_ROD, RADIO_ROBOT, RADIO_BATON, RADIO_PAD };
 enum { ROBOTS = 11 };   // the toy robots one console knows by number
 
 // The console's buttons, a bit of their register at a time, in the order they come: enter and back (A, B), then
@@ -502,7 +553,7 @@ static const uint8_t golfSwing[4] = { 6, 12, 4, 6 };
 
 // The cycles a bit lasts: what each program waits between two looks at the line, its interrupt's own time included
 static uint32_t radioBit(const struct Xavix* m) {
-	return m->radio == RADIO_ROBOT ? 5180 : m->radio == RADIO_RACKET ? 7434 : m->radio == RADIO_BAT ? 5650 : 8455;
+	return m->radio == RADIO_ROBOT ? 5180 : m->radio == RADIO_BATON ? 6400 : m->radio == RADIO_PAD ? 2940 : m->radio == RADIO_RACKET ? 7434 : m->radio == RADIO_BAT ? 5650 : 8455;
 }
 
 // Put bits at the end of the line's, first bit first
@@ -530,17 +581,22 @@ static void golfFrame(struct Xavix* m, unsigned a, unsigned b) {
 	radioPut(m, 3, 2);
 }
 
+// A racket's code as it goes out: a low start bit, six bits highest first, a high stop bit
+static uint32_t racketBits(unsigned code) {
+	uint32_t bits = 1u << 7;
+	for (unsigned n = 0; n < 6; n++) {
+		bits |= (uint32_t) (code >> (5 - n) & 1) << (n + 1);
+	}
+	return bits;
+}
+
 // What this picture's part of a swing sends
 static void radioFrame(struct Xavix* m) {
 	struct XavState* const s = &m->s;
 	if (m->radio == RADIO_RACKET) {
 		// The first player's codes: a forehand and a backhand, both harder with R held, and the racket's button, which tosses the ball
 		static const uint8_t codes[5] = { 0x25, 0x1B, 0x34, 0x16, 0x0A };
-		uint32_t bits = 1u << 7;
-		for (unsigned n = 0; n < 6; n++) {
-			bits |= (uint32_t) (codes[s->swing] >> (5 - n) & 1) << (n + 1);
-		}
-		radioPut(m, bits, 8);
+		radioPut(m, racketBits(codes[s->swing]), 8);
 	} else if (m->radio == RADIO_BAT) {
 		if (s->swing >= 2) {
 			radioPut(m, (s->swing == 2 ? 0x51u : 0x4Au) << 2 | 2, 9);   // the ball: its two pitches
@@ -555,6 +611,112 @@ static void radioFrame(struct Xavix* m) {
 		golfFrame(m, 32, s->swing == 3 ? way : 64 - way);
 	}
 	radioPut(m, 1, 1);
+}
+
+// ---- The baton ----
+
+// Each move sends a number and then its complement, five bits each and lowest first. A bit is how long it is from one
+// fall of the line to the next: short for a one. The first gap is longer
+static void batonTalk(struct Xavix* m) {
+	static const struct { uint16_t key; uint8_t code; } moves[] = {
+		{ 0x10, 1 }, { 0x20, 13 }, { 0x01, 1 }, { 0x02, 7 }, { 0x04, 11 }, { 0x08, 3 }, { 0x40, 5 }, { 0x80, 9 },
+	};
+	unsigned code = 0;
+	for (unsigned i = 0; i < sizeof moves / sizeof *moves && !code; i++) {
+		code = m->buttons & moves[i].key ? moves[i].code : 0;
+	}
+	if (!code || m->s.radioLeft) {
+		return;
+	}
+	radioPut(m, 1, 1);
+	unsigned const bits = code | (~code & 31) << 5;
+	for (unsigned i = 0; i < 10; i++) {
+		unsigned const gap = (bits >> i & 1 ? 2 : 4) + (i ? 0 : 2);
+		radioPut(m, (1u << gap) - 2, gap);
+	}
+	radioPut(m, 2, 2);
+}
+
+// A pad that sends six buttons: a long low start, a high, then twelve bits of three parts each, a one being a low line.
+// Two of them only keep the line changing and the last four are parities of some of the rest
+static void padTalk(struct Xavix* m) {
+	// The program's bits 0, 1, 4, 5, 6 and 7: a movement of the arm, cancel, the button, and three more movements, of which
+	// the second is a slash and the third steps through the menus for as long as it's held
+	static const uint16_t keys[6] = { PLUG_Y, PLUG_X, PLUG_A, PLUG_LEFT, PLUG_B, PLUG_RIGHT };
+	static const uint8_t at[6] = { 5, 7, 0, 1, 3, 4 };
+	bool b[12] = { false };
+	bool any = false;
+	for (unsigned i = 0; i < 6; i++) {
+		b[at[i]] = m->buttons & keys[i];
+		any |= b[at[i]];
+	}
+	if (m->s.radioLeft || (!any && !m->s.swing)) {
+		return;
+	}
+	m->s.swing = any ? 4 : m->s.swing - 1;   // and a few times more when all are let go
+	b[2] = !(b[0] && b[1]);
+	b[6] = !(b[4] && b[5]);
+	b[8] = !(b[0] ^ b[3] ^ b[7]);
+	b[9] = b[5] ^ b[4] ^ b[0];
+	b[10] = !(b[7] ^ b[5] ^ b[3] ^ b[1]);
+	b[11] = b[7] ^ b[5] ^ b[4] ^ b[1];
+	radioPut(m, 1, 1);
+	radioPut(m, 7u << 7, 10);
+	for (unsigned i = 0; i < 12; i++) {
+		radioPut(m, b[i] ? 0 : 7, 3);
+	}
+	radioPut(m, 1, 1);
+}
+
+// The swords send the rackets' codes for as long as a button is down: A is a full swing one way and X a lighter one, Y
+// and L the same the other way, R the lightest, and B the trigger on the hilt
+static void swordTalk(struct Xavix* m) {
+	static const struct { uint16_t key; uint8_t code; } moves[] = {
+		{ 0x10, 0x16 }, { 0x20, 0x08 }, { 0x40, 0x25 }, { 0x80, 0x0A }, { 0x100, 0x1B }, { 0x200, 0x34 },
+	};
+	for (unsigned i = 0; i < sizeof moves / sizeof *moves && !m->s.radioLeft; i++) {
+		if (m->buttons & moves[i].key) {
+			radioPut(m, 1, 1);
+			radioPut(m, racketBits(moves[i].code), 8);
+			radioPut(m, 1, 1);
+		}
+	}
+}
+
+// ---- The baseball bat ----
+
+// Two axes of tilt on channels 0 and 1, signed, and a sensor in the handle that pulses while it is swung: the program
+// counts the pulses in a frame for how hard. The d-pad or the stick tilts it, X is a swing and Y a soft one
+static uint8_t batTilt(const struct Xavix* m, unsigned axis) {
+	int v = m->stick[axis] / 258;
+	if (m->buttons & (axis ? 0x02 : 0x08)) {
+		v = 127;
+	} else if (m->buttons & (axis ? 0x01 : 0x04)) {
+		v = -127;
+	}
+	return (uint8_t) v;
+}
+
+static bool batPulse(const struct Xavix* m, unsigned line) {
+	return ((m->buttons & 0x40) && line % 24 == 0) || ((m->buttons & 0x80) && line % 64 == 0);
+}
+
+// ---- The light gun ----
+
+// A light sensor: on each line the beam passes it, the chip keeps the beam's place and raises an event. The program
+// takes the middle of them all. The stick is where it points.
+// Lines either way, and the counts at the picture's left edge and the first line: one program's own calibration takes a
+// shot at the middle of the picture, and these give what it has before anyone calibrates it
+enum { GUN_SPOT = 6, GUN_LEFT = 17, GUN_TOP = 20, GUN_TOP_HUNT = 28 };   // (the hunting units' by shooting at a target)
+
+static unsigned gunLine(const struct Xavix* m) {
+	return (unsigned) (XAV_FIRST_LINE + XAV_HEIGHT / 2 + m->stick[1] * (XAV_HEIGHT / 2 - 1) / 32768);
+}
+
+static uint8_t gunRead(const struct Xavix* m, unsigned n) {
+	unsigned const x = (unsigned) (GUN_LEFT + 128 + m->stick[0] * 127 / 32768);
+	unsigned const v = n < 2 ? x : m->s.line + m->gunTop;
+	return (uint8_t) (n & 1 ? v >> 8 : v);
 }
 
 // ---- The fishing rod, by way of a radio chip in the cartridge ----
@@ -879,6 +1041,9 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 			v ^= (uint8_t) p->mask[n];
 		}
 	}
+	if (port == 1 && m->swords) {
+		v |= 0x20;
+	}
 	if (m->keyGrid && port == (m->keyGrid == 1)) {
 		v |= gridKeys(m);
 	}
@@ -898,6 +1063,9 @@ static uint8_t portPins(const struct Xavix* m, unsigned port) {
 		v = (uint8_t) ((v & ~4) | (m->s.radioLeft ? m->s.radioBits & 1 : 1) << 2);
 	} else if (port == 1 && m->radio) {
 		v = (uint8_t) ((v & ~1) | (m->s.radioLeft ? m->s.radioBits & 1 : 1));
+	}
+	if (port == 0 && m->mouse) {
+		v = (uint8_t) ((v & ~0x80) | (m->buttons & 0x10) << 3);
 	}
 	if (port == 0 && m->console0) {
 		v = (uint8_t) ((v & ~1) | !consoleKey(m));
@@ -937,6 +1105,12 @@ static uint8_t xioRead(struct Xavix* m, unsigned n) {
 	}
 	if (n == 0 && m->plainKeys) {
 		input |= plainKeys(m);
+	}
+	if (n == 0 && m->panels) {
+		static const uint16_t keys[6] = { 0x10, 0x20, 0x40, 0x80, 0x08, 0x04 }; // A chooses, B, X and Y, right and left
+		for (unsigned i = 0; i < 6; i++) {
+			input |= (uint8_t) ((m->buttons & keys[i] ? 1u : 0u) << i);
+		}
 	}
 	if (n == 0 && m->fourKeys) {
 		static const uint16_t keys[4] = { 0x20, 0x04, 0x08, 0x10 }; // B, left, right, A
@@ -1436,7 +1610,7 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	case 0x6FF9: return m->region;
 	case 0x6FFA: return s->rasterX;
 	case 0x6FFB: return s->rasterY;
-	case 0x6FFC: case 0x6FFD: case 0x6FFE: case 0x6FFF: return 0xFF;
+	case 0x6FFC: case 0x6FFD: case 0x6FFE: case 0x6FFF: return m->gun ? gunRead(m, a & 3) : 0xFF;
 	case 0x75F0: case 0x75F1: return s->sound[a & 15];
 	case 0x75F2: case 0x75F3: return 0;
 	case 0x75F4: case 0x75F5: {
@@ -1459,7 +1633,7 @@ static uint8_t lowRead(struct Xavix* m, uint16_t a) {
 	case 0x7A80: return s->eventEnable;
 	case 0x7A81: return s->eventStatus;
 	case 0x7B00: case 0x7B01: return m->mouseRest[a & 1];
-	case 0x7B10: case 0x7B11: return m->drawing ? (uint8_t) s->penMoved[a & 1] : m->mouseRest[2 + (a & 1)];
+	case 0x7B10: case 0x7B11: return m->drawing || m->mouse ? (uint8_t) s->penMoved[a & 1] : m->mouseRest[2 + (a & 1)];
 	case 0x7B80: return s->adc;
 	// Conversions finish at once, so bit 7, which programs wait on after starting one, reads done
 	case 0x7B81: return (uint8_t) (s->adcControl | 0x80);
@@ -1596,11 +1770,14 @@ static void lowWrite(struct Xavix* m, uint16_t a, uint8_t v) {
 		updateIrq(m);
 		break;
 	case 0x7A81: s->eventStatus &= (uint8_t) ~v; updateIrq(m); break;
-	case 0x7B10: case 0x7B11: s->penMoved[a & 1] = 0; break;
+	case 0x7B10: case 0x7B11: s->penMoved[a & 1] = (int8_t) v; break;
 	case 0x7B81:
 		s->adcControl = v;
 		// The camera is on channel 0; the only other thing wired is the battery, which reads full
 		s->adc = m->camera && !(v & 0x13) ? cameraLight(m) : 0xFF;
+		if (m->bat && !(v & 0x12)) {
+			s->adc = batTilt(m, v & 1);
+		}
 		if (m->drums && !(v & 0x12)) {
 			s->adc = m->buttons & (v & 1 ? 0xA0 : 0x50) ? 0x80 : 0;   // A or X the skin, B or Y the rim
 		}
@@ -2365,8 +2542,30 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 		m->robotHead = set != plugNameCrc("tak_daig", 8);
 	}
 	m->ball = portsName == plugNameCrc("rad_fb", 6);
+	m->gun = set == plugNameCrc("gungunad", 8) || set == plugNameCrc("gungunrv", 8) ? 1 : 0;
+	m->gunTop = GUN_TOP;
+	if (set == plugNameCrc("rad_hnt", 7) || set == plugNameCrc("rad_hnt2", 8)) {
+		m->gun = 8;
+		m->gunTop = GUN_TOP_HUNT;
+		m->swapped = true;
+	}
+	m->downEnters = set == plugNameCrc("rad_snow", 8);
+	if (set == plugNameCrc("tak_comt", 8)) {
+		m->radio = RADIO_BATON;
+	}
+	if (set == plugNameCrc("tmy_rkmj", 8)) {
+		m->radio = RADIO_PAD;
+	}
+	m->bat = set == plugNameCrc("rad_bb2", 7);
+	m->swords = set == plugNameCrc("tak_zuba", 8);
+	if (m->swords) {
+		m->radio = RADIO_RACKET;
+	}
 	m->drums = portsName == plugNameCrc("taikodp", 7);
-	m->plainKeys = !m->keyGrid && !m->drums && !m->console0 && !m->mat && !m->drawing && !m->fourKeys;
+	m->keyboard = set == plugNameCrc("epo_mail", 8) ? 2 : portsName == plugNameCrc("tvpc_tom", 8) ? 1 : 0;
+	m->mouse = m->keyboard == 1;
+	m->panels = set == plugNameCrc("mrangbat", 8);
+	m->plainKeys = !m->keyGrid && !m->keyboard && !m->panels && !m->drums && !m->console0 && !m->mat && !m->drawing && !m->fourKeys;
 	for (unsigned n = 0; n < 12; n++) {
 		m->plainKeys &= m->ports->port[n] == 255;
 	}
@@ -2451,6 +2650,12 @@ void xavReset(struct Xavix* m, bool power) {
 
 void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
+	if (m->swapped) {
+		m->buttons = (uint16_t) ((buttons & ~(PLUG_A | PLUG_Y)) | (buttons & PLUG_A ? PLUG_Y : 0) | (buttons & PLUG_Y ? PLUG_A : 0));
+	}
+	if (m->downEnters && (buttons & PLUG_A)) {
+		m->buttons |= PLUG_DOWN;
+	}
 	m->stick[0] = stick[0];
 	m->stick[1] = stick[1];
 }
@@ -2540,10 +2745,11 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 		s->clockFrames = 0;
 		clockSecond(m);
 	}
-	if (m->drawing) {
-		// The stick is the pen, up to three pixels of 16 steps a frame; its second axis counts upwards
+	if (m->drawing || m->mouse) {
+		// The stick is the pen, up to three pixels of 16 steps a frame, or the mouse, whose steps are dots; the second
+		// axis counts upwards
 		for (unsigned i = 0; i < 2; i++) {
-			int const step = m->stick[i] * 48 / 32767, at = s->penMoved[i] + (i ? -step : step);
+			int const step = m->stick[i] * (m->mouse ? 4 : 48) / 32767, at = s->penMoved[i] + (i ? -step : step);
 			s->penMoved[i] = (int8_t) (at < -127 ? -127 : at > 127 ? 127 : at);
 		}
 	}
@@ -2553,6 +2759,12 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 		footSteps(m);
 	} else if (m->radio == RADIO_ROBOT) {
 		robotTalk(m);
+	} else if (m->radio == RADIO_BATON) {
+		batonTalk(m);
+	} else if (m->radio == RADIO_PAD) {
+		padTalk(m);
+	} else if (m->swords) {
+		swordTalk(m);
 	} else if (m->radio == RADIO_ROD) {
 		rodMove(m);
 	} else if (m->radio) {
@@ -2563,6 +2775,14 @@ size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t mo
 		s->line = (uint16_t) line;
 		if (m->ball && (m->buttons & 0x40) && line % 46 == 0 && (s->eventEnable & 1)) {
 			s->eventStatus |= 1;   // X throws the ball, which pulses while it moves: 23 to 40 steps of 2048 cycles apart
+			updateIrq(m);
+		}
+		if (m->bat && batPulse(m, line) && (s->eventEnable & 1)) {
+			s->eventStatus |= 1;
+			updateIrq(m);
+		}
+		if ((m->gun & s->eventEnable) && line + GUN_SPOT >= gunLine(m) && line <= gunLine(m) + GUN_SPOT) {
+			s->eventStatus |= m->gun;
 			updateIrq(m);
 		}
 		if (line == XAV_FIRST_LINE + XAV_HEIGHT) {

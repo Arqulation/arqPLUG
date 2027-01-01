@@ -971,3 +971,46 @@ the timer at prescaler 5 (5,120 cycles). The programs look a byte up in a table,
 - It forgets switches it hasn't heard of for three frames. Its own game takes any switches at all, even none down, for a
   press, so a robot says nothing when it's left alone.
 - The second player's robot isn't connected, and neither are the two voltages the programs measure.
+
+## More controllers, by what their programs read
+
+### Light guns
+
+The chip keeps the beam's place when a gun sees it: `0x6FFC`/`0x6FFD` is how far along the line, `0x6FFE`/`0x6FFF` the line,
+and it raises an I/O event (0 on two units, 3 on the two hunting ones). A gun sees the beam on a dozen lines running, and the
+programs average them. Two places come from the programs: in one unit's own calibration, a shot at the middle of the picture
+gives 145 along and 148 down with nothing calibrated. The hunting units read 8 lines further down, by shooting at a target.
+The second gun (`0x7B18`-`0x7B1B`, event 1) isn't connected.
+
+### Swords
+
+The rackets' signal and codes, with a high before each. Code `0x16` is a full swing one way, and `0x08` is the trigger on the
+hilt, which chooses. Port 1's pin 5 is high at rest. The second sword isn't connected.
+
+### The baton
+
+Timer steps of 6,400 cycles, bits told by the time from one fall to the next: 2 steps a one, 4 a nought, 2 more on the first.
+Ten bits, a number of five and its complement, lowest first. 1 to 12 are the movements and 13 steps the menus' cursor. In
+another mode the program also talks to the baton, which isn't done.
+
+### The pad on the arm
+
+Steps of 2,940 cycles: a start of seven low and three high, then twelve bits of three steps, low for a one. Six are
+buttons and movements, two keep the line changing and the last four are parities. The program keeps what it last heard, so
+letting go has to be sent, and more than once.
+
+### The baseball bat
+
+Converter channels 0 and 1 are its tilt, signed, 16 directions as the program reads them. While it is swung a sensor pulses
+event 0: two pulses in a frame are a soft swing, four to seven a middling one and eight a hard one. The title wants a swing.
+
+### The television computers
+
+A mouse on `0x7B10`/`0x7B11`, which the program reads and sets back to where it wants it, its button on port 0's pin 7; an
+icon opens on two presses within 30 frames. The keyboard is eight rows at bank `0xE0`: each low address line that is high
+picks one, and a held key reads as a one. Four of the five share one layout.
+The fifth has no mouse. Port 0's eight pins and port 1's first pick from nine rows there, and the same address reads them.
+
+### The mat of six panels
+
+Extra port 0, high when stepped on: pin 0 chooses, 1 to 3 are the three symbols, 4 and 5 go right and left.
