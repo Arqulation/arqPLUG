@@ -242,7 +242,7 @@ static bool fetch(SOUND_BUS* m, unsigned c) {
 	} else if (wide(s, c)) {
 		if (tone != TONE_SOFTWARE && raw == 0xFFFF) {
 			if (tone == TONE_ONE_SHOT) {
-				stop(s, c);
+				end(s, c);
 				return false;
 			}
 			loop(s, c);
@@ -473,7 +473,9 @@ static void controlWrite(struct SpgSound* s, unsigned r, uint16_t v) {
 			if ((v & bit) && !(CTL(s, C_STOP, c) & bit) && !(CTL(s, C_STATUS, c) & bit)) {
 				start(s, c);
 			} else if (!(v & bit) && (CTL(s, C_STATUS, c) & bit)) {
-				stop(s, c);
+				// Disabling a channel marks it stopped too (the SPG290 guide, ChEn): programs enable every
+				// channel once and start each by clearing its mark
+				end(s, c);
 			}
 		}
 		return;

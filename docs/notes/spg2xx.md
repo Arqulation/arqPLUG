@@ -177,7 +177,8 @@ copies at once.
   - 4 and 5: the beat base and beat count. In register 5, bit 15 enables the beat interrupt and
     bit 14 is its status; writing 1 to bit 14 clears it.
   - 6–9: envelope clocks, 4 bits a channel.
-  - 10: ramp down. 11: stopped (write 1 to clear). 13: control (bit 9 turns off interpolation,
+  - 10: ramp down. 11: stopped (write 1 to clear): set however a channel stops, by its sample's or envelope's end or by
+    being disabled, and it can't start again until it's cleared. 13: control (bit 9 turns off interpolation,
     bits 6–7 set the mix level). 15: channel status (read only).
   - 16 and 17: wave in. 21: manual envelope.
 - **Mixing.**
