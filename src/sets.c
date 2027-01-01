@@ -255,6 +255,39 @@ static const struct PlugSet* setByContents(const struct Archive* a) {
 	return best;
 }
 
+static int byName(const void* a, const void* b) {
+	return strcasecmp((*(const struct Member* const*) a)->name, (*(const struct Member* const*) b)->name);
+}
+
+void* plugPicture(const char* path, unsigned n, size_t* size) {
+	static char some;
+	struct Archive a;
+	if (!archiveOpen(&a, path)) {
+		return NULL;
+	}
+	const struct Member** const pictures = malloc(a.count * sizeof *pictures);
+	size_t count = 0;
+	for (size_t i = 0; pictures && i < a.count; i++) {
+		size_t const length = strlen(a.members[i].name);
+		if (length > 4 && !strcasecmp(a.members[i].name + length - 4, ".png") && a.members[i].size < 64u << 20) {
+			pictures[count++] = &a.members[i];
+		}
+	}
+	void* data = NULL;
+	if (n < count) {
+		qsort(pictures, count, sizeof *pictures, byName);
+		if (size) {
+			*size = pictures[n]->size;
+			data = archiveRead(&a, (int) (pictures[n] - a.members));
+		} else {
+			data = &some;
+		}
+	}
+	free(pictures);
+	archiveClose(&a);
+	return data;
+}
+
 static bool fail(struct PlugGame* g, struct Archive* archives, const char* why) {
 	const struct PlugSet* const set = g->set;
 	plugGameFree(g);

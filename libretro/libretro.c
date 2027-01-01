@@ -4,6 +4,7 @@
 #include "libretro.h"
 #include "options.h"
 #include "osk.h"
+#include "beena/beena.h"
 #include "gparm/gparm.h"
 #include "plug.h"
 #include "stickdpad.h"
@@ -171,6 +172,10 @@ static const struct Button buttons[] = {
 
 enum { BUTTONS = sizeof buttons / sizeof *buttons };
 
+// The Beena's: a pen, the book's pages and the tablet's buttons
+static const char* const beenaNames[BUTTONS] = { "Pad Up", "Pad Down", "Pad Left", "Pad Right", "Pen Touches", "Red Button (Left)",
+	NULL, "Red Button (Right)", "Previous Page", "Next Page", NULL, "Pen: Tablet / Book", "D-Pad Is the Right Pad", NULL };
+
 // What the left stick does: nothing, press the D-pad (Left Stick as D-Pad), or its own job on the board
 enum StickJob { STICK_IDLE, STICK_DPAD, STICK_OWN };
 static enum StickJob stickJob;
@@ -181,8 +186,10 @@ static enum StickJob findStickJob(void) {
 
 static void describeButtons(void) {
 	struct retro_input_descriptor descriptors[BUTTONS + 3];
+	bool const beena = plug.beena && !plug.beena->keys;
 	for (size_t i = 0; i < BUTTONS; i++) {
 		descriptors[i] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
+		if (beena && beenaNames[i]) descriptors[i].description = beenaNames[i];
 	}
 	size_t n = BUTTONS;
 	if (stickJob != STICK_IDLE) {
@@ -337,6 +344,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return false;
 	}
 	loaded = true;
+	if (plug.beena && !plug.beena->keys) {
+		struct retro_message message = { "L and R turn the book's pages; Select moves the pen between the tablet and the book", 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
 	stickJob = findStickJob();
 	describeButtons();
 	if (plug.keyboard) {

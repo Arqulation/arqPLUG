@@ -15,6 +15,8 @@
 #include "trkfldch/trkfldch.h"
 #include "monkey/monkey.h"
 #include "titan/titan.h"
+#include "beena/beena.h"
+#include "beena/book.h"
 #include "gparm/gparm.h"
 #include "w90/w90.h"
 #include "pollux/pollux.h"
@@ -36,6 +38,7 @@ static const struct PlugFamilyInfo families[PLUG_FAMILIES] = {
 	[PLUG_FAMILY_XAVIX2] = { "XaviX 2", X2_WIDTH, X2_HEIGHT, 60.0, X2_SOUND_RATE },
 	[PLUG_FAMILY_GPARM] = { "GeneralPlus ARM", 320, 240, 60.0, 70312.5 },
 	[PLUG_FAMILY_POLLUX] = { "Pollux", PLX_WIDTH, PLX_HEIGHT, 60.0, PLX_SOUND_RATE },
+	[PLUG_FAMILY_BEENA] = { "Beena", BEENA_WIDTH, BEENA_HEIGHT, 60.0, 44100 },
 	[PLUG_FAMILY_OTHER] = { "plug-and-play", 320, 240, 60.0, 48000 },
 };
 
@@ -332,6 +335,25 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = 60.0;
+	} else if (p->family == PLUG_FAMILY_BEENA) {
+		struct PlugRegionData const* const r = p->game.region;
+		if (r[PLUG_R_MAINCPU].size < 0x20000) {
+			return loadFail(p, "the set has no start-up ROM");
+		}
+		p->beena = malloc(sizeof *p->beena);
+		if (!p->beena || !beenaInit(p->beena, r[PLUG_R_MAINCPU].data, r[PLUG_R_MIDIPCM].size >= 0x8000 ? r[PLUG_R_MIDIPCM].data : NULL)) {
+			free(p->beena);
+			p->beena = NULL;
+			return loadFail(p, "out of memory");
+		}
+		beenaRom(p->beena, r[PLUG_R_MAINBOARD_ROM].data, r[PLUG_R_MAINBOARD_ROM].size, 8);
+		beenaRom(p->beena, r[PLUG_R_FLASH_ROM].data, r[PLUG_R_FLASH_ROM].size, 10);
+		beenaRom(p->beena, r[PLUG_R_CART].data, r[PLUG_R_CART].size, r[PLUG_R_MAINBOARD_ROM].size ? 10 : 0);
+		static uint16_t const car[6] = { PLUG_LEFT, PLUG_DOWN, PLUG_RIGHT, PLUG_X, PLUG_B, PLUG_A }, three[6] = { PLUG_A, PLUG_B, PLUG_X };
+		p->beena->keys = r[PLUG_R_MAINBOARD_ROM].size ? car : r[PLUG_R_FLASH_ROM].size ? three : NULL;
+		p->book = beenaBookOpen(path);
+		p->touch = !p->beena->keys;
+		p->fps = 60.0;
 	} else if (p->family == PLUG_FAMILY_OTHER && p->game.set->machine == plugNameCrc("titan_soc", 9)) {
 		struct PlugRegionData const* const serial = &p->game.region[PLUG_R_SERIAL];
 		struct PlugRegionData const* const rom = serial->size ? serial : &p->game.region[PLUG_R_FLASH];
@@ -442,6 +464,11 @@ void plugUnload(struct Plug* p) {
 	if (p->monkey) monkeyFree(p->monkey);
 	free(p->monkey);
 	p->monkey = NULL;
+	beenaBookClose(p->book);
+	p->book = NULL;
+	if (p->beena) beenaFree(p->beena);
+	free(p->beena);
+	p->beena = NULL;
 	if (p->titan) titanFree(p->titan);
 	free(p->titan);
 	p->titan = NULL;
@@ -509,6 +536,9 @@ void plugReset(struct Plug* p) {
 		p->width = p->monkey->width;
 		p->height = p->monkey->height;
 	}
+	if (p->beena) {
+		beenaReset(p->beena);
+	}
 	if (p->titan) {
 		titanReset(p->titan);
 		p->width = TITAN_WIDTH;
@@ -523,6 +553,9 @@ void plugReset(struct Plug* p) {
 
 bool plugStickUsed(const struct Plug* p) {
 	const struct PlugSet* const set = p->game.set;
+	if (p->beena) {
+		return !p->beena->keys;
+	}
 	if (p->spg) {
 		const struct PlugBoard* const b = &plugBoards[set->board];
 		return b->stickX || b->stickY || b->pedals || p->spg->pen ||
@@ -533,6 +566,9 @@ bool plugStickUsed(const struct Plug* p) {
 	}
 	if (p->xav) {
 		return p->xav->camera || p->xav->feet || p->xav->drawing || p->xav->mouse || p->xav->gun || p->xav->bat;
+	}
+	if (p->beena) {
+		return true;   // its pen
 	}
 	if (p->elan) {
 		return p->elan->gun;
@@ -654,6 +690,25 @@ void plugRunFrame(struct Plug* p) {
 		p->frame++;
 		return;
 	}
+	if (p->beena) {
+		p->beena->buttons = p->buttons;
+		p->beena->stick[0] = p->stick[0];
+		p->beena->stick[1] = p->stick[1];
+		p->soundFrames = beenaRunFrame(p->beena, p->picture, p->sound, PLUG_SOUND_FRAMES);
+		p->width = p->beena->width;
+		p->height = p->beena->height;
+		const struct BeenaState* const s = &p->beena->s;
+		if (s->onBook && !p->book) {
+			beenaPenDraw(s->pen[0], s->pen[1], p->buttons & (PLUG_A | PLUG_POINT), p->picture, p->width, p->height);
+		} else if (!s->onBook && s->penShown && !(p->buttons & PLUG_POINT)) {
+			beenaPenDraw(s->pen[0], s->pen[1], p->buttons & PLUG_A, p->picture, p->width, p->height);
+		} else if (s->onBook) {
+			beenaBookDraw(p->book, s->page, s->pen[0], s->pen[1], p->buttons & (PLUG_A | PLUG_POINT), p->picture, p->width, p->height);
+			if (getenv("PLUG_BOOK_WAIT")) beenaBookWait(p->book);
+		}
+		p->frame++;
+		return;
+	}
 	if (p->titan) {
 		p->titan->buttons = p->buttons;
 		p->titan->typed = p->typed;
@@ -766,6 +821,10 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 		*size = p->monkey->sdramSize;
 		return p->monkey->sdram;
 	}
+	if (p->beena) {
+		*size = which == PLUG_MEMORY_SAVE ? p->beena->s.eeprom.size : BEENA_RAM;
+		return which == PLUG_MEMORY_SAVE ? p->beena->s.eeprom.data : p->beena->ram;
+	}
 	if (p->titan && which != PLUG_MEMORY_SAVE) {
 		*size = p->titan->sdramSize;
 		return p->titan->sdram;
@@ -805,6 +864,7 @@ size_t plugStateSize(const struct Plug* p) {
 	       (p->elan ? sizeof p->elan->s : 0) + (p->x2 ? sizeof p->x2->s : 0) +
 	       (p->s29 ? sizeof p->s29->s + p->s29->ramSize : 0) + (p->ztv ? sizeof p->ztv->s : 0) +
 	       (p->trk ? sizeof p->trk->s : 0) + (p->monkey ? sizeof p->monkey->s + p->monkey->sdramSize + MONKEY_VRAM : 0) +
+	       (p->beena ? sizeof p->beena->s + BEENA_RAM : 0) +
 	       (p->plx ? sizeof p->plx->s + PLX_RAM + sizeof *p->plx->flash : 0) + (p->w90 ? sizeof p->w90->s : 0) + (p->titan ? sizeof p->titan->s + p->titan->sdramSize : 0) + (p->gparm ? sizeof p->gparm->s + GPARM_SDRAM + p->gparm->spiSize + p->gparm->nandPoolSize
 	                                                                    + (p->gparm->card ? sizeof *p->gparm->card : 0) : 0);
 }
@@ -868,6 +928,10 @@ void plugSave(const struct Plug* p, uint8_t* data) {
 		memcpy(data + STATE_SIZE, &p->monkey->s, sizeof p->monkey->s);
 		memcpy(data + STATE_SIZE + sizeof p->monkey->s, p->monkey->sdram, p->monkey->sdramSize);
 		memcpy(data + STATE_SIZE + sizeof p->monkey->s + p->monkey->sdramSize, p->monkey->vram, MONKEY_VRAM);
+	}
+	if (p->beena) {
+		memcpy(data + STATE_SIZE, &p->beena->s, sizeof p->beena->s);
+		memcpy(data + STATE_SIZE + sizeof p->beena->s, p->beena->ram, BEENA_RAM);
 	}
 	if (p->titan) {
 		memcpy(data + STATE_SIZE, &p->titan->s, sizeof p->titan->s);
@@ -978,6 +1042,11 @@ bool plugLoadState(struct Plug* p, const uint8_t* data, size_t size) {
 		memcpy(p->monkey->sdram, data + STATE_SIZE + sizeof p->monkey->s, p->monkey->sdramSize);
 		memcpy(p->monkey->vram, data + STATE_SIZE + sizeof p->monkey->s + p->monkey->sdramSize, MONKEY_VRAM);
 		monkeyLoaded(p->monkey);
+	}
+	if (p->beena) {
+		memcpy(&p->beena->s, data + STATE_SIZE, sizeof p->beena->s);
+		memcpy(p->beena->ram, data + STATE_SIZE + sizeof p->beena->s, BEENA_RAM);
+		beenaLoaded(p->beena);
 	}
 	if (p->titan) {
 		memcpy(&p->titan->s, data + STATE_SIZE, sizeof p->titan->s);

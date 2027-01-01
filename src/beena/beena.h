@@ -84,6 +84,8 @@ struct BeenaState {
 	uint32_t colours[256];         // the palette as 0RGB8888
 	uint8_t page;                  // the book's open page: 0 for its cover, to 6
 	bool onBook;                   // the pen is over the book, not the tablet
+	int32_t pen[2];                // its place, -32768 to 32767
+	uint8_t penShown;              // the frames it is still drawn over the picture
 	uint16_t held;                 // the buttons of the last frame
 };
 
@@ -92,8 +94,8 @@ struct Beena {
 	struct BeenaState s;
 	const uint8_t* bios;       // 128 KB
 	const uint8_t* tones;      // the music chip's ROM, 32 KB, or NULL: silent
-	const uint8_t* rom;        // the cartridge's, its halfwords big-endian
-	uint32_t romSize;
+	const uint8_t* rom[2];     // at 0x80000000 and 0xA0000000, or NULL
+	uint32_t romSize[2];
 	uint8_t* ram;              // 0xC0000000
 	uint8_t* codeNone;
 	uint32_t codePage;
@@ -104,11 +106,14 @@ struct Beena {
 	int16_t stick[2];
 	unsigned width, height;
 	uint32_t* picture;
+	const uint16_t* keys;          // a unit's of its own instead of a book: Plug's button for each bit, six, or NULL
 	bool debug;
 	uint32_t events[8];
 };
 
-bool beenaInit(struct Beena* m, const uint8_t* bios, const uint8_t* tones, const uint8_t* rom, uint32_t romSize);
+bool beenaInit(struct Beena* m, const uint8_t* bios, const uint8_t* tones);
+// A ROM at place 8 or 10, the address's top digit, or 0 for where its own header says
+void beenaRom(struct Beena* m, const uint8_t* rom, size_t size, unsigned place);
 void beenaFree(struct Beena* m);
 void beenaReset(struct Beena* m);
 void beenaLoaded(struct Beena* m);

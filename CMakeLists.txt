@@ -38,6 +38,11 @@ set(CORE_SOURCES
 	src/trkfldch/trkfldch.c
 	src/monkey/monkey.c
 	src/titan/titan.c
+	src/beena/beena.c
+	src/beena/video.c
+	src/beena/midi.c
+	src/beena/synth.c
+	src/beena/book.c
 	src/w90/w90.c
 	src/w90/video.c
 	src/pollux/pollux.c
@@ -92,8 +97,8 @@ if(CORE_SOURCES MATCHES "src/pollux/(a64|a32|x64)/")
 endif()
 
 add_library(arq_plug STATIC ${CORE_SOURCES})
-# (a multiplication and a sum made one round otherwise, and only some hosts do that: pictures are to be the same on all)
-set_source_files_properties(src/pollux/grp3d.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# (a multiplication and a sum made one round otherwise, and only some hosts do that: pictures and sound are to be the same on all)
+set_source_files_properties(src/pollux/grp3d.c src/beena/midi.c src/beena/synth.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 target_include_directories(arq_plug PUBLIC src)
 find_package(Threads REQUIRED)
 target_link_libraries(arq_plug PUBLIC m Threads::Threads PRIVATE arqulators-archive arqulators-z80 arqulators-arm arqulators-emit ZLIB::ZLIB)

@@ -26,6 +26,7 @@ enum PlugFamily {
 	PLUG_FAMILY_XAVIX2,
 	PLUG_FAMILY_GPARM,
 	PLUG_FAMILY_POLLUX,
+	PLUG_FAMILY_BEENA,
 	PLUG_FAMILY_OTHER,
 	PLUG_FAMILIES
 };
@@ -259,3 +260,7 @@ struct PlugTyping {
 };
 extern const struct PlugTyping plugTyping[];
 extern const size_t plugSetCount;
+
+// The nth picture (.png) in an archive, in the order of their names, malloc'd; NULL when it has none. With size NULL, only
+// whether there is one, as a pointer not to be used or freed
+void* plugPicture(const char* path, unsigned n, size_t* size);

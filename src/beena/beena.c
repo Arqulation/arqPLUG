@@ -56,24 +56,25 @@ static uint8_t* regAt(struct Beena* m, uint32_t a) {
 	}
 }
 
-// The cartridge is at 0x80000000 or 0xA0000000, by what its header says; the start-up ROM tries both
 static const uint8_t* romAt(const struct Beena* m, uint32_t a) {
-	if ((a >> 28 != 8 && a >> 28 != 0xA) || m->romSize < 0x100) return NULL;
-	uint32_t const base = beenaGet32(m->rom + 0xDC) >> 28 == 0xA ? 0xA : 8;
-	return a >> 28 == base ? m->rom + (a & (m->romSize - 1)) : NULL;
+	if (a >> 28 != 8 && a >> 28 != 10) return NULL;
+	unsigned const i = a >> 29 & 1;
+	return m->rom[i] ? m->rom[i] + (a & (m->romSize[i] - 1)) : NULL;
 }
 
-// The pen's place as its tablet measures it, or the book's
+static int within(int v) { return v < 0 ? 0 : v > 65535 ? 65535 : v; }
+
+// The pen's place as its tablet measures it, or the book's: what the book senses ends a little inside its pages' edges
+// (measured by tapping a whole spread and comparing what answered with the page scan)
 static uint32_t pen(const struct Beena* m) {
-	int const x = m->stick[0] + 32768, y = m->stick[1] + 32768;
+	int x = m->s.pen[0] + 32768, y = m->s.pen[1] + 32768;
+	if (m->s.onBook) x = within(x * 109 / 100 - 3670), y = within(y * 118 / 100 - 7670);
 	uint32_t const h = (uint32_t) (m->s.onBook ? 0x1B6 - x * (0x1B6 - 0x109) / 65536 : 0x1B8 - x * (0x1B8 - 0x58) / 65536);
 	uint32_t const v = (uint32_t) (m->s.onBook ? 0x3B8 - y * (0x3B8 - 0x342) / 65536 : 0x338 - y * (0x338 - 0x248) / 65536);
 	return v << 9 | h | (m->buttons & (PLUG_A | PLUG_POINT) ? 0x80000u : 0);
 }
 
 static uint32_t sensor(const struct Beena* m, uint32_t r) {
-	static uint16_t const pad[10] = { PLUG_R2, 0, 0, 0, PLUG_Y, PLUG_RIGHT, PLUG_LEFT, PLUG_DOWN, PLUG_UP, PLUG_B };
-	static uint8_t const bit[10] = { 0, 1, 2, 3, 4, 8, 7, 6, 5, 9 };
 	switch (r) {
 	case 0x00: return 7;   // the pen touches
 	case 0x08: case 0x0C: case 0x10: return pen(m);
@@ -81,7 +82,11 @@ static uint32_t sensor(const struct Beena* m, uint32_t r) {
 	case 0x30: return m->s.page < 5 ? 0xFFFF00 : m->s.page == 5 ? 0xFF00 : 0;
 	case 0x34: {
 		uint32_t v = 0x3FF;
-		for (int i = 0; i < 10; i++) if (m->buttons & pad[i]) v &= ~(1u << bit[i]);
+		// The right pad's four directions and its red button, then the left's: L2 makes the D-pad the right one
+		static uint16_t const way[4] = { PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT };
+		for (int i = 0; i < 4; i++) if (m->buttons & way[i]) v &= ~(1u << (i + (m->buttons & PLUG_L2 ? 0 : 5)));
+		if (m->buttons & PLUG_Y) v &= ~(1u << 4);
+		if (m->buttons & PLUG_B) v &= ~(1u << 9);
 		return v;
 	}
 	case 0x38: return 3;   // power, and its battery is good
@@ -122,7 +127,11 @@ static uint32_t regRead(struct Beena* m, uint32_t a) {
 		break;
 	case 0x5002: return sensor(m, r & 0x7F);
 	case 0x5003:
-		if ((r & 0xFF) == 0x0C) return 0;
+		if ((r & 0xFF) == 0x0C) {
+			uint32_t v = 0;
+			for (int i = 0; m->keys && i < 6; i++) if (m->keys[i] && !(m->buttons & m->keys[i])) v |= 1u << i;
+			return v;
+		}
 		if ((r & 0xFF) == 0xBC) return s->eeprom.out && s->eeprom.sda;
 		break;
 	case 0x6000: return clockRead(m, r & 0xFF);
@@ -251,12 +260,17 @@ static uint32_t waiting(const struct Beena* m) { return m->s.pending & beenaGet3
 #include "arm-run.inc"
 #pragma GCC diagnostic pop
 
-bool beenaInit(struct Beena* m, const uint8_t* bios, const uint8_t* tones, const uint8_t* rom, uint32_t romSize) {
+void beenaRom(struct Beena* m, const uint8_t* rom, size_t size, unsigned place) {
+	if (size < 0x1000 || size & (size - 1)) return;
+	if (!place) place = beenaGet32(rom + 0xDC) >> 28 == 10 ? 10 : 8;
+	m->rom[place == 10] = rom;
+	m->romSize[place == 10] = (uint32_t) size;
+}
+
+bool beenaInit(struct Beena* m, const uint8_t* bios, const uint8_t* tones) {
 	memset(m, 0, sizeof *m);
 	m->bios = bios;
 	m->tones = tones;
-	m->rom = rom;
-	m->romSize = romSize;
 	m->ram = calloc(1, BEENA_RAM);
 	m->decoded = calloc(DECODED, sizeof *m->decoded);
 	m->debug = getenv("BEENA_DEBUG") != NULL;
@@ -352,10 +366,19 @@ static void soundRun(struct Beena* m, int32_t* mix, unsigned count) {
 
 static void hand(struct Beena* m) {
 	uint16_t const pressed = m->buttons & (uint16_t) ~m->s.held;
-	if (pressed & PLUG_R && m->s.page < 6) m->s.page++;
-	if (pressed & PLUG_L && m->s.page > 0) m->s.page--;
-	if (pressed & PLUG_X) m->s.onBook = !m->s.onBook;
+	if (!m->keys) {
+		if (pressed & PLUG_R && m->s.page < 6) m->s.page++;
+		if (pressed & PLUG_L && m->s.page > 0) m->s.page--;
+		if (pressed & PLUG_SELECT) m->s.onBook = !m->s.onBook;
+	}
 	m->s.held = m->buttons;
+	// The stick moves the pen, faster the further it's held; a touch puts it down where it is
+	if (m->s.penShown) m->s.penShown--;
+	for (int i = 0; i < 2 && !m->keys; i++) {
+		int const v = m->stick[i] / 256, place = m->s.pen[i] + v * abs(v) / 14;
+		if (m->buttons & PLUG_POINT) m->s.pen[i] = m->stick[i];
+		else if (abs(v) > 20) m->s.pen[i] = place < -32768 ? -32768 : place > 32767 ? 32767 : place, m->s.penShown = 120;
+	}
 }
 
 size_t beenaRunFrame(struct Beena* m, uint32_t* picture, int16_t* sound, size_t max) {

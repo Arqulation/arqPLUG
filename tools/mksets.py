@@ -55,6 +55,7 @@ FAMILIES = [
 	("xavix", "PLUG_FAMILY_XAVIX"),
 	("elan", "PLUG_FAMILY_ELAN"),
 	("vt1682.cpp", "PLUG_FAMILY_VT1682"),
+	("sega_beena.cpp", "PLUG_FAMILY_BEENA"),
 ]
 
 # How each load macro spreads a file: bytes at a time, reversed or not, bytes passed over after each.
@@ -851,7 +852,11 @@ CART_EEPROMS = {"rom_24lc04": 512}
 # A list several consoles share picks each cartridge's host by its compatibility, matched to the filter
 # each console's machine configuration sets on the list. The EEPROMs a cartridge carries (bytes).
 XAVIX_CART_LISTS = ("ekara_cart", "evio", "gcslottv", "hikara", "takara_daigunder_dx_cart", "mobigo_cart",
-	"leapfrog_didj_cart")
+	"leapfrog_didj_cart", "sega_beena_cart", "carbeena_cart")
+# Lists in a file by another name
+CART_FILES = {"carbeena_cart": "carbeena"}
+# Those dumped with each halfword turned round
+SWAPPED_LISTS = {"sega_beena_cart": ("load16_word_swap",)}
 # Sets whose programs show another wiring than their machine configuration: this one's EEPROM is on extra port 1
 OWN_MACHINES = {"ndpbj": "superxavix_i2c_jmat"}
 
@@ -859,7 +864,7 @@ XAVIX_CART_EEPROMS = {"rom_24c08_epitch": 1024, "rom_24lc02": 256, "rom_24lc02_g
 	"rom_24lc08_evio": 1024}
 
 
-def cart_steps(entry):
+def cart_steps(entry, swapped=()):
 	"""A software list entry's cartridge as steps into the cart region."""
 	area = entry.find("part/dataarea[@name='rom']")
 	steps = [["PLUG_STEP_REGION", tag_index("cart"), 0, 0, 0, int(area.get("size"), 0), 1, 0, []]]
@@ -870,8 +875,9 @@ def cart_steps(entry):
 			steps.append(["PLUG_STEP_RELOAD", steps[first][1], steps[first][2], steps[first][3], offset, size, 1, 0, []])
 		else:
 			first = len(steps)
-			steps.append(["PLUG_STEP_LOAD", steps[0][1], crc(rom.get("name")), int(rom.get("crc"), 16), offset, size, 1, 0,
-				[], size])
+			swap = rom.get("loadflag") in swapped
+			steps.append(["PLUG_STEP_LOAD", steps[0][1], crc(rom.get("name")), int(rom.get("crc"), 16), offset, size, 2 if swap else 1, 0,
+				["PLUG_ROM_SWAP"] if swap else [], size])
 	return steps
 
 
@@ -891,7 +897,7 @@ def main():
 	if len(sys.argv) != 3:
 		sys.exit("usage: tools/mksets.py MAME_SOURCE src")
 	root = os.path.join(sys.argv[1], "src/mame")
-	files = sorted(glob.glob(os.path.join(root, "tvgames/*.cpp"))) + [os.path.join(root, "nintendo/vt1682.cpp")]
+	files = sorted(glob.glob(os.path.join(root, "tvgames/*.cpp"))) + [os.path.join(root, "nintendo/vt1682.cpp"), os.path.join(root, "sega/sega_beena.cpp")]
 	all_steps, sets, port_table, board_table = [], [], [], []
 	hosts = {}  # a cartridge list: the first set taking it, and its board
 	xavix_hosts = {}  # a XaviX cartridge list and filter: the first set taking it (a parent if one does), its board and steps
@@ -899,6 +905,9 @@ def main():
 	base_configs, base_maps = config_bodies(base_text)
 	for path in files:
 		text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
+		for macro, body in re.findall(r"#define (ROM_\w+)[ \t]*\\\n((?:.*\\\n)*.*\n)", text):   # files several sets share
+			if macro in ("ROM_9H0_0008",):
+				text = re.sub(r"(?m)^\s*%s\s*$" % macro, lambda _: body.replace("\\\n", "\n"), text)
 		roms = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
 		blocks = port_blocks(text)
 		configs, maps = config_bodies(text)
@@ -1020,6 +1029,10 @@ def main():
 				for step in steps:
 					step[8] = []
 					step[6] = 1
+			if family_of(path) == "PLUG_FAMILY_BEENA":   # its big-endian code is read as it lies
+				for step in steps:
+					if step[0] == "PLUG_STEP_REGION":
+						step[8] = []
 			set_flags = (["PLUG_SET_NOT_WORKING"] if "MACHINE_NOT_WORKING" in flags else []) + (["PLUG_SET_DISK"] if disk else [])
 			first = len(all_steps)
 			all_steps += steps
@@ -1060,7 +1073,7 @@ def main():
 				len(steps), host_set[13], board_table.index(board), *host_set[15:]))
 
 	for listed in sorted({k[0] for k in xavix_hosts}):
-		for entry in ET.parse(os.path.join(sys.argv[1], "hash", listed + ".xml")).getroot().findall("software"):
+		for entry in ET.parse(os.path.join(sys.argv[1], "hash", CART_FILES.get(listed, listed) + ".xml")).getroot().findall("software"):
 			feat = entry.find("sharedfeat[@name='compatibility']")
 			wants = feat.get("value").split(",") if feat is not None else []
 			key = next(((listed, w) for w in wants if (listed, w) in xavix_hosts), (listed, None))
@@ -1075,7 +1088,7 @@ def main():
 			board = host_board[:4] + (XAVIX_CART_EEPROMS.get(slot.get("value") if slot is not None else "rom", 0),) + host_board[5:]
 			if board not in board_table:
 				board_table.append(board)
-			steps = [list(step) for step in host_steps] + cart_steps(entry)
+			steps = [list(step) for step in host_steps] + cart_steps(entry, SWAPPED_LISTS.get(listed, ()))
 			first = len(all_steps)
 			all_steps += steps
 			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
