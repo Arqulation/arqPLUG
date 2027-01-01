@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "gpl.h"
 #include "team.h"
+#include "../gparm/nandecc.h"
 #include "../pcf8563.h"
 #include "../plug.h"
 
@@ -1336,11 +1337,53 @@ static bool nandDead(const struct Gpl* m, uint32_t block) {
 	return !m->nandPool || block >= GPL_NAND_BLOCKS || (block + 1) * 64 * nandPage(m) > m->nandSize;
 }
 
+// The dumps hold the bits that had flipped in the flash, which the programs put right from the check bytes in the
+// spare part. Ours tell them that no page has any wrong, so it's done here
+static void nandEccFind(struct Gpl* m) {
+	uint32_t const size = nandPage(m), rows = m->nandSize / size;
+	m->eccRow = ~0u;
+	struct NandEcc* const e = rows >= 256 && size >= 2112 ? malloc(sizeof *e) : NULL;
+	if (!e) {
+		return;
+	}
+	nandEccInit(e, NAND_ECC_8);
+	unsigned clean = 0, tried = 0;
+	for (uint32_t i = 0; i < 256; i++) {
+		uint8_t const* const page = m->nand + (size_t) (rows / 256 * i) * size;
+		if (page[0] == 0xFF && !memcmp(page, page + 1, 511)) {
+			continue;
+		}
+		tried++;
+		clean += nandEccClean(e, page);
+	}
+	if (clean * 2 > tried) {
+		m->ecc = e;
+	} else {
+		free(e);
+	}
+}
+
+static uint8_t nandDumpByte(struct Gpl* m, uint32_t at) {
+	uint32_t const size = nandPage(m), row = at / size;
+	if (at >= m->nandSize) {
+		return 0xFF;
+	}
+	if (!m->ecc || (size_t) (row + 1) * size > m->nandSize) {
+		return m->nand[at];
+	}
+	if (m->eccRow != row) {
+		memcpy(m->eccPage, m->nand + (size_t) row * size, size);
+		nandEccCorrect(m->ecc, m->eccPage);
+		m->eccRow = row;
+	}
+	return m->eccPage[at % size];
+}
+
 // A byte of it, from the pool if its block was rewritten
-static uint8_t nandByteAt(const struct Gpl* m, uint32_t at) {
+static uint8_t nandByteAt(struct Gpl* m, uint32_t at) {
 	uint32_t const bytes = 64 * nandPage(m), block = at / bytes;
 	uint8_t const slot = nandDead(m, block) ? 0 : m->s.nandSlot[block];
-	return slot == 0xFF ? 0xFF : slot ? m->nandPool[(slot - 1u) * bytes + at % bytes] : at < m->nandSize ? m->nand[at] : 0xFF;
+	return slot == 0xFF ? 0xFF : slot ? m->nandPool[(slot - 1u) * bytes + at % bytes] : nandDumpByte(m, at);
 }
 
 static void nandErase(struct Gpl* m, uint32_t block) {
@@ -1372,6 +1415,9 @@ static void nandProgram(struct Gpl* m, uint32_t page) {
 			memset(m->nandPool + to * bytes, 0xFF, bytes);
 		} else {
 			memcpy(m->nandPool + to * bytes, m->nand + (size_t) block * bytes, bytes);
+			for (unsigned i = 0; m->ecc && i < 64; i++) {
+				nandEccCorrect(m->ecc, m->nandPool + to * bytes + i * size);
+			}
 		}
 		m->s.nandUsed[to] = true;
 		slot = m->s.nandSlot[block] = (uint8_t) (to + 1);
@@ -1399,7 +1445,7 @@ static uint8_t nandRead(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	switch (s->nandOut) {
 	case 1:
-		return m->nandPool ? nandByteAt(m, s->nandAt++) : s->nandAt < m->nandSize ? m->nand[s->nandAt++] : 0xFF;
+		return m->nandPool ? nandByteAt(m, s->nandAt++) : nandDumpByte(m, s->nandAt++);
 	case 2:
 		return nandId(m, s->nandAt++);
 	case 3:
@@ -2456,6 +2502,7 @@ void gplCart(struct Gpl* m, const uint16_t* rom, uint32_t words) {
 void gplNand(struct Gpl* m, const uint8_t* nand, uint32_t size, const uint16_t* bootRom) {
 	m->nand = nand;
 	m->nandSize = size;
+	nandEccFind(m);
 	m->bootRom = bootRom;
 	if (!bootRom) {
 		// Nobody has read out the GPL16258VB's boot ROM: in its place the vectors alone, which gplReset sets
@@ -2536,6 +2583,8 @@ void gplFree(struct Gpl* m) {
 	m->csRam = NULL;
 	free(m->nandPool);
 	m->nandPool = NULL;
+	free(m->ecc);
+	m->ecc = NULL;
 	free(m->ownBootRom);
 	m->ownBootRom = NULL;
 }

@@ -130,6 +130,9 @@ struct Gpl {
 	uint32_t nandPoolSize;
 	const uint8_t* nand;     // the NAND flash's pages, each with its spare bytes after
 	uint32_t nandSize;
+	struct NandEcc* ecc;     // the code of its pages' check bytes, NULL if they have none that's known
+	uint8_t eccPage[2176];   // the last page read, put right
+	uint32_t eccRow;
 	const uint8_t* flash; // the SPI flash
 	uint32_t flashSize;
 	uint16_t lineBuffer[GPL_MAX_WIDTH];

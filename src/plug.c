@@ -166,7 +166,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		if (nand) {
 			gplNand(p->gpl, pages->data, pages->size, (const uint16_t*) p->bootRom);
-			if (p->gpl->handheld == 3) {   // it hands a chosen game over through the flash
+			if (p->gpl->handheld == 3 || p->gpl->motionUnit) {   // one hands a chosen game over through the flash, one keeps its photos in it
 				p->gpl->nandPoolSize = GPL_NAND_POOL * 64 * (p->gpl->board->flags & PLUG_BOARD_NAND_128 ? 2176 : 2112);
 				p->gpl->nandPool = calloc(1, p->gpl->nandPoolSize);
 				if (!p->gpl->nandPool) {
