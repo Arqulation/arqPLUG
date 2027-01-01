@@ -197,7 +197,7 @@ static enum StickJob findStickJob(void) {
 }
 
 static void describeButtons(void) {
-	struct retro_input_descriptor descriptors[BUTTONS + 6];
+	struct retro_input_descriptor descriptors[2 * BUTTONS + 5];
 	bool const beena = plug.beena && !plug.beena->keys;
 	for (size_t i = 0; i < BUTTONS; i++) {
 		descriptors[i] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
@@ -211,7 +211,11 @@ static void describeButtons(void) {
 		descriptors[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 			RETRO_DEVICE_ID_ANALOG_Y, stickJob == STICK_DPAD ? "Up / Down" : "Stick Y" };
 	}
-	if (plugSecondPlayer(&plug)) {
+	if (plugSecondPlayer(&plug) && stickJob != STICK_OWN) {
+		for (size_t i = 0; i < BUTTONS; i++) {
+			descriptors[n++] = (struct retro_input_descriptor) { 1, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
+		}
+	} else if (plugSecondPlayer(&plug)) {
 		descriptors[n++] = (struct retro_input_descriptor) { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Second Gun's Trigger" };
 		descriptors[n++] = (struct retro_input_descriptor) { 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Second Gun X" };
 		descriptors[n++] = (struct retro_input_descriptor) { 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Second Gun Y" };

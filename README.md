@@ -33,7 +33,9 @@ plan is in docs/PLAN.md.
 The left stick presses the D-pad too (Left Stick as D-Pad, under Input, on by default). On a unit with a stick,
 wheel, pedal, light gun, mouse, touch panel, camera or tilt of its own, the left stick works that instead.
 
-On the two sets with two light guns, the second controller's left stick and A are the second gun.
+On the sets with two light guns, two rackets or two swords, the second controller is the second player's: its left stick
+and A for a gun, and the same buttons as the first player's for the others. A racket serves with L, which tosses the ball,
+and a swing (X or Y) half a second later. A sword's trigger is B.
 
 On a unit that is both tilted and touched, the stick tilts it and A touches where the stick points. Hold B to keep the
 unit still while you pick the spot.

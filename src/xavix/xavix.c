@@ -553,7 +553,7 @@ static const uint8_t golfSwing[4] = { 6, 12, 4, 6 };
 
 // The cycles a bit lasts: what each program waits between two looks at the line, its interrupt's own time included
 static uint32_t radioBit(const struct Xavix* m) {
-	return m->radio == RADIO_ROBOT ? 5180 : m->radio == RADIO_BATON ? 6400 : m->radio == RADIO_PAD ? 2940 : m->radio == RADIO_RACKET ? 7434 : m->radio == RADIO_BAT ? 5650 : 8455;
+	return m->radio == RADIO_ROBOT ? 5180 : m->radio == RADIO_BATON ? 6400 : m->radio == RADIO_PAD ? 2940 : m->radio == RADIO_RACKET ? (m->rackets ? 4600 : 7434) : m->radio == RADIO_BAT ? 5650 : 8455;
 }
 
 // Put bits at the end of the line's, first bit first
@@ -590,13 +590,14 @@ static uint32_t racketBits(unsigned code) {
 	return bits;
 }
 
+// Each player's: a forehand and a backhand, the button, which tosses the ball, and both swings harder, with R held
+static const uint8_t racketCodes[2][5] = { { 0x25, 0x1B, 0x34, 0x16, 0x0A }, { 0x22, 0x18, 0x32, 0x15, 0x09 } };
+
 // What this picture's part of a swing sends
 static void radioFrame(struct Xavix* m) {
 	struct XavState* const s = &m->s;
 	if (m->radio == RADIO_RACKET) {
-		// The first player's codes: a forehand and a backhand, both harder with R held, and the racket's button, which tosses the ball
-		static const uint8_t codes[5] = { 0x25, 0x1B, 0x34, 0x16, 0x0A };
-		radioPut(m, racketBits(codes[s->swing]), 8);
+		radioPut(m, racketBits(racketCodes[0][s->swing]), 8);
 	} else if (m->radio == RADIO_BAT) {
 		if (s->swing >= 2) {
 			radioPut(m, (s->swing == 2 ? 0x51u : 0x4Au) << 2 | 2, 9);   // the ball: its two pitches
@@ -668,17 +669,26 @@ static void padTalk(struct Xavix* m) {
 	radioPut(m, 1, 1);
 }
 
-// The swords send the rackets' codes for as long as a button is down: A is a full swing one way and X a lighter one, Y
-// and L the same the other way, R the lightest, and B the trigger on the hilt
+// The swords send the rackets' codes for as long as a button is down: A is a full swing and X a lighter one. With the
+// trigger on the hilt they send the other family, which steps through the menus: B is the trigger and hardly a swing, L a
+// lighter and Y a full one. (The codes at 0x08 and 0x3D only ask for a test, both together as the program starts.)
 static void swordTalk(struct Xavix* m) {
-	static const struct { uint16_t key; uint8_t code; } moves[] = {
-		{ 0x10, 0x16 }, { 0x20, 0x08 }, { 0x40, 0x25 }, { 0x80, 0x0A }, { 0x100, 0x1B }, { 0x200, 0x34 },
+	static const struct { uint16_t key; uint8_t code[2]; } moves[] = {
+		{ 0x10, { 0x16, 0x15 } }, { 0x20, { 0x34, 0x32 } }, { 0x40, { 0x25, 0x22 } }, { 0x80, { 0x0A, 0x09 } },
+		{ 0x100, { 0x1B, 0x18 } }, { 0x200, { 0x34, 0x32 } },
 	};
-	for (unsigned i = 0; i < sizeof moves / sizeof *moves && !m->s.radioLeft; i++) {
-		if (m->buttons & moves[i].key) {
-			radioPut(m, 1, 1);
-			radioPut(m, racketBits(moves[i].code), 8);
-			radioPut(m, 1, 1);
+	if (m->s.radioLeft) {
+		return;
+	}
+	for (unsigned player = 0; player < 2; player++) {
+		uint16_t const held = player ? m->buttons2 : m->buttons;
+		for (unsigned i = 0; i < sizeof moves / sizeof *moves; i++) {
+			if (held & moves[i].key) {
+				radioPut(m, 1, 1);
+				radioPut(m, racketBits(moves[i].code[player]), 8);
+				radioPut(m, 1, 1);
+				break;
+			}
 		}
 	}
 }
@@ -843,19 +853,33 @@ static void rodRun(struct Xavix* m, unsigned cycles) {
 static void radioSwing(struct Xavix* m) {
 	struct XavState* const s = &m->s;
 	static const uint16_t keys[4] = { 0x40, 0x80, 0x100, 0x200 };
-	for (unsigned n = 0; n < (m->radio == RADIO_RACKET ? 3 : 4) && !s->swingLeft; n++) {
-		if (m->buttons & ~s->swingKeys & keys[n]) {
-			s->swing = (uint8_t) (m->radio == RADIO_RACKET && n < 2 && (m->buttons & 0x200) ? n + 3 : n);
+	bool const racket = m->radio == RADIO_RACKET;
+	for (unsigned n = 0; n < (racket ? 3 : 4); n++) {
+		uint8_t const hard = racket && n < 2 ? 3 : 0;
+		if (!s->swingLeft && (m->buttons & ~s->swingKeys & keys[n])) {
+			s->swing = (uint8_t) (n + (m->buttons & 0x200 ? hard : 0));
 			s->swingLeft = m->radio == RADIO_GOLF ? golfSwing[n] : 8;
 		}
+		if (racket && !s->secondLeft && (m->buttons2 & ~s->secondKeys & keys[n])) {
+			s->second = (uint8_t) (n + (m->buttons2 & 0x200 ? hard : 0)) & 15;
+			s->secondLeft = 8;
+		}
 	}
-	s->swingKeys = (uint16_t) m->buttons;
-	if (s->swingLeft && !s->radioLeft) {
+	s->swingKeys = m->buttons;
+	s->secondKeys = m->buttons2;
+	if ((s->swingLeft || s->secondLeft) && !s->radioLeft) {
 		s->radioBits = 0;
 		s->radioClock = 0;
-		radioPut(m, 1, 1);
-		radioFrame(m);
-		s->swingLeft--;
+		if (s->swingLeft) {
+			radioPut(m, 1, 1);
+			radioFrame(m);
+			s->swingLeft--;
+		}
+		if (s->secondLeft) {
+			radioPut(m, 1, 1);
+			radioPut(m, racketBits(racketCodes[1][s->second]), 8);
+			s->secondLeft--;
+		}
 	}
 }
 
@@ -2568,7 +2592,8 @@ bool xavInit(struct Xavix* m, const uint8_t* rom, uint32_t size, uint32_t set, u
 	}
 	m->bat = set == plugNameCrc("rad_bb2", 7);
 	m->swords = set == plugNameCrc("tak_zuba", 8);
-	if (m->swords) {
+	m->rackets = set == plugNameCrc("rad_ping", 8) || set == plugNameCrc("rad_pingp", 9);
+	if (m->swords || m->rackets) {
 		m->radio = RADIO_RACKET;
 	}
 	m->drums = portsName == plugNameCrc("taikodp", 7);
@@ -2668,6 +2693,10 @@ void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]) {
 	}
 	m->stick[0] = stick[0];
 	m->stick[1] = stick[1];
+}
+
+bool xavSecondHears(const struct Xavix* m) {
+	return m->radio == RADIO_RACKET;
 }
 
 void xavSecond(struct Xavix* m, uint16_t buttons, const int16_t stick[2]) {

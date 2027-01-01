@@ -110,7 +110,8 @@ struct XavState {
 	uint32_t cameraClock;             // cycles into its picture
 	uint8_t radioLeft;                // the motion controllers' receiver: the bits still to come of what it is putting on its line
 	uint8_t swingLeft, swing;         // the frames a swing still has to go, and which it is
-	uint16_t swingKeys;               // last frame's buttons
+	uint8_t secondLeft : 4, second : 4;   // and the second player's
+	uint16_t swingKeys, secondKeys;   // last frame's buttons
 	uint32_t radioClock;              // cycles into the bit on the line
 	uint64_t radioBits;               // those bits, lowest first; the line rests high
 	uint8_t rodStep, rodCount;        // the fishing rod's talk with the program: where it is, and the bits so far
@@ -187,6 +188,7 @@ struct Xavix {
 	bool downEnters;         // A is its down too, which is what chooses in its menus
 	uint8_t gun;             // a light gun, and the event that says it has seen the beam, as its bit
 	uint8_t gunTop;          // what its line count reads at the picture's first line, less that line
+	bool rackets;            // the table tennis unit's, whose bits are shorter
 	bool swords;             // swings coded as the rackets' are, by a board that says so on port 1's pin 5
 	bool ball;         // a ball that raises I/O event 0 again and again while it moves
 	bool drums;        // two drum pads on the converter's channels 0 and 1
@@ -219,6 +221,8 @@ void xavFree(struct Xavix* m);
 void xavReset(struct Xavix* m, bool power);
 void xavButtons(struct Xavix* m, uint16_t buttons, const int16_t stick[2]);
 void xavSecond(struct Xavix* m, uint16_t buttons, const int16_t stick[2]);
+// Whether its receiver hears a second racket or sword
+bool xavSecondHears(const struct Xavix* m);
 // Runs a frame into picture (XAV_WIDTH by XAV_HEIGHT) and gives the stereo frames of sound made
 size_t xavRunFrame(struct Xavix* m, uint32_t* picture, int16_t* sound, size_t most);
 // After a save state is put back into m->s

@@ -992,6 +992,14 @@ I2C devices.
   - In arqPLUG X is the ball. It pulses every 46 lines while held: the program takes gaps of 23 to 40 steps
     of 2048 cycles as the ball moving, and closer pulses as nothing.
   - The timer runs with its interrupt off here and has to start over from its reload value at 0.
+- **Rackets and swords** (the console's tennis, a table tennis unit, a sword unit), by radio to port 1 bit 0:
+  - A code is a low start bit, six bits highest first and a high stop bit; its fall raises I/O event bit 0. A bit is
+    about 7434 cycles on the console and the sword unit and about 4600 on the table tennis unit.
+  - Each program looks the code up in the same table. A result's bit 0 is the player, bit 7 the family (a racket's other
+    side, a sword's trigger), and bits 1 and 2 how hard: `0x10`, `0x12`, `0x14`, `0x16` and `0xe0`, `0xe2`, `0xe4`,
+    `0xe6`, plus the player. The sword unit has a second table, used with port 1 bit 5 low.
+  - The sword unit's `0x18` and `0x19`, both within a second of power-on, open a test.
+  - `0xe0` tosses the ball and a swing about half a second later serves it.
 - **Fishing rod** (one console cartridge), read from the programs of the two radio chips, which are dumped with it:
   - The rod's radio chip talks to one in the cartridge, and that one talks to the program over two lines: data on
     port 0 bit 7 both ways, and a clock each, the program's on port 0 bit 5 and the chip's on port 1 bit 2. All rest

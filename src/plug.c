@@ -563,7 +563,7 @@ void plugClock(struct Plug* p, uint32_t seconds) {
 }
 
 bool plugSecondPlayer(const struct Plug* p) {
-	return p->xav && p->xav->gun == 1;
+	return p->xav && (p->xav->gun == 1 || xavSecondHears(p->xav));
 }
 
 bool plugStickUsed(const struct Plug* p) {
