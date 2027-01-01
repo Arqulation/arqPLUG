@@ -65,6 +65,8 @@ struct Elan {
 	uint8_t randomBits[3];    // a port's bits that read noise
 	double clock, fps;
 	uint16_t buttons;
+	bool gun;                 // a light gun, aimed by the stick
+	int16_t stick[2];
 	// The picture
 	uint32_t colour[512];
 	uint8_t prio[ELAN_WIDTH * ELAN_HEIGHT];
@@ -77,7 +79,7 @@ bool elanInit(struct Elan* m, const uint8_t* rom, uint32_t size, uint32_t machin
               uint32_t portsName, const struct PlugPorts* ports);
 void elanFree(struct Elan* m);
 void elanReset(struct Elan* m);
-void elanButtons(struct Elan* m, uint16_t buttons);
+void elanButtons(struct Elan* m, uint16_t buttons, const int16_t* stick);
 size_t elanRunFrame(struct Elan* m, uint32_t* picture, int16_t* sound, size_t most);
 void elanLoaded(struct Elan* m);
 

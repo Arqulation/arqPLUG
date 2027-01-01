@@ -251,6 +251,7 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->fps = p->elan->fps;
+		p->touch = p->elan->gun;
 	} else if (p->family == PLUG_FAMILY_XAVIX2) {
 		struct PlugRegionData const* const rom = &p->game.region[PLUG_R_MAINCPU];
 		if (rom->size < 0x100) {
@@ -533,6 +534,9 @@ bool plugStickUsed(const struct Plug* p) {
 	if (p->xav) {
 		return p->xav->camera || p->xav->feet || p->xav->drawing || p->xav->mouse || p->xav->gun || p->xav->bat;
 	}
+	if (p->elan) {
+		return p->elan->gun;
+	}
 	if (p->x2) {
 		return x2Hands(p->x2);
 	}
@@ -586,7 +590,7 @@ void plugRunFrame(struct Plug* p) {
 		return;
 	}
 	if (p->elan) {
-		elanButtons(p->elan, p->buttons);
+		elanButtons(p->elan, p->buttons, p->stick);
 		p->soundFrames = elanRunFrame(p->elan, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;
 		return;

@@ -805,6 +805,13 @@ active high. Unused bits read 1 (MAME also defines many "Unknown" DIP bits that 
 
 ---------------------------------------------------------------------------------------------
 
+### 5.5 The light gun (radica_hnt3)
+
+The set needs a tube television. $5176 and $5177 are where the beam passed the gun: a pixel and a line, both 24 more than
+the picture's own. A shot is port B bit 0 falling, so the trigger's line rests high. The program then reads the two
+registers in four frames running, averages them and takes off its calibration, which starts at $18 for each and which its
+options screen sets from a shot at (128, 104). Port B bit 1 is the safety. A shot with it held still scored on the range.
+
 ## 6. Machine configs and sets
 
 ### 6.1 Machine configs

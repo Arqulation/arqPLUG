@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "elan.h"
 
+#include "../plug.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -94,6 +96,14 @@ static void raise(struct Elan* m, unsigned level) {
 
 // ---- Ports ----
 
+// The light gun: where the beam passed it, in pixels and lines past the picture's corner
+enum { GUN_LEFT = 24, GUN_TOP = 24 };
+
+static uint8_t gunRead(const struct Elan* m, unsigned axis) {
+	int const v = axis ? GUN_TOP + 112 + m->stick[1] * 112 / 32768 : GUN_LEFT + 128 + m->stick[0] * 128 / 32768;
+	return (uint8_t) (v > 255 ? 255 : v);
+}
+
 static uint8_t portRead(struct Elan* m, unsigned port) {
 	const struct PlugPorts* const p = m->ports;
 	uint8_t v = (uint8_t) p->idle[port];
@@ -101,6 +111,9 @@ static uint8_t portRead(struct Elan* m, unsigned port) {
 		if ((m->buttons >> n & 1) && p->port[n] == port) {
 			v ^= (uint8_t) p->mask[n];
 		}
+	}
+	if (m->gun && port == 1) {
+		v ^= 1; // the trigger's line rests high
 	}
 	if (m->randomBits[port]) {
 		v = (uint8_t) ((v & ~m->randomBits[port]) | (nextRandom(m) & m->randomBits[port]));
@@ -303,6 +316,9 @@ static uint8_t cpuRead(struct Elan* m, uint16_t a) {
 	if (chip05Video(m) && a >= 0x5020 && a < 0x5039) {
 		return s->video[a - 0x5020];
 	}
+	if (m->gun && (a == 0x5176 || a == 0x5177)) {
+		return gunRead(m, a & 1);
+	}
 	if (m->chip == ELAN_EU3A14 && a >= 0x5100 && a < 0x5180) {
 		return s->video[a - 0x5100];
 	}
@@ -441,6 +457,7 @@ bool elanInit(struct Elan* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	if (portsName == plugNameCrc("tsbuzz", 6)) {
 		m->randomBits[1] = 0x04;
 	}
+	m->gun = portsName == plugNameCrc("radica_hnt3", 11);
 	if (machine == plugNameCrc("pvwwcas", 7)) {
 		m->portCMirror = 0x04;
 	}
@@ -477,8 +494,16 @@ void elanReset(struct Elan* m) {
 	elanCpuReset(m, &s->cpu);
 }
 
-void elanButtons(struct Elan* m, uint16_t buttons) {
+void elanButtons(struct Elan* m, uint16_t buttons, const int16_t* stick) {
+	if (m->gun) {
+		// A pulls the trigger, L is the safety, and Y and Start step through a menu
+		unsigned const b = buttons;
+		buttons = (uint16_t) ((b & ~(unsigned) (PLUG_A | PLUG_L | PLUG_Y | PLUG_START)) | (b & PLUG_A ? PLUG_L : 0) |
+			(b & PLUG_L ? PLUG_Y : 0) | (b & PLUG_Y ? PLUG_START : 0) | (b & PLUG_START ? PLUG_A : 0));
+	}
 	m->buttons = buttons;
+	m->stick[0] = stick[0];
+	m->stick[1] = stick[1];
 }
 
 size_t elanRunFrame(struct Elan* m, uint32_t* picture, int16_t* sound, size_t most) {
