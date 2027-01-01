@@ -2035,12 +2035,13 @@ static uint16_t videoRead(struct Gpl* m, unsigned r) {
 	return s->video[r];
 }
 
-// Frame-buffer mode: draws a picture. How long it takes isn't documented: 5 ms here, and games keep the same pace
-// from 2.5 to 10
+// Frame-buffer mode: draws a picture. How long it takes isn't documented: 3 ms here. One handheld's program asks
+// for a picture late in each frame and swaps the buffers only if it's done by the vertical blank, which 4 ms is too
+// long for; the other games keep the same pace from 2.5 to 10
 static void drawStart(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	bool const vga = s->video[V_PPU] & 0x10;
-	tickSet(s, GPL_TICK_DRAW, 200);
+	tickSet(s, GPL_TICK_DRAW, 333);
 	gplDrawFrameBuffer(m, vga ? 640 : 320, vga ? 480 : 240);
 }
 
