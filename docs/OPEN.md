@@ -159,10 +159,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
       accepts, not a datasheet.
     - `0x78a3` (P_INT_Status3) isn't in the guide. It reads bit 2 for the sound block, the bit that sends
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
-    - One gun game's gun is on the serial port and aims through the light pen registers. Two of its buttons (bits 2
-      and 4 of its report) aren't identified.
-    - `mobigof`'s menu answers touches, but which way down goes isn't checked, nor any cartridge in it. `mobigos` is
-      black: its second flash isn't dumped.
+    - `mobigof`'s menu answers touches, but which way down goes isn't checked, as it's the same above and
+      below the middle, nor any cartridge in it. `mobigos` is black: its second flash isn't dumped.
     - `pocketmr`: its camera gives no picture, which only what looks like a test screen asks for. Which way its motion
       sensor's Y axis points, for leaning left and right, isn't checked. In its photo app the creatures can be found and
       centred, but none has been caught in a picture yet.
@@ -172,8 +170,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
       long a real one takes to lock in after its number shows isn't known; a second works every time.
     - `airobo` is set up and opens its first page. It listens for speech, and what its camera and microphone should give
       it isn't checked. Its SD card slot is empty.
-    - Which way down one cartridge handheld's touch screen counts isn't checked: its menu is the same above and below the
-      middle. One's dump of 2 MB, where the others have 8, is probably short.
+    - One cartridge handheld's dump of 2 MB, where the others have 8, is probably short.
     - Turned layers (control bits 5 and 6) come from one game, which sets both pairs of points the same. Which pair is
       the layer's and which the screen's, and which way it turns, are guesses.
     - The wireless remote answers half a millisecond after it is asked. Its ID and resting tilt are made up, only the

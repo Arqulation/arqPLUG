@@ -999,13 +999,13 @@ static void unitStep(struct Gpl* m) {
 enum { WIRED_GREETING = 0x1F, WIRED_BUTTONS = 0x20 };
 
 static uint8_t wiredGunByte(const struct Gpl* m, unsigned at) {
-	static uint8_t const bits[4] = { 0x40, 0x20, 0x10, 0x04 }; // the trigger, on A, and the three others on B, X and Y
+	static uint8_t const bits[3] = { 0x40, 0x20, 0x10 }; // the trigger on A, the shield on B and the clip out on X
 	uint8_t packet[4] = { WIRED_GREETING, 0x55, 0xAA, 0 };
 	unsigned const n = m->s.serialSent - 1u;
 	if (n == 2) {
 		packet[0] = WIRED_BUTTONS;
 		packet[1] = 0;
-		for (unsigned i = 0; i < 4; i++) {
+		for (unsigned i = 0; i < 3; i++) {
 			if (m->buttons & (PLUG_A << i)) {
 				packet[1] |= bits[i];
 			}
