@@ -15,6 +15,7 @@
 #include "../../arqulators/emit/x64a64.h"
 #else
 #include "../../arqulators/emit/a64emit.h"
+#include "../../arqulators/emit/codemem.h"
 #endif
 
 // The registers. The flags are apart from SR: N is NZ's bit 31, Z its low 16 bits being 0, C is CARRY's bit 16 and S
@@ -1479,7 +1480,7 @@ static const a64ins* compile(struct UnspJit* j, uint32_t pc, const uint16_t* at,
 	const a64ins* const code = codeAt;
 	codeAt = m->e.p;
 #ifndef __x86_64__
-	__builtin___clear_cache((char*) (uintptr_t) code, (char*) codeAt);
+	codeMemFlush((char*) (uintptr_t) code, (char*) codeAt);
 #endif
 	for (uint32_t w = 0; w < a - pc; w++) {
 		uint32_t word;
@@ -1508,11 +1509,13 @@ static const a64ins* find(struct UnspJit* j, uint32_t pc) {
 	struct Block* const b = &j->blocks[blockSlot(pc, at)];
 	if (b->at != at || b->pc != pc) {
 		bool full;
+		codeMemWrite();
 		const a64ins* code = compile(j, pc, at, &full);
 		if (full) {
 			unspJitFlush(j);
 			code = compile(j, pc, at, &full);
 		}
+		codeMemRun();
 		b->at = at;
 		b->pc = pc;
 		b->code = code;
@@ -1570,8 +1573,10 @@ struct UnspJit* unspJitNew(const struct UnspJitMemory* memory) {
 #endif
 		e.p = code;
 		e.end = code + CODE_SIZE / sizeof *code;
+		codeMemWrite();
 		makeStubs(&e);
-		__builtin___clear_cache((char*) code, (char*) e.p);
+		codeMemRun();
+		codeMemFlush((char*) code, (char*) e.p);
 		codeStart = code;
 		codeBlocks = codeAt = e.p;
 		codeEnd = code + CODE_SIZE / sizeof *code;
