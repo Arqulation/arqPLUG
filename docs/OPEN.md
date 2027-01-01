@@ -163,7 +163,9 @@ evidence (Arqulators' docs/STRUCTURE.md).
       and 4 of its report) aren't identified.
     - `mobigof`'s menu answers touches, but which way down goes isn't checked, nor any cartridge in it. `mobigos` is
       black: its second flash isn't dumped.
-    - `pocketmr`: its camera gives no picture, and which of its three keys does what beyond the power key isn't known.
+    - `pocketmr`: its camera gives no picture, which only what looks like a test screen asks for. Which way its motion
+      sensor's Y axis points, for leaning left and right, isn't checked. In its photo app the creatures can be found and
+      centred, but none has been caught in a picture yet.
     - `pdcm2`: which way its motion sensor's axes point isn't checked, its camera is untried, and three of its keys (port D
       pins 3, 4 and 12) have no button.
     - The toy stand: the toys' order on L and R follows the numbers their bases give, 1 to 6, and 7 isn't used. How
@@ -177,8 +179,6 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - The wireless remote answers half a millisecond after it is asked. Its ID and resting tilt are made up, only the
       first player has one, and its second half isn't plugged in.
     - The light gun's wireless chip isn't identified; only the packets are known.
-    - One NAND board stops at its title screen, where no button does anything. The timer routine on its port B only
-      lights two lamps. How it reads the toys placed on it isn't known.
     - An SDA change with SCL high isn't taken as a start or stop while the chip itself holds the line low. One
       program's reads need that.
 

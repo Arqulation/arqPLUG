@@ -858,7 +858,7 @@ static void cameraReset(struct I2cMem* c) {
 // One handheld's other two chips on the camera's bus: a PCF8563 clock and an MPU-6050 motion sensor, whose readings
 // are two bytes each, high first: acceleration from 0x3B (4096 to a g at the range the program picks), temperature
 // from 0x41 and turning from 0x43
-enum { DAY_CLOCK_DEVICE = 0xA2, MOTION_DEVICE = 0xD0, MOTION_ACCEL = 0x3B, MOTION_POWER = 0x6B, MOTION_WHO = 0x75 };
+enum { DAY_CLOCK_DEVICE = 0xA2, MOTION_DEVICE = 0xD0, MOTION_ACCEL = 0x3B, MOTION_TURN = 0x43, MOTION_POWER = 0x6B, MOTION_WHO = 0x75 };
 
 static void motionReset(struct Gpl* m) {
 	static const uint8_t date[7] = { 0x80, 0, 0, 1, 6, 1, 0 };   // just powered: a time not to be trusted
@@ -879,19 +879,27 @@ static void motionStep(struct Gpl* m) {
 	m->s.motion.data[MOTION_WHO] = 0x68;
 }
 
-// Once a frame: the clock's second, and how the unit is held, upright and leaning up to 45 degrees after the stick
+// Once a frame: the clock's second, and how the unit is held. The sensor sits on its side: its X axis points up the
+// unit, Y to the right and Z out of the back. The stick leans the unit up to 45 degrees, and left and right also turn
+// it about its upright axis, for the program that looks around a scene
 static void motionFrame(struct Gpl* m) {
 	if (++m->s.dayFrames >= 60) {
 		m->s.dayFrames = 0;
 		pcf8563Second(m->s.dayClock.data);
 	}
-	int const x = m->aim[0] * 2896 / 32768, z = m->aim[1] * 2896 / 32768;
+	if (m->buttons & (PLUG_A | PLUG_B)) {   // a touch, or the stick picking a spot for one: held still
+		m->s.motion.data[MOTION_TURN] = m->s.motion.data[MOTION_TURN + 1] = 0;
+		return;
+	}
+	int const x = -m->aim[0] * 2896 / 32768, z = -m->aim[1] * 2896 / 32768;
 	int const lean = (x * x + z * z) / 8192;
-	int const g[3] = { x, 4096 - lean, z };
+	int const g[3] = { 4096 - lean, x, z }, turn = -m->aim[0] / 4;
 	for (unsigned i = 0; i < 3; i++) {
 		m->s.motion.data[MOTION_ACCEL + 2 * i] = (uint8_t) (g[i] >> 8);
 		m->s.motion.data[MOTION_ACCEL + 2 * i + 1] = (uint8_t) g[i];
 	}
+	m->s.motion.data[MOTION_TURN] = (uint8_t) (turn >> 8);
+	m->s.motion.data[MOTION_TURN + 1] = (uint8_t) turn;
 }
 
 static void cameraStep(struct Gpl* m) {

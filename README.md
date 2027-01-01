@@ -31,6 +31,9 @@ plan is in docs/PLAN.md.
 The left stick presses the D-pad too (Left Stick as D-Pad, under Input, on by default). On a unit with a stick,
 wheel, pedal, light gun, mouse, touch panel, camera or tilt of its own, the left stick works that instead.
 
+On a unit that is both tilted and touched, the stick tilts it and A touches where the stick points. Hold B to keep the
+unit still while you pick the spot.
+
 On a console whose toys stand on top, R puts the next toy on and L the one before. It starts with none.
 
 A unit with a keyboard or keypad of its own takes the computer's keyboard. With only a controller, L3 opens one over
