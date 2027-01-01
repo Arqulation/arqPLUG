@@ -40,6 +40,8 @@ and a swing (X or Y) half a second later. A sword's trigger is B.
 On a unit that is both tilted and touched, the stick tilts it and A touches where the stick points. Hold B to keep the
 unit still while you pick the spot.
 
+On the cartridge handhelds B is Home, Y is Help, X the brightness, L and R the volume and Start Enter.
+
 On a console whose toys stand on top, R puts the next toy on and L the one before. It starts with none.
 
 On the Beena, L and R turn the book's pages and Select moves the pen from the tablet to the book, which is then shown

@@ -687,7 +687,7 @@ static bool touched(const struct PlugPorts* p, const int16_t aim[2], unsigned pi
 }
 
 static uint16_t portOut(const struct GplState* s, unsigned port);
-enum { HANDHELD_LEFT = 200, HANDHELD_RIGHT };
+enum { HANDHELD_BUTTON = 200 };   // and up: a key that's on Plug's button of that number
 
 // The port's pins that pressed keys of a matrix pull low: a key joins two pins, and one has to be driven low
 static uint16_t matrixLow(const struct Gpl* m, unsigned port) {
@@ -709,14 +709,16 @@ static uint16_t matrixLow(const struct Gpl* m, unsigned port) {
 	return low;
 }
 
-// The cartridge handheld's keyboard, its six columns' nine keys each, as 1 + enum PlugKey and 0 for none
+// The cartridge handheld's keyboard, its six columns' nine keys each, as 1 + enum PlugKey and 0 for none. Besides the
+// letters it has left and right, brightness (X), volume down and up (L, R) and help (Y). Home is on B too. The off switch
+// (column 3, row 5) is left out
 #define LETTER(c) (1 + PLUG_KEY_A + (c) - 'A')
 static uint8_t const handheldKeys[6][9] = {
 	{ LETTER('W'), LETTER('E'), LETTER('R'), LETTER('T'), LETTER('Y'), LETTER('U'), LETTER('I'), LETTER('O'), LETTER('P') },
 	{ LETTER('A'), LETTER('S'), LETTER('D'), LETTER('F'), LETTER('G'), LETTER('H'), LETTER('J'), LETTER('K'), LETTER('L') },
 	{ 1 + PLUG_KEY_SHIFT, LETTER('Z'), LETTER('X'), LETTER('C'), LETTER('V'), LETTER('B'), LETTER('N'), LETTER('M'), 1 + PLUG_KEY_ERASE },
-	{ LETTER('Q'), 1 + PLUG_KEY_MODE, 1 + PLUG_KEY_HOME, HANDHELD_LEFT, 1 + PLUG_KEY_SPACE },
-	{ 0, 0, 0, HANDHELD_RIGHT, 1 + PLUG_KEY_ENTER },
+	{ LETTER('Q'), 1 + PLUG_KEY_MODE, 0, HANDHELD_BUTTON + 2, 1 + PLUG_KEY_SPACE },
+	{ HANDHELD_BUTTON + 6, HANDHELD_BUTTON + 8, HANDHELD_BUTTON + 9, HANDHELD_BUTTON + 3, 1 + PLUG_KEY_ENTER, 1 + PLUG_KEY_HOME, 0, 0, HANDHELD_BUTTON + 7 },
 };
 
 // Its rows on port B, high where a held key joins one to a column that's driven high
@@ -730,8 +732,9 @@ static uint16_t handheldRows(const struct Gpl* m) {
 		}
 		for (unsigned r = 0; r < 9; r++) {
 			unsigned const key = handheldKeys[c][r];
-			bool const held = key == HANDHELD_LEFT ? m->buttons & PLUG_LEFT : key == HANDHELD_RIGHT ? m->buttons & PLUG_RIGHT :
-			                  key && ((m->typed >> (key - 1) & 1) || (key == 1 + PLUG_KEY_ENTER && (m->buttons & PLUG_START)));
+			bool const held = key >= HANDHELD_BUTTON ? m->buttons >> (key - HANDHELD_BUTTON) & 1 :
+			                  key && ((m->typed >> (key - 1) & 1) || (key == 1 + PLUG_KEY_ENTER && (m->buttons & PLUG_START)) ||
+			                          (key == 1 + PLUG_KEY_HOME && (m->buttons & PLUG_B)));
 			high |= (uint16_t) (held << row[r]);
 		}
 	}
@@ -769,8 +772,8 @@ static uint16_t handheldTouch(const struct Gpl* m, unsigned channel) {
 	if (!(m->buttons & PLUG_A)) {
 		return 0xFFF0;
 	}
-	// The program leaves 0x70 off each end, and takes the way down from the bottom
-	unsigned const at = (unsigned) (channel < 2 ? 32767 - m->aim[1] : m->aim[0] + 32768);
+	// The program leaves 0x70 off each end, and takes the way across from the right and the way down from the bottom
+	unsigned const at = (unsigned) (32767 - m->aim[channel < 2]);
 	return (uint16_t) ((0x70 + (at * 0xF1Fu >> 16)) << 4);
 }
 

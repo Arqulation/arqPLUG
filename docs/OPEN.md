@@ -172,8 +172,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
       long a real one takes to lock in after its number shows isn't known; a second works every time.
     - `airobo` is set up and opens its first page. It listens for speech, and what its camera and microphone should give
       it isn't checked. The keys on port A pins 8 and 9, B 12 and F 9 aren't identified.
-    - The cartridge handheld's touch screen and keyboard work; its other buttons and its sound aren't checked. The
-      cartridge dump of 2 MB, where the others have 8, is probably short.
+    - Which way down one cartridge handheld's touch screen counts isn't checked: its menu is the same above and below the
+      middle. One's dump of 2 MB, where the others have 8, is probably short.
     - Turned layers (control bits 5 and 6) come from one game, which sets both pairs of points the same. Which pair is
       the layer's and which the screen's, and which way it turns, are guesses.
     - The wireless remote answers half a millisecond after it is asked. Its ID and resting tilt are made up, only the
