@@ -225,7 +225,12 @@ static uint8_t tiltByte(struct GpArm* m, uint8_t out) {
 		s->tiltReg[r] = out;
 		return 0xFF;
 	}
-	return r == 6 || r == 7 ? (uint8_t) (m->tilt[r - 6] / 512) : r == 8 ? 64 : s->tiltReg[r];
+	if (r < 6 || r > 8) return s->tiltReg[r];
+	// A real one is never quite still: the last bit flickers. Programs take one that never changes for dead.
+	// The pattern's place is kept in register 6, whose own value is never read
+	uint8_t* const noise = &s->tiltReg[6];
+	*noise = *noise ? (uint8_t) (*noise >> 1 ^ (*noise & 1 ? 0xB8 : 0)) : 0x5A;
+	return (uint8_t) ((r == 8 ? 64 : m->tilt[r - 6] / 512) - (*noise & 1));
 }
 
 // The SPI flash: a byte out, a byte back. Commands: 03 read, 0B fast read (a dummy byte after the

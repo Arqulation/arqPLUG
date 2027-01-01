@@ -124,7 +124,9 @@ the wirings in a table.
 - `0x20` is the block the program starts at (5), and it runs from address 0. Four more copies follow, a block apart.
 - The program reaches its SDRAM at `0x20000000` as well as at 0.
 - A second SPI port at `0xC0090000` (`+8` data out, `+10` data in) has a motion sensor: select on port B pin 13, ready on
-  port G pin 1. Registers 6 to 8 are the pull along each axis, 64 to a g. Which way each axis points isn't checked.
+  port G pin 1. Registers 6 to 8 are the pull along each axis, 64 to a g: 6 goes up
+  to the right and 7 towards the player. The program takes the sensor for dead until register 6 has changed four times,
+  as a real one's last bit always flickers, and the games then ignore it.
 - A clock chip like the DS1337 is at I2C address `0xD0`, on port D pins 14 (clock) and 15 (data).
 - The touch panel: port F pin 5 is low while touched, and its fall raises external interrupt 6 (`0xD0100020`, on in
   bits 0 and 1, seen in 6 and 7). A timer then reads across on ADC channel 1 and down on channel 0, in the top ten bits.
