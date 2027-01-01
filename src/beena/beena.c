@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "beena.h"
 #include "plug.h"
+#include "sets.h"
 #include "arm.h"
 
 #include <stdio.h>
@@ -94,10 +95,34 @@ static uint32_t sensor(const struct Beena* m, uint32_t r) {
 	}
 }
 
+// A card pulled through the reader: bit 5 the stripe under it, bit 6 turning over as each goes by
+static uint32_t readerRead(struct Beena* m) {
+	uint32_t v = 0x18;
+	if (m->s.reader.stage == 1) {
+		v |= 0x20;
+		if (!--m->s.reader.left) {
+			m->s.reader.stage = 2;
+			m->s.reader.left = m->reader->hold;
+			m->s.reader.bit = 0;
+			m->s.reader.sync = false;
+		}
+	} else if (m->s.reader.stage == 2) {
+		uint32_t const stripe = (uint32_t) m->s.reader.code >> (m->reader->bits - 1 - m->s.reader.bit) & 1;
+		if (!--m->s.reader.left) {
+			m->s.reader.left = m->reader->hold;
+			m->s.reader.sync = !m->s.reader.sync;
+			if (!m->reader->apart || !m->s.reader.sync) m->s.reader.bit++;
+			if (m->s.reader.bit == m->reader->bits) m->s.reader.stage = 0, m->s.reader.sync = false;
+		}
+		v |= stripe << 5 | (uint32_t) m->s.reader.sync << 6;
+	}
+	return v;
+}
+
 static uint32_t clockRead(const struct Beena* m, uint32_t r) {
 	// Seconds since midnight on Saturday, 1 January 2005
 	static uint8_t const month[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-	uint32_t const t = (uint32_t) (m->s.frames / 60) + 12 * 3600;
+	uint32_t const t = (uint32_t) (m->s.frames / 60) + m->s.began;
 	uint32_t day = t / 86400, year = 5, n = 0;
 	uint32_t const week = (day + 6) % 7;
 	while (day >= (year % 4 ? 365u : 366u)) day -= year++ % 4 ? 365u : 366u;
@@ -130,7 +155,8 @@ static uint32_t regRead(struct Beena* m, uint32_t a) {
 		if ((r & 0xFF) == 0x0C) {
 			uint32_t v = 0;
 			for (int i = 0; m->keys && i < 6; i++) if (m->keys[i] && !(m->buttons & m->keys[i])) v |= 1u << i;
-			return v;
+			// `tvochken` turns its reader off with a byte at +8
+			return m->reader && (!m->keys || !(s->aux[0x0B])) ? v | readerRead(m) : m->reader ? v | 0x18 : v;
 		}
 		if ((r & 0xFF) == 0xBC) return s->eeprom.out && s->eeprom.sda;
 		break;
@@ -299,6 +325,7 @@ void beenaReset(struct Beena* m) {
 	memset(m->ram, 0, BEENA_RAM);
 	put(m->s.video + 0x10, 0x200, 4);
 	beenaMidiReset(m);
+	m->s.began = 12 * 3600;   // (noon, unless told the time)
 	m->width = BEENA_WIDTH;
 	m->height = BEENA_HEIGHT;
 	m->codePage = 0;
@@ -366,6 +393,21 @@ static void soundRun(struct Beena* m, int32_t* mix, unsigned count) {
 
 static void hand(struct Beena* m) {
 	uint16_t const pressed = m->buttons & (uint16_t) ~m->s.held;
+	// With R2 held a card is in hand: L and R take another, A pulls it through the reader
+	m->s.reader.shown = m->reader && m->buttons & PLUG_R2;
+	if (m->s.reader.shown) {
+		unsigned const n = m->reader->count;
+		if (pressed & PLUG_R) m->s.reader.card = (uint8_t) ((m->s.reader.card + 1) % n);
+		if (pressed & PLUG_L) m->s.reader.card = (uint8_t) ((m->s.reader.card + n - 1) % n);
+		if (pressed & PLUG_A && !m->s.reader.stage) {
+			m->s.reader.code = plugCards[m->reader->first + m->s.reader.card].code;
+			m->s.reader.stage = 1;
+			m->s.reader.left = 10;
+		}
+		m->s.held = m->buttons;
+		m->buttons = 0;
+		return;
+	}
 	if (!m->keys) {
 		if (pressed & PLUG_R && m->s.page < 6) m->s.page++;
 		if (pressed & PLUG_L && m->s.page > 0) m->s.page--;

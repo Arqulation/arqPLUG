@@ -1094,6 +1094,20 @@ def main():
 			sets.append((crc(name), crc(host)) + host_set[2:10] + (host_set[10] + ["PLUG_SET_CART"], first,
 				len(steps), host_set[13], board_table.index(board), *host_set[15:]))
 
+	# The Beena's barcode cards, and the reader each of the three came with: its bits, how many reads a stripe lasts and
+	# whether its stripes stand apart
+	readers, cards = [], []
+	for listed, name, reader in (("sega_beena_cart", "anpaabc", (12, 5, 1)), ("sega_beena_cart", "denshaca", (12, 32, 1)),
+			("tvochken", "tvochken", (16, 32, 0))):
+		entry = ET.parse(os.path.join(sys.argv[1], "hash", listed + ".xml")).getroot().find("software[@name='%s']" % name)
+		first = len(cards)
+		for part in entry.findall("part"):
+			code = part.find("feature[@name='barcode']")
+			if code is not None:
+				rom = part.find("dataarea/rom[@crc]")
+				cards.append((int(code.get("value"), 16), int(rom.get("crc"), 16) if rom is not None else 0))
+		readers.append((crc(name), first, len(cards) - first) + reader)
+
 	made = "// Made by tools/mksets.py from MAME 0.289's plug-and-play drivers; edit the tool, not this.\n"
 	with open(os.path.join(sys.argv[2], "regions.h"), "w") as f:
 		f.write(made + "#pragma once\n\n// The regions, by MAME's tags, in the order the drivers first name them.\nenum PlugRegion {\n")
@@ -1170,6 +1184,17 @@ def main():
 	out("\t{0},")
 	for p in PEN_ORDER:
 		out("\t{%d, %d, %d, %d, %s%s}," % (p[:4] + ("true" if p[4] else "false", ", true" if p[5:] else ", false")))
+	out("};")
+	out()
+	out("const struct PlugReader plugReaders[] = {")
+	for r in readers:
+		out("\t{0x%08x, %d, %d, %d, %d, %d}," % r)
+	out("\t{0, 0, 0, 0, 0, 0},")
+	out("};")
+	out()
+	out("const struct PlugCard plugCards[] = {")
+	for c in cards:
+		out("\t{0x%04x, 0x%08x}," % c)
 	out("};")
 	out()
 	out("const struct PlugKeys plugKeys[] = {")

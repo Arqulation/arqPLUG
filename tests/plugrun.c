@@ -11,6 +11,7 @@
 // frame on. PLUG_STATE_SAVE=frame:file writes a save state before that frame, and PLUG_STATE_LOAD=file
 // starts from one, its frames numbered on from where it was saved (so <frames> is still the last one).
 // PLUG_RUN_AHEAD=n runs n more frames after each and goes back, as a frontend's run-ahead does: nothing may change by it.
+// PLUG_CLOCK=n is the time a unit's clock starts at, in seconds from 1 January 2005.
 // PLUG_TIME=1 prints the milliseconds a frame takes, PLUG_INTERPRET=1 turns the recompiler off and PLUG_HELPERS=n
 // sets how many threads may help the GPL16250 draw, 0 for none.
 #include "gpl/gpl.h"
@@ -131,6 +132,9 @@ int main(int argc, char** argv) {
 	}
 	const char* input = getenv("PLUG_INPUT");
 	const char* const load = getenv("PLUG_STATE_LOAD");
+	if (getenv("PLUG_CLOCK")) {
+		plugClock(&plug, (uint32_t) strtoul(getenv("PLUG_CLOCK"), NULL, 10));
+	}
 	if (load && !loadState(load)) {
 		fprintf(stderr, "%s: not a state of this set\n", load);
 		return 1;

@@ -96,6 +96,7 @@ struct Plug {
 	struct Titan* titan;
 	struct Beena* beena;
 	struct BeenaBook* book; // its cartridge's pages, or NULL
+	struct BeenaBook* cards; // its reader's cards, or NULL
 	struct W90* w90;
 	struct Plx* plx;
 	uint8_t* bootRom; // a GPL16250 NAND board's boot ROM, from its own archive
@@ -124,6 +125,8 @@ void plugReset(struct Plug* p);
 void plugRunFrame(struct Plug* p);
 // Whether anything on the board follows the stick: a stick, wheel, pedal, gun, mouse, touch panel, camera or tilt.
 // Otherwise the stick does nothing and is free to press the D-pad.
+// What time it is, for a unit with a clock of its own, in local seconds from 1 January 2005. Without it, always the same
+void plugClock(struct Plug* p, uint32_t seconds);
 bool plugStickUsed(const struct Plug* p);
 // One of the memories above, or NULL (and size 0) where the set has none
 void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size);

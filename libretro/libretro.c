@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // The libretro core: a set's archive (.zip or .7z, by MAME's name or by its files), the family and board
 // picked by the set. The core takes the path, not the bytes: a clone's files may be in its parent's
@@ -140,9 +141,20 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 	(void) device;
 }
 
+// A unit with a clock has the time of day from here, by the local time
+static void setClock(void) {
+	time_t const now = time(NULL);
+	struct tm const* const t = localtime(&now);
+	if (!t || t->tm_year < 105 || t->tm_year > 199) return;
+	uint32_t days = (uint32_t) t->tm_yday;
+	for (int year = 105; year < t->tm_year; year++) days += year % 4 ? 365 : 366;
+	plugClock(&plug, days * 86400 + (uint32_t) (t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec));
+}
+
 void retro_reset(void) {
 	if (loaded) {
 		plugReset(&plug);
+		setClock();
 	}
 }
 
@@ -190,6 +202,7 @@ static void describeButtons(void) {
 	for (size_t i = 0; i < BUTTONS; i++) {
 		descriptors[i] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
 		if (beena && beenaNames[i]) descriptors[i].description = beenaNames[i];
+		if (plug.beena && plug.beena->reader && buttons[i].bit == PLUG_R2) descriptors[i].description = "Hold a Card (L/R Choose, A Scans)";
 	}
 	size_t n = BUTTONS;
 	if (stickJob != STICK_IDLE) {
@@ -344,6 +357,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return false;
 	}
 	loaded = true;
+	setClock();
 	if (plug.beena && !plug.beena->keys) {
 		struct retro_message message = { "L and R turn the book's pages; Select moves the pen between the tablet and the book", 480 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);

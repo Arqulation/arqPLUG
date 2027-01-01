@@ -54,8 +54,15 @@ How loud the music is beside the speech, and what the chip does with pan and rev
 - MAME's software lists have most cartridges' pages, scanned: the cover first, then the left and the right page of each
   opening. We read them from the cartridge's archive, a pair at a time and made smaller on the way in.
 
+## The card readers
+
+`anpaabc`, `denshaca` and `tvochken` came with one, and MAME's lists have each card's code and picture. A card's stripes
+are read at `0x5003000C`: bit 5 is the stripe and bit 6 turns over as they go by; bits 3 and 4 are always set. A code is
+12 bits, with gaps between its stripes, or `tvochken`'s 16 without. How many reads a stripe lasts is MAME's choice (32, or
+5 for `anpaabc`), since a real card goes as fast as the hand.
+
 ## Not done
 
-- The second pen, and the card readers and the other things for the expansion port (`0x5003000C`).
+- The second pen, and what else went on the expansion port (`0x5003000C`) than card readers.
 - The car unit's wheel at its limit is Down; whether that is what the input means isn't known.
-- The real clock: it starts at noon on 1 January 2005 each time and counts the frames.
+- The clock runs by frames from the time of day it was loaded at; the console's keeps going while it is off.

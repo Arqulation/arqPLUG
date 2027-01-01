@@ -242,6 +242,21 @@ struct PlugKeys {
 };
 extern const struct PlugKeys plugKeys[];
 
+// The barcode cards of a set with a reader
+struct PlugCard {
+	uint16_t code;
+	uint32_t picture; // the CRC-32 of its picture's file, 0 for none
+};
+extern const struct PlugCard plugCards[];
+
+struct PlugReader {
+	uint32_t set; // the CRC-32 of the set's name, 0 after the last
+	uint16_t first, count; // its cards
+	uint8_t bits, hold;    // a code's bits, and how many reads a stripe lasts
+	uint8_t apart;         // the stripes have gaps between them
+};
+extern const struct PlugReader plugReaders[];
+
 // The pins of a GeneralPlus ARM board's keys, in the order of the buttons: sixteen a port, plus one; 0 for none.
 // A press turns the pin round from its rest, or in a key grid joins it to the pin across, numbered the same way
 struct PlugPins {
@@ -261,6 +276,8 @@ struct PlugTyping {
 extern const struct PlugTyping plugTyping[];
 extern const size_t plugSetCount;
 
-// The nth picture (.png) in an archive, in the order of their names, malloc'd; NULL when it has none. With size NULL, only
-// whether there is one, as a pointer not to be used or freed
+// The nth of a book's page pictures (.png) in an archive, malloc'd; NULL when it has none. The pages are the pictures named
+// "0 - ", in order. With size NULL, only whether there is one, as a pointer not to be used or freed
 void* plugPicture(const char* path, unsigned n, size_t* size);
+// A file in an archive by its CRC-32, malloc'd; NULL when it isn't there
+void* plugFile(const char* path, uint32_t crc, size_t* size);

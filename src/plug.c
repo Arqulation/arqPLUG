@@ -351,7 +351,11 @@ bool plugLoad(struct Plug* p, const char* path) {
 		beenaRom(p->beena, r[PLUG_R_CART].data, r[PLUG_R_CART].size, r[PLUG_R_MAINBOARD_ROM].size ? 10 : 0);
 		static uint16_t const car[6] = { PLUG_LEFT, PLUG_DOWN, PLUG_RIGHT, PLUG_X, PLUG_B, PLUG_A }, three[6] = { PLUG_A, PLUG_B, PLUG_X };
 		p->beena->keys = r[PLUG_R_MAINBOARD_ROM].size ? car : r[PLUG_R_FLASH_ROM].size ? three : NULL;
-		p->book = beenaBookOpen(path);
+		for (const struct PlugReader* c = plugReaders; c->set; c++) {
+			if (c->set == p->game.set->name) p->beena->reader = c;
+		}
+		p->book = p->beena->keys ? NULL : beenaBookOpen(path, NULL);
+		p->cards = p->beena->reader ? beenaBookOpen(path, p->beena->reader) : NULL;
 		p->touch = !p->beena->keys;
 		p->fps = 60.0;
 	} else if (p->family == PLUG_FAMILY_OTHER && p->game.set->machine == plugNameCrc("titan_soc", 9)) {
@@ -465,7 +469,8 @@ void plugUnload(struct Plug* p) {
 	free(p->monkey);
 	p->monkey = NULL;
 	beenaBookClose(p->book);
-	p->book = NULL;
+	beenaBookClose(p->cards);
+	p->book = p->cards = NULL;
 	if (p->beena) beenaFree(p->beena);
 	free(p->beena);
 	p->beena = NULL;
@@ -548,6 +553,12 @@ void plugReset(struct Plug* p) {
 		z80tvReset(p->ztv);
 		p->width = p->ztv->width;
 		p->height = p->ztv->height;
+	}
+}
+
+void plugClock(struct Plug* p, uint32_t seconds) {
+	if (p->beena) {
+		p->beena->s.began = seconds - (uint32_t) (p->beena->s.frames / 60);
 	}
 }
 
@@ -705,6 +716,10 @@ void plugRunFrame(struct Plug* p) {
 		} else if (s->onBook) {
 			beenaBookDraw(p->book, s->page, s->pen[0], s->pen[1], p->buttons & (PLUG_A | PLUG_POINT), p->picture, p->width, p->height);
 			if (getenv("PLUG_BOOK_WAIT")) beenaBookWait(p->book);
+		}
+		if (p->cards && s->reader.shown) {
+			beenaCardDraw(p->cards, s->reader.card, s->reader.stage, p->picture, p->width, p->height);
+			if (getenv("PLUG_BOOK_WAIT")) beenaBookWait(p->cards);
 		}
 		p->frame++;
 		return;

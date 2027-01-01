@@ -22,7 +22,7 @@ families: SPG110, GeneralPlus GPL16250, XaviX, Elan, VT1682, SPG29x and GeneralP
 - **The handheld on MagicEyes' Pollux**: it and its cartridges run, but the chip is a heavy one: full speed takes a fast
   handheld.
 - **Sega Toys' Beena**: it, its cartridges and the two units made from it run, music included, and with a cartridge's page
-  scans in its archive its book is shown. Card readers and a second pen aren't there yet.
+  scans in its archive its book is shown. Card readers work too. A second pen isn't there yet.
 - **Smaller families**: a 68000 board, a few Z80 boards and some one-off chips.
 
 Where a game still differs from MAME, and what isn't known about the hardware, is in docs/OPEN.md. The
@@ -41,6 +41,7 @@ On a console whose toys stand on top, R puts the next toy on and L the one befor
 On the Beena, L and R turn the book's pages and Select moves the pen from the tablet to the book, which is then shown
 with the television's picture small in a corner. Touch or the mouse puts the pen down where it is; the left stick moves
 it and A presses it. The D-pad is the left pad, or the right one with L2 held, and B and Y are the red buttons.
+Where there is a card reader, hold R2 to hold a card: L and R take another and A pulls it through the reader.
 
 A unit with a keyboard or keypad of its own takes the computer's keyboard. With only a controller, L3 opens one over
 the picture (On-Screen Keyboard, under Input, on by default). Each stick moves over half of it and L2 and R2 type, or

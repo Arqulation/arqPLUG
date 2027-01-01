@@ -86,10 +86,21 @@ struct BeenaState {
 	bool onBook;                   // the pen is over the book, not the tablet
 	int32_t pen[2];                // its place, -32768 to 32767
 	uint8_t penShown;              // the frames it is still drawn over the picture
+	uint32_t began;                // what its clock said when it was turned on, in seconds from 1 January 2005
+	struct {
+		uint8_t card;          // the one in hand
+		bool shown;            // it is being looked at
+		uint8_t stage;         // 0 idle, 1 the card is in, 2 its stripes go by
+		uint8_t bit, left;     // the stripe, and how many more reads it lasts
+		bool sync;
+		uint16_t code;
+	} reader;
 	uint16_t held;                 // the buttons of the last frame
 };
 
 struct Inst;
+struct PlugReader;
+
 struct Beena {
 	struct BeenaState s;
 	const uint8_t* bios;       // 128 KB
@@ -107,6 +118,7 @@ struct Beena {
 	unsigned width, height;
 	uint32_t* picture;
 	const uint16_t* keys;          // a unit's of its own instead of a book: Plug's button for each bit, six, or NULL
+	const struct PlugReader* reader; // its card reader, or NULL
 	bool debug;
 	uint32_t events[8];
 };

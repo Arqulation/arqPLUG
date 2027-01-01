@@ -269,7 +269,7 @@ void* plugPicture(const char* path, unsigned n, size_t* size) {
 	size_t count = 0;
 	for (size_t i = 0; pictures && i < a.count; i++) {
 		size_t const length = strlen(a.members[i].name);
-		if (length > 4 && !strcasecmp(a.members[i].name + length - 4, ".png") && a.members[i].size < 64u << 20) {
+		if (length > 8 && !strncmp(a.members[i].name, "0 - ", 4) && !strcasecmp(a.members[i].name + length - 4, ".png") && a.members[i].size < 64u << 20) {
 			pictures[count++] = &a.members[i];
 		}
 	}
@@ -284,6 +284,22 @@ void* plugPicture(const char* path, unsigned n, size_t* size) {
 		}
 	}
 	free(pictures);
+	archiveClose(&a);
+	return data;
+}
+
+void* plugFile(const char* path, uint32_t crc, size_t* size) {
+	struct Archive a;
+	void* data = NULL;
+	if (!archiveOpen(&a, path)) {
+		return NULL;
+	}
+	for (size_t i = 0; i < a.count && !data; i++) {
+		if (a.members[i].crc == crc && a.members[i].size < 64u << 20) {
+			*size = a.members[i].size;
+			data = archiveRead(&a, (int) i);
+		}
+	}
 	archiveClose(&a);
 	return data;
 }
