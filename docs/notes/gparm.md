@@ -129,6 +129,8 @@ the wirings in a table.
 - The touch panel: port F pin 5 is low while touched, and its fall raises external interrupt 6 (`0xD0100020`, on in
   bits 0 and 1, seen in 6 and 7). A timer then reads across on ADC channel 1 and down on channel 0, in the top ten bits.
   The program's limits are 52 to 917 across and 719 to 99 down, which it takes as 5 and 230 on both.
+- Port D pins 3 and 4 are volume up and down, a step each time one is let go alone. They have no button. Pin 12 only
+  counts while other keys are held (with pin 2 or 5 it changes between two pages) and in a hidden test.
 - Sprite format 3 is RGB565 and 15 is a colour with an opacity. Palette banks are 512 colours apart.
 
 ## The unit with its own power switch (`airobo`)
@@ -142,6 +144,11 @@ the wirings in a table.
 - Status bit 4 is the alarm: the program looks at it as it starts, to tell an alarm from the power key.
 - Port F pin 8 is the power key, B8 goes right and confirms, B9 goes left and back. The date and time are asked for
   until every page of that is done, and only then does the settings file say so.
+- Port B pin 12 is the touch sensor on the robot, low when touched. It does nothing in the menu; while the robot talks,
+  a few touches make it react and add to its heart count.
+- Port A pin 8 is low with an SD card in, which turns the card's power on through pin 14, and pin 9 is high when the card is
+  write protected. Port F pin 9 is low when the battery can be measured, on ADC channel 3: the program averages eight
+  readings and compares them with its levels.
 
 ## The units with the later chip (`leappawp`, `leapland`)
 

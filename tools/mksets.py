@@ -769,8 +769,8 @@ PINS = {
 	"kidizmp": pins(up="A15/A8", down="A14/A8", left="A15/A10", right="A14/A10", a="A13/A8",
 		b="A12/A8", x="A12/A10", y="A14/A11", l="A12/A9", r="A13/A9", start="A13/A10", select="A15/A9"),   # (x the shutter, y effects, start the menu; A14/A9 does something unknown)
 	"arcadege": pins(x="E2", y="E3", select="H5"),   # (volume and menu; the rest are on the lock chip)
-	"pdcm2": pins(up="D13", down="D10", left="D11", right="D8", b="D2", x="D7", y="D1", l="D9", r="D0", start="D6", select="D5"),   # (its own A is on B, as a press of A touches; D3, D4 and D12 are three more)
-	"airobo": pins(up="B10", down="B11", left="B9", right="B8", a="B8", b="B9", x="A9", y="A8", l="B12", start="F9", select="F8"),   # (right goes on and left goes back; F8 is the power key)
+	"pdcm2": pins(up="D13", down="D10", left="D11", right="D8", b="D2", x="D7", y="D1", l="D9", r="D0", start="D6", select="D5"),   # (its own A is on B, as a press of A touches; D3 and D4 are the volume, and D12 does nothing alone)
+	"airobo": pins(up="B10", down="B11", left="B9", right="B8", a="B8", b="B9", x="B12", select="F8"),   # (right goes on and left goes back; B12 is the touch sensor on the robot and F8 the power key)
 	"zippity": pins(a="A6"), "zippityuk": pins(a="A6"),
 }
 PIN_ORDER = sorted(set(PINS.values()))
