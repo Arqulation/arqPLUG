@@ -166,6 +166,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - `pocketmr`: its camera gives no picture, and which of its three keys does what beyond the power key isn't known.
     - `pdcm2`: which way its motion sensor's axes point isn't checked, its camera is untried, and three of its keys (port D
       pins 3, 4 and 12) have no button.
+    - The toy stand: the toys' order on L and R follows the numbers their bases give, 1 to 6, and 7 isn't used. How
+      long a real one takes to lock in after its number shows isn't known; a second works every time.
     - `airobo` is set up and opens its first page. It listens for speech, and what its camera and microphone should give
       it isn't checked. The keys on port A pins 8 and 9, B 12 and F 9 aren't identified.
     - The cartridge handheld's touch screen and keyboard work; its other buttons and its sound aren't checked. The

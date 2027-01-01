@@ -76,6 +76,8 @@ struct GplState {
 	uint16_t pulseSaid;
 	uint8_t pulseMode; // the sport its selector is on, 0 to 2
 	bool pulseHeld;    // the button that turns the selector was down
+	uint8_t figure, figureFrames; // the toy on the console's stand, 0 for none, and frames since it was put there
+	bool figureHeld;   // a button that changes it was down
 	uint8_t reel; // how far the reel beside the accelerometer has turned, in quarter steps
 	int16_t tiltAim[2], tiltJerk[2]; // where the stick was last frame, and what its moves add, in 256ths of a g
 	// Each DMA channel's other transfer, from its registers 1 to 6: written while one waits or runs, it follows
@@ -113,6 +115,7 @@ struct Gpl {
 	uint32_t cartMask;
 	bool motionUnit;  // the handheld with those two, which is held upright (docs/notes/gpl16250.md)
 	uint32_t turned[320 * 240];   // its picture before it's turned
+	bool figureStand; // toys stand on it and it reads which (docs/notes/gpl16250.md)
 	bool wiredGun;    // a light gun on the serial port (docs/notes/gpl16250.md)
 	uint8_t handheld; // the cartridge handheld's touch screen and keyboard, by its wiring: 1 to 3, 0 for the other boards (docs/notes/gpl16250.md)
 	uint64_t typed;   // the keyboard's keys, bits by enum PlugKey

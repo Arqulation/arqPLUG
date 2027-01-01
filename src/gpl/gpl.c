@@ -2623,6 +2623,26 @@ static void sensorFrame(struct Gpl* m) {
 	s->videoIrq |= 0x40;
 }
 
+// A stand for toys, on port A: pin 7 falls with one there, pins 9, 14 and 15 are its number (4, 2, 1), low for a
+// one, and pin 4 falls once it's locked in. R puts the next toy on and L the one before, with none between the last
+// and the first. The program wants the number to settle before the lock
+enum { FIGURES = 6, FIGURE_LOCKS = 60 };
+
+static void figureFrame(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	bool const next = m->buttons & PLUG_R, last = m->buttons & PLUG_L;
+	if (next != last && !s->figureHeld) {
+		s->figure = (uint8_t) ((s->figure + (next ? 1 : FIGURES)) % (FIGURES + 1));
+		s->figureFrames = 0;
+	} else if (s->figureFrames < FIGURE_LOCKS) {
+		s->figureFrames++;
+	}
+	s->figureHeld = next || last;
+	unsigned const n = s->figure;
+	unsigned const low = n ? 0x80 | (n & 4) << 7 | (n & 2) << 13 | (n & 1) << 15 | (s->figureFrames == FIGURE_LOCKS ? 0x10 : 0) : 0;
+	m->pins[0] = (uint16_t) ((m->pins[0] | 0xC290) & ~low);
+}
+
 size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soundMax) {
 	struct GplState* const s = &m->s;
 	m->picture = picture;
@@ -2638,6 +2658,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	}
 	if (m->ports->port[4] == PULSE_PORT) {
 		pulseFrame(m);
+	}
+	if (m->figureStand) {
+		figureFrame(m);
 	}
 	if (m->board->flags & PLUG_BOARD_FRAME_END) {
 		// These games' vblank handler spins until the frame-end interrupt, on the same line, has been served, so it

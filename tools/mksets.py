@@ -609,6 +609,8 @@ OWN_BUTTONS = {
 	# the slot machine console: left, down and right stop the reels, A spins them (and moves on in menus), B bets, Start
 	# picks and pauses, Select is a medal. The spin button and the medal slot are high at rest, by every cartridge's program
 	"gcslottv": ((0x0020, 0x0001, 0), {1: (0, 1), 2: (0, 0), 3: (0, 2), 4: (0, 5), 5: (0, 7), 10: (0, 3), 11: (1, 0)}),
+	# its toys are on L and R (gpl.c's figureFrame)
+	"beambox": ((0xFFFF, 0xFFFF, 0xFEFF), {0: (0, 11), 1: (0, 12), 2: (0, 8), 3: (0, 10), 4: (0, 13)}),
 	"pocketmr": ((0, 0x1A00, 0), {5: (1, 11), 6: (1, 12), 11: (1, 9)}),
 	"fpsport": ((0, 0x0003, 0), {0: (4, 0), 1: (4, 1), 2: (4, 2), 3: (4, 3), 4: (4, 4), 5: (4, 7), 6: (4, 8), 7: (4, 9)}),
 	# the arrows, the mouse's button, and on the keyboard its three menu keys, the decide key and three more the games test
