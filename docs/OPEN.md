@@ -159,8 +159,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
       accepts, not a datasheet.
     - `0x78a3` (P_INT_Status3) isn't in the guide. It reads bit 2 for the sound block, the bit that sends
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
-    - `mobigof`'s menu answers touches, but which way down goes isn't checked, as it's the same above and
-      below the middle, nor any cartridge in it. `mobigos` is black: its second flash isn't dumped.
+    - `mobigos` is black: its second flash isn't dumped. No cartridge of `mobigof`'s region is dumped; others run in it,
+      but cartridges always get the `mobigo` console.
     - `pocketmr`: its camera gives no picture, which only what looks like a test screen asks for. In its photo
       app the creatures can be found and centred, but none has been caught in a picture yet.
     - `pdcm2`: its camera's view is a plain grey picture, and which camera chip it has isn't known. What its key on port D pin 12 is called isn't known: alone it does nothing in the

@@ -755,7 +755,8 @@ static uint16_t uprightTouch(const struct Gpl* m, unsigned channel) {
 static uint16_t handheldTouch(const struct Gpl* m, unsigned channel) {
 	static uint8_t const pin[4] = { 8, 7, 9, 10 };
 	const uint16_t* const io = &m->s.sys[SYS_IOA + 4 * 8];
-	if (m->handheld > 1) {   // the later ones': a channel for each way, across from the right and then down from the bottom
+	if (m->handheld > 1) {   // the later ones': a channel for each way, across from the right and then down from the bottom,
+		                     // between the limits their programs have built in
 		unsigned const across = m->handheld == 2 ? 2 : 3;
 		if (channel != across && channel != across - 1) {
 			return 0xFFF0;   // (channel 0 is the battery)
@@ -763,8 +764,8 @@ static uint16_t handheldTouch(const struct Gpl* m, unsigned channel) {
 		if (!(m->buttons & PLUG_A)) {
 			return 0;
 		}
-		unsigned const to = (unsigned) ~m->aim[channel != across] + 32768u;
-		return (uint16_t) ((0x70 + ((to & 0xFFFF) * 0xF1Fu >> 16)) << 4);
+		unsigned const to = ((unsigned) ~m->aim[channel != across] + 32768u) & 0xFFFF;
+		return (uint16_t) ((channel == across ? 469 + (to * 3148 >> 16) : 752 + (to * 2605 >> 16)) << 4);
 	}
 	if (io[2] >> pin[channel] & 1) {
 		return portOut(&m->s, 4) >> pin[channel] & 1 ? 0xFFF0 : 0;
