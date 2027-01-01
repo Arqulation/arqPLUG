@@ -545,13 +545,41 @@ static uint8_t const* nandPageRead(struct GpArm* m, uint32_t row) {
 	return m->eccPage;
 }
 
+// The flash as the unit's save: the SPI flash, the pool, then a mark and each block's place in it
+static char const nandMark[16] = "arqPLUG flash 1";
+
+static void nandPlace(struct GpArm* m, uint32_t block, uint8_t slot) {
+	uint8_t* const map = m->nandPool + m->nandPoolSize;
+	m->s.nandSlot[block] = slot;
+	memcpy(map, nandMark, sizeof nandMark);
+	map[sizeof nandMark + block] = slot;
+}
+
+static void nandRecall(struct GpArm* m) {
+	m->flashRecalled = true;
+	if (!m->nandPool || memcmp(m->nandPool + m->nandPoolSize, nandMark, sizeof nandMark)) return;
+	bool used[GPARM_NAND_POOL] = { false };
+	memcpy(m->s.nandSlot, m->nandPool + m->nandPoolSize + sizeof nandMark, GPARM_NAND_BLOCKS);
+	for (unsigned i = 0; i < GPARM_NAND_BLOCKS; i++) {
+		uint8_t const slot = m->s.nandSlot[i];
+		if (!slot || slot == 0xFF) continue;
+		if (slot > GPARM_NAND_POOL || used[slot - 1]) m->s.nandSlot[i] = 0xFF;
+		else used[slot - 1] = true;
+	}
+}
+
+// A place in the pool no block has, from 1; 0 if there's none
+static uint8_t nandFree(const struct GpArm* m) {
+	bool used[256] = { false };
+	for (unsigned i = 0; i < GPARM_NAND_BLOCKS; i++) used[m->s.nandSlot[i]] = true;
+	for (unsigned i = 1; i <= GPARM_NAND_POOL; i++) if (!used[i]) return (uint8_t) i;
+	return 0;
+}
+
 static void nandEraseHalf(struct GpArm* m, uint32_t row) {
-	uint32_t const stride = m->nandPage + m->nandSpare, block = row / 64;
+	uint32_t const block = row / 64;
 	m->s.nandFailed = false;
-	if (block >= GPARM_NAND_BLOCKS) return;
-	uint8_t const slot = m->s.nandSlot[block];
-	if (slot && slot != 0xFF) memset(m->nandPool + (slot - 1u) * 64 * stride, 0xFF, 64 * stride);
-	else m->s.nandSlot[block] = 0xFF;
+	if (m->nandPool && block < GPARM_NAND_BLOCKS) nandPlace(m, block, 0xFF);
 }
 
 // A block is 64 pages, or 128 on the chip with two bits a cell
@@ -568,14 +596,16 @@ static void nandProgram(struct GpArm* m, uint32_t row) {
 	if (!m->nand || block >= GPARM_NAND_BLOCKS || ((size_t) row + 1) * stride > m->nandSize) return;
 	uint8_t slot = m->s.nandSlot[block];
 	if (!slot || slot == 0xFF) {
-		if (m->s.nandSlots >= GPARM_NAND_POOL) {
+		uint8_t const place = nandFree(m);
+		if (!place) {
 			if (m->debug) fprintf(stderr, "gp: nand pool full, block %u not written\n", block);
 			return;
 		}
-		uint8_t* const to = m->nandPool + (size_t) m->s.nandSlots * 64 * stride;
+		uint8_t* const to = m->nandPool + (place - 1u) * 64 * stride;
 		if (slot) memset(to, 0xFF, 64 * stride);
 		else memcpy(to, m->nand + (size_t) block * 64 * stride, 64 * stride);
-		slot = m->s.nandSlot[block] = ++m->s.nandSlots;
+		slot = place;
+		nandPlace(m, block, place);
 	}
 	uint8_t* const page = m->nandPool + ((slot - 1u) * 64 + row % 64) * stride;
 	for (uint32_t i = 0; i < stride; i++) page[i] &= m->s.nandBuffer[i];
@@ -1328,9 +1358,6 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->busClock = busTurned ? 2 : 4;
 	m->sdram = calloc(1, GPARM_SDRAM);
 	if (!m->sdram) return false;
-	m->spi = spiSize ? malloc(spiSize) : NULL;
-	if (m->spi) memcpy(m->spi, spi, spiSize);
-	m->spiSize = m->spi ? spiSize : 0;
 	m->nand = nand;
 	m->nandSize = nandSize;
 	m->debug = getenv("GPARM_DEBUG") != NULL;
@@ -1355,8 +1382,17 @@ bool gpArmInit(struct GpArm* m, const uint8_t* spi, uint32_t spiSize, const uint
 	m->cortex = nand && cmFirstStage(m) != 0;
 	if (nand) {
 		m->nandPoolSize = GPARM_NAND_POOL * 64 * (m->nandPage + m->nandSpare);
-		m->nandPool = malloc(m->nandPoolSize);
-		if (!m->nandPool) return false;
+	}
+	m->flashSize = spiSize + (nand ? m->nandPoolSize + sizeof nandMark + GPARM_NAND_BLOCKS : 0);
+	m->flash = calloc(1, m->flashSize ? m->flashSize : 1);
+	if (!m->flash) return false;
+	if (spiSize) {
+		m->spi = m->flash;
+		m->spiSize = spiSize;
+		memcpy(m->spi, spi, spiSize);
+	}
+	if (nand) {
+		m->nandPool = m->flash + spiSize;
 		nandEccFind(m);
 	}
 	if (!m->debug) m->cortex ? (void) cmJitCreate(m) : a9Create(m);
@@ -1372,8 +1408,7 @@ void gpArmFree(struct GpArm* m) {
 	plxJitDestroy(m);
 	free(m->pages);
 	free(m->sdram);
-	free(m->spi);
-	free(m->nandPool);
+	free(m->flash);
 	free(m->ecc);
 	free(m->card);
 	free(m->turned);
@@ -1381,7 +1416,7 @@ void gpArmFree(struct GpArm* m) {
 	m->shown = NULL;
 	m->turned = NULL;
 	m->card = NULL;
-	m->nandPool = NULL;
+	m->flash = m->spi = m->nandPool = NULL;
 	m->ecc = NULL;
 	m->sdram = NULL;
 }
@@ -1394,7 +1429,8 @@ void gpArmReset(struct GpArm* m) {
 	a9Flush(m);
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->sdram, 0, GPARM_SDRAM);
-	if (m->nandPool && !m->keepFlash) memset(m->nandPool, 0, m->nandPoolSize);
+	nandRecall(m);   // the flash keeps what was written
+	m->flashRecalled = false;
 	if (m->card) sdReset(m->card);
 	i2cMemReset(&m->s.eeprom, 256);
 	memset(m->s.eeprom.data, 0xFF, sizeof m->s.eeprom.data);   // blank: no set has a dump of one
@@ -1489,17 +1525,10 @@ void gpArmReset(struct GpArm* m) {
 
 // The program has switched the unit off: on again at once, with the flash, the settings chip and the clock as they were
 static void switchedOn(struct GpArm* m) {
-	static uint8_t slots[GPARM_NAND_BLOCKS];
-	memcpy(slots, m->s.nandSlot, sizeof slots);
-	uint8_t const used = m->s.nandSlots;
 	struct I2cMem const eeprom = m->s.eeprom, clock = m->s.clock;
 	uint8_t day[16];
 	memcpy(day, m->s.dayReg, sizeof day);
-	m->keepFlash = true;
 	gpArmReset(m);
-	m->keepFlash = false;
-	memcpy(m->s.nandSlot, slots, sizeof slots);
-	m->s.nandSlots = used;
 	m->s.eeprom = eeprom;
 	m->s.clock = clock;
 	memcpy(m->s.dayReg, day, sizeof day);
@@ -1685,6 +1714,7 @@ static void armFrame(struct GpArm* m) {
 }
 
 size_t gpArmRunFrame(struct GpArm* m, uint32_t* picture, int16_t* sound, size_t max) {
+	if (!m->flashRecalled) nandRecall(m);   // the frontend has put its save there since the unit was made
 	static unsigned long long traceFrom = ~0ull, traceTo = 0;
 	if (m->debug && traceFrom == ~0ull && getenv("GPARM_TRACE")) {
 		traceFrom = strtoull(getenv("GPARM_TRACE"), NULL, 0);
@@ -1793,8 +1823,8 @@ void gpArmLoaded(struct GpArm* m) {
 	if (s->spiFill > 7) s->spiFill = 7;
 	if (s->tiltFill > 7) s->tiltFill = 7;
 	if (s->cm.padRead > 13) s->cm.padRead = 13;
-	if (s->nandSlots > GPARM_NAND_POOL) s->nandSlots = GPARM_NAND_POOL;
-	for (unsigned i = 0; i < GPARM_NAND_BLOCKS; i++) if (s->nandSlot[i] > GPARM_NAND_POOL) s->nandSlot[i] = 0xFF;
+	if (m->nandPool) for (unsigned i = 0; i < GPARM_NAND_BLOCKS; i++) nandPlace(m, i, s->nandSlot[i] > GPARM_NAND_POOL ? 0xFF : s->nandSlot[i]);
+	m->flashRecalled = true;
 	for (unsigned c = 0; c < 2; c++) if (s->dacFill[c] > 16) s->dacFill[c] = 16;
 	if (s->uartFill >= sizeof s->uart) s->uartFill = 0;
 	s->sensor.device &= 1;

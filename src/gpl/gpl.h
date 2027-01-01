@@ -21,7 +21,7 @@
 enum { GPL_MAX_WIDTH = 640, GPL_MAX_HEIGHT = 480 };
 
 // The NAND flash's rewritten blocks: how many it can have and how many can be kept
-enum { GPL_NAND_BLOCKS = 1024, GPL_NAND_POOL = 64 };
+enum { GPL_NAND_BLOCKS = 1024, GPL_NAND_POOL = 64, GPL_NAND_MAP = 16 + GPL_NAND_BLOCKS };
 
 // Fixed-point times of the periodic sources, in CPU cycles times 65536
 struct GplTick {
@@ -127,7 +127,8 @@ struct Gpl {
 	const uint16_t* bootRom; // the chip's 64K words of boot ROM, on a NAND board
 	uint16_t* ownBootRom;    // a GPL16258VB's, which has only the vectors (gplNand)
 	uint8_t* nandPool; // the rewritten blocks, for the boards that need what they write; NULL for the others
-	uint32_t nandPoolSize;
+	uint32_t nandPoolSize; // (GPL_NAND_MAP more bytes follow: which block is where, for the unit's save)
+	bool nandRecalled;
 	const uint8_t* nand;     // the NAND flash's pages, each with its spare bytes after
 	uint32_t nandSize;
 	struct NandEcc* ecc;     // the code of its pages' check bytes, NULL if they have none that's known

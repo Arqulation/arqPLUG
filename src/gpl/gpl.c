@@ -1386,6 +1386,35 @@ static uint8_t nandByteAt(struct Gpl* m, uint32_t at) {
 	return slot == 0xFF ? 0xFF : slot ? m->nandPool[(slot - 1u) * bytes + at % bytes] : nandDumpByte(m, at);
 }
 
+// The pool as the unit's save: after the blocks, a mark and each block's place, so that the frontend's file has all of it
+static char const nandMark[16] = "arqPLUG flash 1";
+
+static void nandKeep(struct Gpl* m) {
+	if (m->nandPool) {
+		memcpy(m->nandPool + m->nandPoolSize, nandMark, sizeof nandMark);
+		memcpy(m->nandPool + m->nandPoolSize + sizeof nandMark, m->s.nandSlot, GPL_NAND_BLOCKS);
+	}
+}
+
+static void nandRecall(struct Gpl* m) {
+	m->nandRecalled = true;
+	if (!m->nandPool || memcmp(m->nandPool + m->nandPoolSize, nandMark, sizeof nandMark)) {
+		return;
+	}
+	memcpy(m->s.nandSlot, m->nandPool + m->nandPoolSize + sizeof nandMark, GPL_NAND_BLOCKS);
+	memset(m->s.nandUsed, 0, sizeof m->s.nandUsed);
+	for (unsigned i = 0; i < GPL_NAND_BLOCKS; i++) {
+		uint8_t const slot = m->s.nandSlot[i];
+		if (slot && slot != 0xFF) {
+			if (slot > GPL_NAND_POOL || m->s.nandUsed[slot - 1]) {
+				m->s.nandSlot[i] = 0xFF;
+			} else {
+				m->s.nandUsed[slot - 1] = true;
+			}
+		}
+	}
+}
+
 static void nandErase(struct Gpl* m, uint32_t block) {
 	if (nandDead(m, block)) {
 		return;
@@ -1395,6 +1424,7 @@ static void nandErase(struct Gpl* m, uint32_t block) {
 		m->s.nandUsed[slot - 1] = false;
 	}
 	m->s.nandSlot[block] = 0xFF;
+	nandKeep(m);
 }
 
 static void nandProgram(struct Gpl* m, uint32_t page) {
@@ -1421,6 +1451,7 @@ static void nandProgram(struct Gpl* m, uint32_t page) {
 		}
 		m->s.nandUsed[to] = true;
 		slot = m->s.nandSlot[block] = (uint8_t) (to + 1);
+		nandKeep(m);
 	}
 	uint8_t* const p = m->nandPool + (slot - 1u) * bytes + page % 64 * size;
 	for (uint32_t i = 0; i < size; i++) {
@@ -2602,6 +2633,8 @@ void gplReset(struct Gpl* m) {
 	cameraReset(&s->camera);
 	motionReset(m);
 	unitReset(m);
+	nandRecall(m);
+	m->nandRecalled = false;
 	airReset(s);
 	s->radioAsked = GUN_HELLO;
 	// TimeBaseA is on after reset (guide page 80), and the CPU runs at 12 MHz, P_PLLN at 16 (page 17)
@@ -2713,6 +2746,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	m->soundFrames = 0;
 	uint64_t const start = s->clock;
 	s->frameStart = start;
+	if (!m->nandRecalled) {   // the frontend has put its save there since the unit was made
+		nandRecall(m);
+	}
 	if (m->wiredGun) {
 		s->serialAt = 0;
 		s->serialSent = ++s->serialBeat % 32 == 1 ? 4 : 3;
@@ -2776,15 +2812,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	}
 	if (s->watchdog && s->clock >= s->watchdog) {   // the chip starts again, with its memory as it was
 		static uint16_t kept[0x7000];
-		static uint8_t slots[GPL_NAND_BLOCKS];
-		bool used[GPL_NAND_POOL];
 		memcpy(kept, s->ram, sizeof kept);
-		memcpy(slots, s->nandSlot, sizeof slots);
-		memcpy(used, s->nandUsed, sizeof used);
 		gplReset(m);
 		memcpy(s->ram, kept, sizeof kept);
-		memcpy(s->nandSlot, slots, sizeof slots);
-		memcpy(s->nandUsed, used, sizeof used);
 	}
 	return m->soundFrames;
 }
@@ -2818,6 +2848,8 @@ void gplLoaded(struct Gpl* m) {
 			s->nandSlot[i] = 0xFF;
 		}
 	}
+	m->nandRecalled = true;
+	nandKeep(m);
 	for (unsigned x = 0; x < 2; x++) {
 		s->dac[x].at &= 15;
 		s->dac[x].count &= 15;

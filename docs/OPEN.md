@@ -161,8 +161,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
     - `mobigos` is black: its second flash isn't dumped. No cartridge of `mobigof`'s region is dumped; others run in it,
       but cartridges always get the `mobigo` console.
-    - `pocketmr`: its camera gives no picture, which only what looks like a test screen asks for. The photos
-      it keeps in its flash last only as long as the session or a save state.
+    - `pocketmr`: its camera gives no picture, which only what looks like a test screen asks for.
     - `pdcm2`: its camera's view is a plain grey picture, and which camera chip it has isn't known. What its key on port D pin 12 is called isn't known: alone it does nothing in the
       menu or the one game tried, so it has no button.
     - The toy stand: the toys' order on L and R follows the numbers their bases give, 1 to 6, and 7 isn't used. How

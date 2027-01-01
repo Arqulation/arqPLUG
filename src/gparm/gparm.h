@@ -159,7 +159,7 @@ struct GpArmState {
 	uint8_t nandCmd, nandMode;
 	// The chip's blocks erased or written since, kept apart from the dump: for each block 0 as dumped, 255
 	// erased, else its place in the pool plus 1; and the page being filled for a program command
-	uint8_t nandSlot[GPARM_NAND_BLOCKS], nandSlots;
+	uint8_t nandSlot[GPARM_NAND_BLOCKS], nandSlots;   // (the last isn't used now)
 	bool nandFailed;
 	uint8_t nandBuffer[GPARM_NAND_STRIDE];
 	struct SpgSound sound;         // the sound unit at D0400000 (sound.c)
@@ -243,6 +243,8 @@ struct GpArm {
 	const uint8_t* nand;
 	uint32_t nandSize;
 	bool oldNand;                  // it starts with the older boot header
+	uint8_t* flash;                // the unit's save: the SPI flash, the pool, and which block is where in it
+	size_t flashSize;
 	uint8_t* nandPool;             // the written blocks, GPARM_NAND_POOL of them
 	uint32_t nandPoolSize;
 	struct NandEcc* ecc;           // the pages' error correction, on the boards that use this code
@@ -267,7 +269,7 @@ struct GpArm {
 	uint32_t busData, busClock;    // port C's pins for the settings and clock chips' bus
 	bool camera;                   // it has a camera
 	bool cameraBeside;             // on lines of its own, not the settings chip's
-	bool keepFlash;                // while it's switched off and on: the flash keeps what was written
+	bool flashRecalled;            // the written blocks' places are in, from the save the frontend may have put back
 	bool clockChip;                // it has a clock chip, and no 32768 Hz crystal for the clock inside
 	bool debug;
 	uint32_t warned;               // debug notes already given

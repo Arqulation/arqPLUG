@@ -87,7 +87,6 @@ the wirings in a table.
 - Progressive JPEG files, and the JPEG unit and scaler running linked.
 - The scaler's output FIFO and its RGB1555 output with a transparent colour.
 - The camera interface's cut region, blue screen and motion detection.
-- Saves of their own: progress is kept only in save states.
 
 ## Toy laptop with a full keyboard (`TYPING` in `tools/mksets.py`)
 
@@ -123,6 +122,8 @@ the wirings in a table.
   the boot ROM. Running it leads nowhere.
 - `0x20` is the block the program starts at (5), and it runs from address 0. Four more copies follow, a block apart.
 - The program reaches its SDRAM at `0x20000000` as well as at 0.
+- **Saves:** the programs write their progress to their flash. The frontend's save file has the whole SPI flash, the 64
+  NAND blocks that can be rewritten, and which block is where. An erased block gives its place back.
 - A second SPI port at `0xC0090000` (`+8` data out, `+10` data in) has a motion sensor: select on port B pin 13, ready on
   port G pin 1. Registers 6 to 8 are the pull along each axis, 64 to a g: 6 goes up
   to the right and 7 towards the player. The program takes the sensor for dead until register 6 has changed four times,

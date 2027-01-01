@@ -166,9 +166,9 @@ bool plugLoad(struct Plug* p, const char* path) {
 		}
 		if (nand) {
 			gplNand(p->gpl, pages->data, pages->size, (const uint16_t*) p->bootRom);
-			if (p->gpl->handheld == 3 || p->gpl->motionUnit) {   // one hands a chosen game over through the flash, one keeps its photos in it
+			if (p->gpl->handheld == 3 || p->gpl->motionUnit) {   // one hands a chosen game over through the flash, one saves to it
 				p->gpl->nandPoolSize = GPL_NAND_POOL * 64 * (p->gpl->board->flags & PLUG_BOARD_NAND_128 ? 2176 : 2112);
-				p->gpl->nandPool = calloc(1, p->gpl->nandPoolSize);
+				p->gpl->nandPool = calloc(1, p->gpl->nandPoolSize + GPL_NAND_MAP);
 				if (!p->gpl->nandPool) {
 					p->gpl->nandPoolSize = 0;
 				}
@@ -869,6 +869,14 @@ void* plugMemory(struct Plug* p, enum PlugMemory which, size_t* size) {
 	if (p->elan && which != PLUG_MEMORY_SAVE) {
 		*size = sizeof p->elan->s.ram;
 		return p->elan->s.ram;
+	}
+	if (p->gparm && p->gparm->sdram && which == PLUG_MEMORY_SAVE && p->gparm->flashSize) {   // these programs save to their flash
+		*size = p->gparm->flashSize;
+		return p->gparm->flash;
+	}
+	if (p->gpl && which == PLUG_MEMORY_SAVE && p->gpl->nandPool) {
+		*size = p->gpl->nandPoolSize + GPL_NAND_MAP;
+		return p->gpl->nandPool;
 	}
 	if (p->gpl && which == PLUG_MEMORY_SAVE) {
 		*size = p->gpl->board->eeprom;
