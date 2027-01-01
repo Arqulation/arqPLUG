@@ -133,6 +133,9 @@ the wirings in a table.
   The program's limits are 52 to 917 across and 719 to 99 down, which it takes as 5 and 230 on both.
 - Port D pins 3 and 4 are volume up and down, a step each time one is let go alone. They have no button. Pin 12 only
   counts while other keys are held (with pin 2 or 5 it changes between two pages) and in a hidden test.
+- The flash's pages of 4096 and 128 have 24 more bytes of data, then eight correctable errors for each 515 bytes, in
+  13 bytes of parity like the 2048-byte pages'. The dump has flipped bits on some 11,000 of its 524,288 pages, and one
+  of them kept a camera game from ever seeing a touch. One page is beyond repair; the first blocks have no parity.
 - A layer without tiles has each row's whole address in its number array; the newer chips' count from the segment.
 - The camera interface is the newer chips' too, 640 by 480 here. The scaler makes the layer's picture of each frame.
 - Sprite format 3 is RGB565 and 15 is a colour with an opacity. Palette banks are 512 colours apart.
