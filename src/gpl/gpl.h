@@ -82,7 +82,7 @@ struct GplState {
 	uint16_t pulses;   // the pulse sender's packet, how much of it is out in edges, and what was last said
 	uint8_t pulseAt, pulseIdle;
 	uint16_t pulseSaid;
-	uint8_t pulseMode; // the sport its selector is on, 0 to 2
+	uint8_t pulseMode; // what's on its grip: a sport's bat, 0 to 2, or nothing
 	bool pulseHeld;    // the button that turns the selector was down
 	uint8_t figure, figureFrames; // the toy on the console's stand, 0 for none, and frames since it was put there
 	bool figureHeld;   // a button that changes it was down

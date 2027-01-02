@@ -643,7 +643,8 @@ OWN_BUTTONS = {
 	"tvtchspd": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"tvtchsb": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"jak_sinv": (HIGH, {0: (0, 5), 1: (0, 6), 2: (0, 7), 3: (0, 8), 4: (0, 9), 5: (0, 10), 11: (0, 11)}),
-	"jak_tsm": ((0xFFF8, 0xFFFF, 0xFFFF), {4: (0, 2), 5: (0, 0), 6: (0, 1)}),
+	# a gun with two fire buttons that do the same, and one on its back
+	"jak_tsm": ((0xFFF8, 0xFFFF, 0xFFFF), {4: (0, 0), 5: (0, 1), 10: (0, 2)}),
 	# the exercise bike: its small stick, the two buttons on the right and the two below on the face buttons, the last on Start
 	"smartcyc": ((0xFFFF, 0xFFBF, 0xFFFF), {0: (0, 7), 1: (0, 8), 2: (0, 9), 3: (0, 10), 4: (0, 15), 5: (0, 13), 6: (0, 14), 7: (0, 12), 10: (0, 11)}),
 	# the storybook: the page arrows on left and right, its four colours from the top, its menu button and the one that

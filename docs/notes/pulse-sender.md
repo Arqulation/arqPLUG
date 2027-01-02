@@ -1,8 +1,9 @@
 # A controller that sends pulses
 
-One GPL16250 unit's bat and base talk to the console without a wire. The receiver drives external input A
+One GPL16250 unit's grip and base talk to the console without a wire. The receiver drives external input A
 (`0x78a0` bit 0), and the program flips the edge it waits for with P_MINT_Ctrl (`0x78a8`) bit 4 and counts 56 us
-timer ticks between edges. All of this comes from the program; the parts aren't identified.
+timer ticks between edges. The signal comes from the program and the controls' names
+from the unit's manual (Mattel's, for P5959); the parts aren't identified.
 
 - The line rests high. A mark is low for 8 to 14 ticks. The space after it is 9 to 13 ticks for a 1 and 17 to 27
   for a 0. Here a mark is 600 us and the spaces are 600 and 1200.
@@ -13,12 +14,14 @@ timer ticks between edges. All of this comes from the program; the parts aren't 
 
 | Bits | Contents |
 | --- | --- |
+| 0, 1, 2, 3 | The arrows: up, down, left and right |
 | 4 | The swing |
-| 5-6 | Which sport the unit is set up for, 1 to 3. 0 shows how to set it up |
+| 5-6 | What's on the grip: the golf club (1), the racket (2), the baseball bat (3) or nothing (0) |
 | 7, 8, 9 | The yellow, green and blue buttons |
 
-Bits 0 to 3 do nothing seen so far. The arrows send them. The sport is only looked at once the opening pictures
-are over, about half a minute in.
+The arrows pick a card or a letter to aim at in some of the games. With nothing on the grip, the program lets the
+player pick a character and change its clothes, with the three coloured buttons. What's on the grip is only looked at
+once the opening pictures are over, about half a minute in.
 
-Here Select turns the unit to the next sport, A swings, and B, X and Y are yellow, green and blue. How often the
+Here Select puts the next thing on the grip, the bare grip coming last, A swings, and B, X and Y are yellow, green and blue. How often the
 real unit sends isn't known: this one sends while a button is held, when something changes, and twice a second.

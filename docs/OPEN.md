@@ -178,8 +178,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
 15. **Buttons MAME leaves blank** (OWN_BUTTONS in tools/mksets.py) come from the pins a program tests and from
     what each does on screen. Which is which on the real unit is a guess.
     - The music camera (docs/notes/camera.md) gets a hand the stick moves, not a camera picture.
-    - The pulse sender's timing (docs/notes/pulse-sender.md) is the middle of what its program accepts, and what its
-      bits 0 to 3 are isn't known.
+    - The pulse sender's timing (docs/notes/pulse-sender.md) is the middle of what its program accepts.
     - The learning unit with its own keyboard has a dozen of its keys on buttons, enough to reach and play its
       activities but not to type a name.
     - The talking toy hears its words from buttons (docs/notes/voice.md), not a microphone.

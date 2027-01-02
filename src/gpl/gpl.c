@@ -2575,7 +2575,7 @@ enum { PULSE_PORT = 4 }; // what struct PlugPorts gives for a button that sets a
 enum { PULSE_MARK = 600, PULSE_ONE = 600, PULSE_ZERO = 1200, PULSE_GAP = 8000, PULSE_BITS = 13, PULSE_EDGES = 2 * PULSE_BITS + 2 };
 
 static uint16_t pulseData(const struct Gpl* m) {
-	uint16_t data = (uint16_t) ((m->s.pulseMode % 3 + 1) << 5); // the selector
+	uint16_t data = (uint16_t) (((m->s.pulseMode + 1) % 4) << 5); // what's on the grip: a sport's bat, or nothing
 	for (unsigned i = 0; i < 12; i++) {
 		if ((m->buttons >> i & 1) && m->ports->port[i] == PULSE_PORT) {
 			data |= m->ports->mask[i];
@@ -2613,7 +2613,7 @@ static void pulseFrame(struct Gpl* m) {
 	struct GplState* const s = &m->s;
 	bool const held = m->buttons & PLUG_SELECT;
 	if (held && !s->pulseHeld) {
-		s->pulseMode = (uint8_t) ((s->pulseMode + 1) % 3);
+		s->pulseMode = (uint8_t) ((s->pulseMode + 1) % 4);
 	}
 	s->pulseHeld = held;
 	uint16_t const data = pulseData(m);
