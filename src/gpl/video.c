@@ -520,9 +520,12 @@ static void drawSprites(struct Pen* pen, unsigned line, unsigned depth, const st
 		uint32_t tile = sp[0];
 		unsigned const w = 8u << (attr >> 4 & 3), h = 8u << (attr >> 6 & 3);
 		int x = signed10(sp[1]), y = signed10(sp[2]);
-		// Bit 4 of the palette control goes with sprites whose second-bank words are all filled in: games
-		// without it leave the corners at zero, or never write them, in the 2.5D mode too
-		bool const quad = s->video[V_PPU] & 0x200, full = s->video[V_PAL_CTRL] & 0x10, corners = quad && full;
+		// Bit 4 of the palette control goes with sprites whose second-bank words are all filled in. Most games
+		// without it leave the corners at zero, or never write them, in the 2.5D mode too; nine sets fill them in,
+		// and one of those sets both flip bits on its flat sprites, whose corners are leftovers
+		bool const quad = s->video[V_PPU] & 0x200, full = s->video[V_PAL_CTRL] & 0x10;
+		uint16_t const* const corner = &s->sprites[0x400 + 4 * (n & 0xFF)];
+		bool const corners = quad && (full || ((attr & 0x0C) != 0x0C && (corner[1] | corner[2] | corner[3])));
 		int cornerX[4], cornerY[4];
 		if (corners) {
 			quadCorners(sp, &s->sprites[0x400 + 4 * n], cornerX, cornerY);

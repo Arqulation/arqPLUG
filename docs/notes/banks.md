@@ -20,6 +20,7 @@ RAM, since the ROM under the CPU changes.
 | Train game | B1: 4M, B0: 8M, B2: 16M, B3: 32M | |
 | Lexibook TV games | B0 B1 B2, or B7, or B7 B5, from 4M up | |
 | Wireless sports boards | B0 B1 B2 B3, from 4M up | |
+| `lx_jg7415` | B0: 4M, B1: 8M and 16M, B2: 32M, B3: 64M | |
 | My Sports boards | A10: 2M, A11: 4M, A9 turned around: 8M | All rest high |
 | Zone 40-in-1 boards | A0 to A7: 128K up to 16M, A13 flipping: 32M | A5 to A7 and the flip-flop start high |
 | Later My Sports boards | A10: 2M, A11: 4M, A9 turned around: 8M | Latched while port A's low byte is zero |

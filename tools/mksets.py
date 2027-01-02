@@ -603,8 +603,8 @@ FORMATTED = {"tomycar": (7, 0, 6, 0, 0, 0, 1, 0)}
 # the buttons as above
 HIGH = (0xFFFF,) * 3
 OWN_BUTTONS = {
-	# a flying game's five buttons, from the code that reads them; which is which is a guess
-	"jak_swcl": (HIGH, {4: (0, 4), 5: (0, 14), 6: (0, 5), 7: (0, 3), 10: (0, 15)}),
+	# a flying game's five buttons, by what each does: select, back, the two triggers, which move through menus, and pause
+	"jak_swcl": (HIGH, {4: (0, 5), 5: (0, 3), 8: (0, 4), 9: (0, 14), 10: (0, 15)}),
 	# the 220-in-1 handhelds' directions on port C and their three buttons on port D
 	**dict.fromkeys(("beijuehh", "bornk220", "bornkidh"), ((0, 0, 0xEFFF), {0: (2, 5), 1: (2, 6), 2: (2, 7), 3: (2, 8), 4: (3, 1), 5: (3, 2), 10: (3, 3)})),
 	# a quiz's keypad, scanned by port A: the answers in its second column, the lifelines and walking away in its first
@@ -695,6 +695,8 @@ REMOTES = {"kiugames"}
 
 # And the one whose radio is another kind (gpl.c's wave functions), with eight buttons
 WAVE_REMOTES = {"jak_umdf"}
+# A handle with a motion sensor on the SPI port, and its buttons on the ports
+MOTION_HANDLES = {"jak_swcl"}
 
 # And the ones with a receiver on port B's pin 8, which passes on a code: the code's bit for each button.
 # The two that move between the shapes, then the triangle, the square and the circle
@@ -709,8 +711,8 @@ DIALS = {"pokegach"}
 # And the 220-in-1 handhelds, whose guard chips are on port C: which of gpl.c's
 GUARDS_C = {"beijuehh": 3, "bornk220": 2, "bornkidh": 2}
 
-# And the ones whose vblank handler waits for the frame-end interrupt
-FRAME_END_WAITERS = {"anpanbd", "anpanm15"}
+# And the ones whose vblank handler waits for the frame-end interrupt, or clears it with its own
+FRAME_END_WAITERS = {"anpanbd", "anpanm15", "jak_swcl"}
 
 # Pins a set's board holds low where MAME's ports rest them high: the port (0-2) and pins. A wireless
 # receiver's data-ready line reads low with nothing to pass on; a USB cable's sense line reads low with
@@ -1028,6 +1030,8 @@ def main():
 			if name in WAVE_REMOTES:
 				entry = (entry[0], entry[1], tuple([(3, 1 << i) for i in range(8)] + [(0xFF, 0)] * 4),
 				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 2))
+			if name in MOTION_HANDLES:
+				entry = (entry[0], entry[1], entry[2], ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 4))
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:

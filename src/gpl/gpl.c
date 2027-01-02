@@ -457,6 +457,55 @@ static uint8_t flashByte(struct Gpl* m, uint8_t v) {
 	return 0xFF;
 }
 
+// A motion sensor in the handle, a BMA150: a register's number, bit 7 set to read it, then its byte. 2 to 7 are the
+// three axes, each ten bits at the top of two bytes, low first, with a bit for a new reading at the bottom; 0x14 has the
+// range in bits 3-4: 256, 128 or 64 for the force at rest.
+enum { MOTION_REMOTE = 4, MOTION_SELECT = 3, MOTION_RANGE = 0x14 };
+
+static bool motionSelected(const struct Gpl* m) {
+	return m->ports->remote == MOTION_REMOTE && (m->s.sys[SYS_IOB + 2] >> MOTION_SELECT & 1) &&
+	       !(m->s.sys[SYS_IOB + 1] >> MOTION_SELECT & 1);
+}
+
+// Held level, the handle leans back halfway, with gravity shared evenly by its Y and Z. The stick tilts it up to 30
+// degrees each way from there, as far as the program follows it
+static void motionTilt(const struct Gpl* m, int force, int axis[3]) {
+	int const roll = m->aim[0] / 55, pitch = m->aim[1] / 55;
+	int const way[3] = { -roll * 181 / 128, 1024 - pitch, 1024 + pitch };   // 181/128 is the square root of 2
+	int const square = way[0] * way[0] + way[1] * way[1] + way[2] * way[2];
+	int length = 1024;
+	while ((length + 1) * (length + 1) <= square) {
+		length++;
+	}
+	for (unsigned i = 0; i < 3; i++) {
+		axis[i] = way[i] * force / length;
+	}
+}
+
+static uint8_t motionByte(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
+	if (!s->airN) {
+		s->airCmd = v;
+		s->airN = 1;
+		return 0xFF;
+	}
+	unsigned const r = s->airCmd & 0x7F;
+	if (!(s->airCmd & 0x80)) {
+		if (r < 64) {
+			s->waveReg[r] = v;
+		}
+		return 0xFF;
+	}
+	if (r >= 2 && r < 8) {
+		int const force = 256 >> (s->waveReg[MOTION_RANGE] >> 3 & 3);
+		int axis[3];
+		motionTilt(m, force, axis);
+		unsigned const word = ((unsigned) axis[r / 2 - 1] & 0x3FF) << 6 | 1;
+		return (uint8_t) (r & 1 ? word >> 8 : word);
+	}
+	return r == 0 ? 2 : r < 64 ? (uint8_t) s->waveReg[r] : 0;
+}
+
 // The SPI controller as master: a byte written goes out at once and the one read back joins the receive
 // FIFO. With nothing selected that's 0xFF (the guide doesn't say), or the byte sent in loop-back mode.
 static void spiSend(struct Gpl* m, uint8_t v) {
@@ -465,7 +514,8 @@ static void spiSend(struct Gpl* m, uint8_t v) {
 	if (!(ctrl & 0x8000) || (ctrl & 0x100)) {
 		return;
 	}
-	uint8_t const out = flashSelected(m) ? flashByte(m, v) : airSelected(m) ? airByte(m, v) : waveSelected(m) ? waveByte(m, v) : 0xFF, in = (ctrl & 0x2000) ? v : out;
+	uint8_t const out = flashSelected(m) ? flashByte(m, v) : airSelected(m) ? airByte(m, v) : waveSelected(m) ? waveByte(m, v) :
+	                    motionSelected(m) ? motionByte(m, v) : 0xFF, in = (ctrl & 0x2000) ? v : out;
 	if (s->spiRxCount == 8) {
 		s->sys[SYS_SPI_RX_STS] |= 0x100;
 		if (!(s->sys[SYS_SPI_MISC] & 0x200)) {
@@ -1302,7 +1352,8 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		uint16_t pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
 		// Buttons with a wire each on ports D and E (3 is a unit's own "port" where there's one)
 		for (unsigned i = 0; i < 12 && port > 2; i++) {
-			if (m->ports->port[i] == port && !m->ports->row[i] && (m->buttons >> i & 1) && !m->ports->unit[0] && !m->ports->radio && !m->ports->remote) {
+			if (m->ports->port[i] == port && !m->ports->row[i] && (m->buttons >> i & 1) && !m->ports->unit[0] && !m->ports->radio &&
+			    (!m->ports->remote || m->ports->remote == MOTION_REMOTE)) {
 				pins ^= m->ports->mask[i];
 			}
 		}
@@ -2221,6 +2272,9 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->remote == 1) {
 		airStep(m);
 	}
+	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->remote == MOTION_REMOTE && !motionSelected(m)) {
+		s->airN = 0;
+	}
 	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->remote == 2 && !waveSelected(m)) {
 		s->airN = 0;
 	}
@@ -2836,6 +2890,10 @@ bool gplStickUsed(const struct Gpl* m) {
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	memcpy(m->aim, stick, sizeof m->aim);
+	if (m->ports->remote == MOTION_REMOTE && (buttons & 15)) { // the D-pad, held, tilts it all the way
+		m->aim[0] = (int16_t) ((buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0]);
+		m->aim[1] = (int16_t) ((buttons & PLUG_UP) ? -32768 : (buttons & PLUG_DOWN) ? 32767 : stick[1]);
+	}
 	if (m->ports->tilt) {
 		tiltMoved(m);
 	}

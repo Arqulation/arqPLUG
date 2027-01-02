@@ -102,7 +102,7 @@ enum {
 	PLUG_BOARD_LCD_160 = 1 << 11,    // GPL16250: a 160x128 screen, the picture's top left
 	PLUG_BOARD_PORTA_BANK = 1 << 14, // GPL16250: port A's top three bits bank the ROM in 8M words
 	PLUG_BOARD_PORTBD_BANK = 1 << 16, // GPL16250: port D's top two bits and B's 5 and 7 bank the ROM in 4M words
-	PLUG_BOARD_FRAME_END = 1 << 13,  // GPL16250: its vblank handler waits for the frame-end interrupt
+	PLUG_BOARD_FRAME_END = 1 << 13,  // GPL16250: its vblank handler waits for the frame-end interrupt, or clears it
 	PLUG_BOARD_SPI = 1 << 12,        // GPL16250: the program is in SPI flash, RAM as on a NAND board
 };
 
@@ -164,6 +164,7 @@ struct PlugPorts {
 	// A remote's radio on the SPI controller. 1: port A's pin 2 selects it, 1 enables it, D12 is its interrupt.
 	// 2: port B's pin 11 selects it and pin 8 is up once a packet is sent or received.
 	// 3: no radio on the controller but a receiver on port B's pin 8, which passes on a code for what's held
+	// 4: a motion sensor, with port B's pin 3 to select it, in a handle whose buttons are on the ports
 	uint8_t remote;
 	uint8_t formatted[8]; // how a new save EEPROM starts, the rest of it 0; all 0 for a blank one, which is all 0xFF
 	bool dial; // a dial on L and R that closes contacts on port B's pins 12, 10 and 11 in turn as it goes forwards
