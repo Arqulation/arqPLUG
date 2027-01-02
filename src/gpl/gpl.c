@@ -2890,7 +2890,7 @@ bool gplStickUsed(const struct Gpl* m) {
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	memcpy(m->aim, stick, sizeof m->aim);
-	if (m->ports->remote == MOTION_REMOTE && (buttons & 15)) { // the D-pad, held, tilts it all the way
+	if (m->ports->remote == MOTION_REMOTE && !m->ports->mask[0] && (buttons & 15)) { // with no D-pad of its own, ours tilts it all the way
 		m->aim[0] = (int16_t) ((buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0]);
 		m->aim[1] = (int16_t) ((buttons & PLUG_UP) ? -32768 : (buttons & PLUG_DOWN) ? 32767 : stick[1]);
 	}

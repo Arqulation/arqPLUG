@@ -192,6 +192,7 @@ static uint16_t mapWord(struct Pen* pen, unsigned layer, bool attributes, unsign
 }
 
 static void turnedLayer(struct Pen* pen, unsigned line, unsigned layer, uint32_t graphics, unsigned upper, unsigned wide, unsigned high);
+static void zoomedLine(struct Pen* pen, unsigned line, unsigned layer, uint32_t graphics, unsigned upper);
 
 // The widths a layer's picture can have when it is one block instead of tiles
 static const uint16_t blockWidths[4] = { 320, 640, 512, 1024 };
@@ -216,6 +217,10 @@ static void drawLayer(struct Pen* pen, unsigned line, unsigned depth, unsigned l
 		unsigned const row = (line + sc[1]) & ((s->video[V_PPU] & 0x10) ? 0x1FF : 0xFF);
 		uint32_t from = graphics;
 		if (s->video[V_PPU] & 0x40) {
+			if (layer < 2 && (ctrl & 0x20)) {
+				zoomedLine(pen, line, layer, graphics, upper);
+				return;
+			}
 			if (!graphics && (ctrl & 0x80)) {   // but with none given the table has each line's
 				uint16_t const e = mapWord(pen, layer, true, row / 2);
 				from = mapWord(pen, layer, false, row) | (uint32_t) ((row & 1) ? e >> 8 : e & 0xFF) << 16;
@@ -394,6 +399,33 @@ static void turnedLayer(struct Pen* pen, unsigned line, unsigned layer, uint32_t
 		}
 		pixel(pen, x, graphics + wordsPerTile * tile, (a & 4) ? tileW - 1 - inX : inX, (a & 8) ? tileH - 1 - inY : inY,
 		      tileW, bpp, upper | (((a & 0x0F00) >> 4) >> bpp << bpp), blend, blendLevel(s));
+	}
+}
+
+// A line map of layer 0 or 1 with the row zoom on (control bit 5): the table has each line's address from the base, and
+// the row zoom memory its width, 128 for the pictures' own, about the middle of the screen. At 640 by 480 a dot of the
+// picture is two across and two down, and only the table's even entries count
+static void zoomedLine(struct Pen* pen, unsigned line, unsigned layer, uint32_t graphics, unsigned upper) {
+	struct Gpl* const m = pen->m;
+	struct GplState const* const s = &m->s;
+	uint16_t const* const r = &s->video[layerRegs[layer]];
+	uint16_t const* const sc = &s->video[layerScroll[layer]];
+	unsigned const attr = r[2], ctrl = r[3], bpp = ((attr & 3) + 1) * 2, twice = s->video[V_PPU] >> 4 & 1;
+	unsigned const y = line >> twice & 0xFF, row = (((line >> twice) + sc[1]) & 0xFF) << twice, wide = (attr & 0x8000) ? 1024 : 512;
+	uint16_t const e = mapWord(pen, layer, true, row / 2);
+	uint32_t const from = graphics + (mapWord(pen, layer, false, row) | (uint32_t) ((row & 1) ? e >> 8 : e & 0xFF) << 16);
+	unsigned const zoom = (s->rowZoom[y] & 0xFF) ? s->rowZoom[y] & 0xFF : 128, half = (m->width >> twice) / 2;
+	int const middle = (int) (sc[0] + ((ctrl & 0x10) ? s->rowScroll[y] : 0) + half);
+	for (unsigned x = 0; x < m->width; x++) {
+		unsigned const at = (unsigned) (middle + ((int) (x >> twice) - (int) half) * 128 / (int) zoom) & (wide - 1);
+		if (!(ctrl & 0x80)) {
+			pixel(pen, x, from, at, 0, wide, bpp, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0);
+		} else {
+			uint16_t const rgb = graphicsWord(pen, from + at);
+			if (!(rgb & 0x8000)) {
+				pen->line[x] = rgb;
+			}
+		}
 	}
 }
 
