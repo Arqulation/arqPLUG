@@ -185,8 +185,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
     - Units with more keys than buttons (the globe, the phone, the drawing studios) have the rest on the same twelve
       buttons while L2 is held, or R2 for a third set (KEYS in tools/mksets.py).
     - The touch panel's strengths (docs/notes/touch-panel.md) are made up to suit the games' own thresholds.
-    - The drawing studios' pens work (docs/notes/pen-panel.md). What each key on the one with two grids is
-      called isn't known.
+    - The drawing studios' pens and keys work (docs/notes/pen-panel.md). Two keys of one
+      board did nothing where they were tried.
 
 16. **SPG29x.** A handheld with a camera shows its picture on its own LCD, from the picture unit and past the TV
     encoder's fade. Its camera sees a drawn scene with a face that follows the stick, and its photos go to its album.

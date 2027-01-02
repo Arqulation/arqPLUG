@@ -55,6 +55,10 @@ you've chosen to read alone, up and down turn its wheel, which moves from word t
 slides its switch, which asks whether to go on without the TV. Smooth Speech, under Audio, takes the robotic edge off its
 voice.
 
+On a drawing board, the stick, the mouse or a touch moves the pen and A draws. L mixes the last colours pressed, R is the
+eraser, Start the waste bin and Select the menu. Hold L2 for the colours: up red, down blue, left yellow, right green, A
+black, B white, X brown, Y pink. Hold R2 for the tools: up is the pencil, down the marker, and the rest follow.
+
 On the Beena, L and R turn the book's pages and Select moves the pen from the tablet to the book, which is then shown
 with the television's picture small in a corner. Touch or the mouse puts the pen down where it is; the left stick moves
 it and A presses it. The D-pad is the left pad, or the right one with L2 held, and B and Y are the red buttons.

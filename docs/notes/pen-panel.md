@@ -31,12 +31,53 @@ Three units share one routine. An interrupt steps it, each step setting port B a
 - It checks that the pen is down before, between and after the two, and averages 16 places.
 - One unit throws away the two lowest bits of each reading and the others don't, so its readings are four times larger.
 - Port A pin 6 picks and draws, low when pressed. It may be a switch in the pen, so a touch in arqPLUG presses it.
-- Two of them have arrows on port A pins 0-3. The third has none, but has a grid of keys on port A (pins 12-15 by
-  0-3) and one on port C (pins 4-6 by 0-3), and its port A pin 8 is a PAL strap.
-- The two with arrows have key grids on port C, where a key joins the pin it's read on to one driven low.
-  - One reads pins 0-3 across 4-6 for the colours (3 across 6 is unused), and pins 7-10 across 12-15 for the tools,
-    stamps and pages (10 across 15 is unused). Pin 10 across 13 goes back to the menu.
-  - The other drives pins 4 to 10 low in turn and reads pins 0-3: ten colours, then the brushes, stamps, eraser, fill
-    and page. Pin 1 across 10 goes back to the menu. Its first press only leaves the title screen.
+- Two of them have arrows on port A pins 0-3. The third has none, and its port A pin 8 is a PAL strap.
+- All three have key grids, where a key joins the pin it's read on to one driven low. The tables below have what each
+  key does, as pin/pin across. Two of the boards' manuals name the same colours and tools, and each key was pressed in
+  the free drawing page to match them up.
+- Two colours pressed one after the other mix once the mix button is pressed. On the board with one grid that's a pin
+  of its own, port C pin 15, which rests low and goes high. The manual has the pen stir there.
+- The first key pressed in that board's free drawing page only wakes it: a colour does nothing and a tool may count as
+  two keys. That's how its program reads them.
+
+| Colour | Port C and port A grids | Two grids on port C | One grid on port C |
+|---|---|---|---|
+| Red | 1/4 | 1/4 | 0/5 |
+| Blue | 3/4 | 3/4 | 1/5 |
+| Yellow | 3/5 | 3/5 | 2/5 |
+| Green | 1/6 | 1/6 | 2/4 |
+| Black | 2/4 | 2/4 | 3/5 |
+| White | 2/5 | 2/5 | 3/4 |
+| Brown | 1/5 | 1/5 | 1/4 |
+| Pink | 0/5 | 0/4 | 1/6 |
+| Purple, or light pink on the second | 0/4 | 0/5 | 0/4 |
+| Grey | 0/6 | | |
+| Clear | | 0/6 | 0/6 |
+| Mix | 2/6 | 2/6 | pin 15 |
+
+The first board's tools are on port A and the others' on port C.
+
+| Tool | Port C and port A grids | Two grids on port C | One grid on port C |
+|---|---|---|---|
+| Pencil | 3/12 | 7/12 | 0/8 |
+| Marker | 3/14 | 9/12 | 1/7 |
+| Brush, neon pencil or double pencil | 3/15 | 8/12 | 0/7 |
+| Soft-tip pen or lipstick | 3/13 | 10/12 | 1/8 |
+| Spray | 2/12 | 7/13 | 2/8 |
+| Circle | 2/13 | 8/13 | 3/8 |
+| Triangle or heart | 2/14 | 9/13 | 3/7 |
+| Stamp | 1/12 | 7/14 | 0/9 |
+| Paint | 1/13 | 8/14 | 3/9 |
+| Camera | 1/14 | 9/14 | 1/9 |
+| Background | 1/15 | 10/14 | 2/7 |
+| Scene or frame | 0/12 | 7/15 | |
+| Eraser | 0/13 | 8/15 | 2/9 |
+| Waste bin | 0/14 | 9/15 | 0/10 |
+| Menu | 2/15 | 10/13 | 1/10 |
+
+The first board has no clear key: its port C 3/6 and port A 0/15 did nothing in the free drawing page. In arqPLUG mix,
+eraser, waste bin and menu are L, R, Start and Select on all three. The colours are on the twelve buttons with L2 held
+and the tools with R2, in the tables' order.
+
 - Drawings are bitmaps in RAM on the board, a line table giving each line's place. MAME gives one unit no RAM, but its
   table points at `0x3F0000`, where the other unit by the same maker has 32K words.

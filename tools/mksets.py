@@ -621,10 +621,12 @@ OWN_BUTTONS = {
 	"genitvp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
 	"vtechtvssp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
 	"vtechtvsgr": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
-	"lexiart": ((0xFEFF, 0xFFFF, 0xFFFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7), 8: (2, 0, 2, 10), 9: (2, 1, 2, 10), 10: (2, 2, 2, 10), 11: (2, 3, 2, 10)}),
-	"lexibds": (HIGH, {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7), 8: (2, 7, 2, 15), 9: (2, 8, 2, 15), 10: (2, 9, 2, 15), 11: (2, 10, 2, 13)}),
-	"wfart": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
-	"wfcentro": (HIGH, {4: (0, 6), 5: (0, 2, 0, 15), 6: (0, 5), 7: (2, 0, 2, 4), 8: (2, 1, 2, 4), 9: (2, 2, 2, 4), 10: (2, 3, 2, 4), 11: (2, 0, 2, 5)}),
+	# the drawing boards: the pen or its button, then mix, eraser, waste bin and menu; the colours and tools are in KEYS.
+	# This one's mixer pulls a pin of its own up.
+	"lexiart": ((0xFEFF, 0xFFFF, 0x7FFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7), 8: (2, 15), 9: (2, 2, 2, 9), 10: (2, 0, 2, 10), 11: (2, 1, 2, 10)}),
+	"lexibds": (HIGH, {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7), 8: (2, 2, 2, 6), 9: (2, 8, 2, 15), 10: (2, 9, 2, 15), 11: (2, 10, 2, 13)}),
+	"wfart": (HIGH, {4: (0, 6), 6: (0, 5), 8: (2, 2, 2, 6), 9: (0, 0, 0, 13), 10: (0, 0, 0, 14), 11: (0, 2, 0, 15)}),
+	"wfcentro": (HIGH, {4: (0, 6), 6: (0, 5), 8: (2, 2, 2, 6), 9: (0, 0, 0, 13), 10: (0, 0, 0, 14), 11: (0, 2, 0, 15)}),
 	# the slot machine console: left, down and right stop the reels, A spins them (and moves on in menus), B bets, Start
 	# picks and pauses, Select is a medal. The spin button and the medal slot are high at rest, by every cartridge's program
 	"gcslottv": ((0x0020, 0x0001, 0), {1: (0, 1), 2: (0, 0), 3: (0, 2), 4: (0, 5), 5: (0, 7), 10: (0, 3), 11: (1, 0)}),
@@ -836,14 +838,20 @@ CONTINENTS = {0: (0, 0, 1, 2), 1: (0, 1, 1, 3), 2: (0, 1, 1, 1), 3: (0, 0, 1, 1)
 # 1 to 9, 0, Repeat and Help
 NUMBER_PAD = {i: (0, i // 3, 1, 1 + i % 3) for i in range(9)}
 NUMBER_PAD.update({9: (0, 3, 1, 2), 10: (0, 3, 1, 1), 11: (0, 3, 1, 3)})
-# All 28 of the studio's, less the ones OWN_BUTTONS has
-STUDIO_KEYS = dict(enumerate(k for k in [(2, pin, 2, across) for across in (4, 5, 6) for pin in range(4)]
-	+ [(0, pin, 0, across) for across in (12, 13, 14, 15) for pin in range(4)] if k not in OWN_BUTTONS["wfart"][1].values()))
-# And the 26 of another's, two grids on port C, less its four
-DRAWING_KEYS = dict(enumerate(k for k in [(2, pin, 2, across) for across in (4, 5, 6) for pin in range(4) if (pin, across) != (3, 6)]
-	+ [(2, pin, 2, across) for across in (12, 13, 14) for pin in (7, 8, 9, 10)] if k not in OWN_BUTTONS["lexibds"][1].values()))
-# The other 24 of a grid of seven columns by four, which the third studio goes round one column a turn
-TURNING_KEYS = {(across - 4) * 4 + pin: (2, pin, 2, across) for across in range(4, 10) for pin in range(4)}
+# The drawing boards' other keys. With L2 the colours: red, blue, yellow, green, black, white, brown, pink, purple or
+# light pink, clear, and one board's grey. With R2 the tools: pencil, marker, double pencil or neon, soft-tip pen or lipstick, spray, circle,
+# triangle or hearts, stamp, paint, camera, background, and a frame.
+def board_keys(port, colours, tools, tool_port=2):
+	keys = {i: (port, pin, port, across) for i, (pin, across) in enumerate(colours)}
+	keys.update({12 + i: (tool_port, *k[:1], tool_port, k[1]) for i, k in enumerate(tools) if k})
+	return keys
+# (what its 3, 6 is isn't known, its double pencil's place is a brush, its stamps' a list of them, and its frame's a scene)
+STUDIO_KEYS = board_keys(2, [(1, 4), (3, 4), (3, 5), (1, 6), (2, 4), (2, 5), (1, 5), (0, 5), (0, 4), (3, 6), (0, 6)],
+	[(3, 12), (3, 14), (3, 15), (3, 13), (2, 12), (2, 13), (2, 14), (1, 12), (1, 13), (1, 14), (1, 15), (0, 12)], 0)
+DRAWING_KEYS = board_keys(2, [(1, 4), (3, 4), (3, 5), (1, 6), (2, 4), (2, 5), (1, 5), (0, 4), (0, 5), (0, 6)],
+	[(7, 12), (9, 12), (8, 12), (10, 12), (7, 13), (8, 13), (9, 13), (7, 14), (8, 14), (9, 14), (10, 14), (7, 15)])
+TURNING_KEYS = board_keys(2, [(0, 5), (1, 5), (2, 5), (2, 4), (3, 5), (3, 4), (1, 4), (1, 6), (0, 4), (0, 6)],
+	[(0, 8), (1, 7), (0, 7), (1, 8), (2, 8), (3, 8), (3, 7), (0, 9), (3, 9), (1, 9), (2, 7)])
 KEYS = {"doraglobe": CONTINENTS, "doraphone": NUMBER_PAD, "doraphonep": NUMBER_PAD, "wfart": STUDIO_KEYS, "wfcentro": STUDIO_KEYS, "lexibds": DRAWING_KEYS, "lexiart": TURNING_KEYS}
 KEY_ORDER = [CONTINENTS, NUMBER_PAD, STUDIO_KEYS, DRAWING_KEYS, TURNING_KEYS]
 
