@@ -191,8 +191,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
       called isn't known.
 
 16. **SPG29x.** A handheld with a camera shows its picture on its own LCD, from the picture unit and past the TV
-    encoder's fade. Its camera sees a drawn scene with a face that follows the stick. The chip's JPEG unit
-    (`0x08020000`) isn't done, so the photos it takes come out as noise in its album.
+    encoder's fade. Its camera sees a drawn scene with a face that follows the stick, and its photos go to its album.
+    Its photo games aren't checked.
 17. **VT1682** (docs/notes/vt1682.md).
     - The organiser's second controller isn't dumped. Its handshake and clock follow what the program sends and waits
       for. The commands for pictures from a computer are answered but not checked.

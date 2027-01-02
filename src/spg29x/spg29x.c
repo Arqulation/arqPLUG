@@ -182,6 +182,38 @@ static uint32_t blnAt(const uint32_t* r, unsigned which, uint32_t start, unsigne
 	unsigned const px = x + (b[1] & 0x7FF), py = y + ((b[1] >> 16) & 0x7FF);
 	return px < bw && py < bh ? (b[0] & 0x0FFFFFFF) + 2 * (bw * py + px) : 0;
 }
+// With control bit 2 set it changes a picture's colours instead, from B to D (the two may be the same): to YCbCr with
+// bit 0 set, for a program's JPEG encoder, else back to RGB565. In YCbCr, eight pixels lie as four Y, four Cb, four Y
+// and four Cr, each colour for a pair of pixels (worked out from how one program's encoder reads it). BT.601, full range
+static inline uint32_t expand(uint32_t c, bool rgb565);
+static uint8_t clamp8(int v) {
+	return (uint8_t) (v < 0 ? 0 : v > 255 ? 255 : v);
+}
+static void blnColours(struct S29* m, uint32_t from, uint32_t to, unsigned pixels, bool toYcc) {
+	for (unsigned at = 0; at + 8 <= pixels; at += 8, from += 16, to += 16) {
+		uint8_t in[16], out[16];
+		for (unsigned i = 0; i < 16; i++) in[i] = scoreRead8(m, from + i);
+		for (unsigned i = 0; i < 8; i++) {
+			unsigned const y = i + (i & 4), c = 4 + i / 2;
+			if (toYcc) {
+				uint32_t const rgb = expand((uint32_t) (in[i * 2] | in[i * 2 + 1] << 8), true);
+				int const r = (int) (rgb >> 16 & 255), g = (int) (rgb >> 8 & 255), b = (int) (rgb & 255);
+				out[y] = (uint8_t) ((77 * r + 150 * g + 29 * b) >> 8);
+				if (!(i & 1)) {   // the pair's colour is its first pixel's
+					out[c] = clamp8((128 * b - 43 * r - 85 * g) / 256 + 128);
+					out[c + 8] = clamp8((128 * r - 107 * g - 21 * b) / 256 + 128);
+				}
+			} else {
+				int const l = in[y], cb = in[c] - 128, cr = in[c + 8] - 128;
+				unsigned const r = clamp8(l + 359 * cr / 256), g = clamp8(l - (88 * cb + 183 * cr) / 256), b = clamp8(l + 454 * cb / 256);
+				unsigned const v = r >> 3 << 11 | g >> 2 << 5 | b >> 3;
+				out[i * 2] = (uint8_t) v;
+				out[i * 2 + 1] = (uint8_t) (v >> 8);
+			}
+		}
+		for (unsigned i = 0; i < 16; i++) scoreWrite8(m, to + i, out[i]);
+	}
+}
 static void blnRun(struct S29* m) {
 	uint32_t* const r = m->s.bln;
 	unsigned const op = r[0x14 / 4] & 3, width = r[0x0C / 4] & 0x7FF, height = (r[0x0C / 4] >> 16) & 0x7FF;
@@ -190,6 +222,10 @@ static void blnRun(struct S29* m) {
 	uint16_t const key = (uint16_t) r[0x20 / 4];
 	unsigned const fa = r[0x1C / 4] & 0x3F, fb = (r[0x1C / 4] >> 8) & 0x3F;
 	bool const subtract = r[0x14 / 4] & (1u << 8), unscramble = op == 1 && (r[0x94 / 4] & 1);
+	if (r[0x14 / 4] & 4) {
+		blnColours(m, b0, d0, width * height, op == 1);
+		goto done;
+	}
 	for (unsigned y = 0; y < height; y++) {
 		for (unsigned x = 0; x < width; x += unscramble ? 2 : 1) {
 			uint32_t const d = blnAt(r, 2, d0, width, x, y);
@@ -1377,6 +1413,7 @@ static void drawLayer(struct S29* m, unsigned n) {
 	}
 }
 
+enum { SPRITES = 512 };   // what sprite RAM holds
 // A sprite (layout from MAME's notes, with emu293's notes for what MAME lacks: direct colour, the
 // bitstream packing at every depth, the wrap points and the blend direction). Rotation and zoom
 // (word 0 bits 31..28) are not drawn yet.
@@ -1395,8 +1432,12 @@ static void drawSprite(struct S29* m, unsigned i) {
 	bool const fx = w1 & 4, fy = w1 & 8;
 	unsigned const blend = (w1 & 0x8000) ? w1 >> 26 : 0;   // the destination's weight
 	int x = (int) ((w0 >> 16) & 0x3FF), y = (int) ((w1 >> 16) & 0x3FF);
-	if (x >= 928) x -= 0x400;
-	if (y >= 896) y -= 0x400;
+	// They wrap round where the layers' maps do: one program has its left column at 511 and its top row at 247
+	int const across = m->width > 512 ? 1024 : 512, down = m->height > 256 ? 512 : 256;
+	x &= across - 1;
+	y &= down - 1;
+	if (x > across - (int) sw) x -= across;
+	if (y > down - (int) sh) y -= down;
 	uint32_t const base = m->s.ppu[0xD0 / 4] + number * (sw * sh * bpp / 8);
 	for (unsigned py = 0; py < sh; py++) {
 		for (unsigned px = 0; px < sw; px++) {
@@ -1452,8 +1493,8 @@ static void render(struct S29* m) {
 				}
 			}
 			if (m->s.ppu[1] & 1) {
-				// Sprites 0 to count - 1, or all of them when it is 0 (two programs never set it)
-				unsigned const count = m->s.ppu[2] & 0x1FF ? m->s.ppu[2] & 0x1FF : 512;
+				// Sprites 0 to count - 1: all of them from power-on (two programs never set it), none at 0
+				unsigned const count = m->s.ppu[2] == SPRITES ? SPRITES : m->s.ppu[2] & 0x1FF;
 				for (unsigned i = 0; i < count; i++) {
 					if (((m->s.spriteRam[i * 2 + 1] >> 13) & 3) == depth) {
 						drawSprite(m, i);
@@ -1497,9 +1538,8 @@ static void camFrame(struct S29* m) {
 	}
 }
 
-// What an ordinary camera sees: sky, grass and a smiling face that the stick moves about. The picture is RGB565 with
-// control bit 19 set, as the viewfinder wants it, else pairs of pixels with a shared colour (Y, Cb, Y, Cr), as a
-// photo to be compressed is
+// What an ordinary camera sees: sky, grass and a smiling face that the stick moves about, in RGB565. Control bit 19
+// scales it to the size in +0x38, for the viewfinder; else it is the sensor's own 640 by 480, as a photo is taken
 static uint32_t sceneColour(const struct S29* m, int x, int y, int w, int h) {
 	int const r = h / 4, dx = x - w / 2 - m->aim[0] * (w / 2 - r) / 32768, dy = y - h / 2 - m->aim[1] * (h / 2 - r) / 32768;
 	int const away = dx * dx + dy * dy, eye = (dx < 0 ? -dx : dx) - r * 3 / 8;
@@ -1513,7 +1553,8 @@ static uint32_t sceneColour(const struct S29* m, int x, int y, int w, int h) {
 
 static void cameraView(struct S29* m) {
 	uint32_t const* const r = m->s.csi;
-	unsigned const w = r[0x38 / 4] & 0x7FE, h = r[0x38 / 4] >> 16 & 0x7FF;
+	bool const scaled = r[0] & 1u << 19;
+	unsigned const w = scaled ? r[0x38 / 4] & 0x7FE : 640, h = scaled ? r[0x38 / 4] >> 16 & 0x7FF : 480;
 	uint32_t const at = r[0x20 / 4] & (m->ramSize - 1) & ~1u;
 	if (!(r[0] & m->s.csiClock & 1) || !w || !h || w > 640 || h > 480 || at + w * h * 2 > m->ramSize) {
 		return;
@@ -1522,15 +1563,9 @@ static void cameraView(struct S29* m) {
 	for (unsigned y = 0; y < h; y++) {
 		for (unsigned x = 0; x < w; x++, p += 2) {
 			uint32_t const c = sceneColour(m, (int) x, (int) y, (int) w, (int) h);
-			int const red = c >> 16 & 0xFF, green = c >> 8 & 0xFF, blue = c & 0xFF;
-			if (r[0] & 1u << 19) {
-				unsigned const v = (unsigned) (red >> 3 << 11 | green >> 2 << 5 | blue >> 3);
-				p[0] = (uint8_t) v;
-				p[1] = (uint8_t) (v >> 8);
-			} else {
-				p[0] = (uint8_t) ((77 * red + 150 * green + 29 * blue) >> 8);
-				p[1] = (uint8_t) ((x & 1 ? 128 * red - 107 * green - 21 * blue : 128 * blue - 43 * red - 85 * green) / 256 + 128);
-			}
+			uint32_t const v = (c >> 19 & 31) << 11 | (c >> 10 & 63) << 5 | (c >> 3 & 31);
+			p[0] = (uint8_t) v;
+			p[1] = (uint8_t) (v >> 8);
 		}
 	}
 }
@@ -1637,6 +1672,7 @@ void s29Reset(struct S29* m) {
 	memset(&m->s, 0, sizeof m->s);
 	memset(m->ram, 0, m->ramSize);
 	m->s.bufSelect = 3;
+	m->s.ppu[2] = SPRITES;
 	m->s.tve = 1u << 2;   // VGA until the program says
 	m->s.random = 1;
 	s29SoundReset(&m->s.sound);
