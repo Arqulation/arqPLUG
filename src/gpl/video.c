@@ -212,12 +212,12 @@ static void drawLayer(struct Pen* pen, unsigned line, unsigned depth, unsigned l
 	unsigned const upper = (s->video[layerBaseHigh[layer]] & 0x8000) ? 0x200 : 0;
 	if (ctrl & 1) {
 		// Line map: each line's data from a table of addresses, their top bits a byte of the attribute map;
-		// with bit 7 the line is 16-bit colours, bit 15 clear (MAME's lead). With whole base addresses there is
-		// no table: the picture is one block, as wide as the tile height's bits say
+		// with bit 7 the line is 16-bit colours, bit 15 clear (MAME's lead). With whole base addresses bit 1
+		// means no table: the picture is one block, as wide as the tile height's bits say
 		unsigned const row = (line + sc[1]) & ((s->video[V_PPU] & 0x10) ? 0x1FF : 0xFF);
 		uint32_t from = graphics;
 		if (s->video[V_PPU] & 0x40) {
-			if (layer < 2 && (ctrl & 0x20)) {
+			if (!(ctrl & 2) && (layer < 2 || !(ctrl & 0x60))) {
 				zoomedLine(pen, line, layer, graphics, upper);
 				return;
 			}
@@ -402,22 +402,49 @@ static void turnedLayer(struct Pen* pen, unsigned line, unsigned layer, uint32_t
 	}
 }
 
-// A line map of layer 0 or 1 with the row zoom on (control bit 5): the table has each line's address from the base, and
-// the row zoom memory its width, 128 for the pictures' own, about the middle of the screen. At 640 by 480 a dot of the
-// picture is two across and two down, and only the table's even entries count
+// Vertical compression: screen lines from the start line on step through the page's. False above the start.
+static bool squeezed(const struct GplState* s, unsigned* line) {
+	int const step = (int8_t) (s->video[0x1E] & 0xFF);
+	int inc = s->video[0x1C] << 4, count = 0, now = 0;
+	if (*line < s->video[0x1D]) {
+		return false;
+	}
+	for (unsigned i = s->video[0x1D]; i < *line; i++) {
+		for (count += inc; count >= 0x200; count -= 0x200) {
+			now++;
+			inc += step;
+		}
+	}
+	*line = (unsigned) now;
+	return now >= 0 && now < 256;
+}
+
+// A line map whose table has each line's address from the base. With control bit 5 the row zoom memory has each line's
+// width, 128 for the picture's own, about the middle of the screen. At 640 by 480 each line is two down (only the
+// table's even entries count), and a zoomed one's dots are two across
 static void zoomedLine(struct Pen* pen, unsigned line, unsigned layer, uint32_t graphics, unsigned upper) {
 	struct Gpl* const m = pen->m;
 	struct GplState const* const s = &m->s;
 	uint16_t const* const r = &s->video[layerRegs[layer]];
 	uint16_t const* const sc = &s->video[layerScroll[layer]];
 	unsigned const attr = r[2], ctrl = r[3], bpp = ((attr & 3) + 1) * 2, twice = s->video[V_PPU] >> 4 & 1;
-	unsigned const y = line >> twice & 0xFF, row = (((line >> twice) + sc[1]) & 0xFF) << twice, wide = (attr & 0x8000) ? 1024 : 512;
+	unsigned const y = line >> twice & 0xFF, wide = (attr & 0x8000) ? 1024 : 512;
+	unsigned shown = line >> twice;
+	if ((ctrl & 0x40) && !squeezed(s, &shown)) {
+		return;
+	}
+	unsigned const row = ((shown + sc[1]) & 0xFF) << twice;
 	uint16_t const e = mapWord(pen, layer, true, row / 2);
 	uint32_t const from = graphics + (mapWord(pen, layer, false, row) | (uint32_t) ((row & 1) ? e >> 8 : e & 0xFF) << 16);
-	unsigned const zoom = (s->rowZoom[y] & 0xFF) ? s->rowZoom[y] & 0xFF : 128, half = (m->width >> twice) / 2;
-	int const middle = (int) (sc[0] + ((ctrl & 0x10) ? s->rowScroll[y] : 0) + half);
+	// The rows' scrolls and zooms come from the second bank with the squeeze on
+	uint16_t const* const scrolls = (ctrl & 0x40) ? s->turns : s->rowScroll;
+	uint16_t const* const zooms = (ctrl & 0x40) ? &s->turns[0x100] : s->rowZoom;
+	// Only a zoomed line has its dots doubled at 640 across
+	unsigned const zoom = (ctrl & 0x20) && (zooms[y] & 0xFF) ? zooms[y] & 0xFF : 128, dot = (ctrl & 0x20) ? twice : 0;
+	unsigned const half = (m->width >> dot) / 2;
+	int const middle = (int) (sc[0] + ((ctrl & 0x10) ? scrolls[y] : 0) + half);
 	for (unsigned x = 0; x < m->width; x++) {
-		unsigned const at = (unsigned) (middle + ((int) (x >> twice) - (int) half) * 128 / (int) zoom) & (wide - 1);
+		unsigned const at = (unsigned) (middle + ((int) (x >> dot) - (int) half) * 128 / (int) zoom) & (wide - 1);
 		if (!(ctrl & 0x80)) {
 			pixel(pen, x, from, at, 0, wide, bpp, upper | (((attr & 0x0F00) >> 4) >> bpp << bpp), false, 0);
 		} else {

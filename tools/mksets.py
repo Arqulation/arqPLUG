@@ -703,6 +703,8 @@ REMOTES = {"kiugames"}
 WAVE_REMOTES = {"jak_umdf"}
 # A handle with a motion sensor on the SPI port, and its buttons on the ports
 MOTION_HANDLES = {"jak_swcl", "jak_s500", "jak_smwm", "jak_totm", "jak_pf", "jak_prft", "jak_tink"}
+# Where up on the stick leans it forward, not back
+MOTION_FORWARD = {"jak_totm"}
 
 # And the ones with a receiver on port B's pin 8, which passes on a code: the code's bit for each button.
 # The two that move between the shapes, then the triangle, the square and the circle
@@ -1046,7 +1048,7 @@ def main():
 				entry = (entry[0], entry[1], tuple([(3, 1 << i) for i in range(8)] + [(0xFF, 0)] * 4),
 				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 2))
 			if name in MOTION_HANDLES:
-				entry = (entry[0], entry[1], entry[2], ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 4))
+				entry = (entry[0], entry[1], entry[2], ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 5 if name in MOTION_FORWARD else 4))
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:

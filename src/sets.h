@@ -164,7 +164,8 @@ struct PlugPorts {
 	// A remote's radio on the SPI controller. 1: port A's pin 2 selects it, 1 enables it, D12 is its interrupt.
 	// 2: port B's pin 11 selects it and pin 8 is up once a packet is sent or received.
 	// 3: no radio on the controller but a receiver on port B's pin 8, which passes on a code for what's held
-	// 4: a motion sensor, with port B's pin 3 to select it, in a handle whose buttons are on the ports
+	// 4: a motion sensor, with port B's pin 3 to select it, in a handle whose buttons are on the ports. Up on the stick leans it back
+	// 5: the same, but up leans it forward, for a game that rolls something away from the player
 	uint8_t remote;
 	uint8_t formatted[8]; // how a new save EEPROM starts, the rest of it 0; all 0 for a blank one, which is all 0xFF
 	bool dial; // a dial on L and R that closes contacts on port B's pins 12, 10 and 11 in turn as it goes forwards

@@ -460,17 +460,21 @@ static uint8_t flashByte(struct Gpl* m, uint8_t v) {
 // A motion sensor in the handle, a BMA150: a register's number, bit 7 set to read it, then its byte. 2 to 7 are the
 // three axes, each ten bits at the top of two bytes, low first, with a bit for a new reading at the bottom; 0x14 has the
 // range in bits 3-4: 256, 128 or 64 for the force at rest.
-enum { MOTION_REMOTE = 4, MOTION_SELECT = 3, MOTION_RANGE = 0x14 };
+enum { MOTION_REMOTE = 4, MOTION_FORWARD = 5, MOTION_SELECT = 3, MOTION_RANGE = 0x14 };
+
+static bool motionSensor(const struct Gpl* m) {
+	return m->ports->remote == MOTION_REMOTE || m->ports->remote == MOTION_FORWARD;
+}
 
 static bool motionSelected(const struct Gpl* m) {
-	return m->ports->remote == MOTION_REMOTE && (m->s.sys[SYS_IOB + 2] >> MOTION_SELECT & 1) &&
+	return motionSensor(m) && (m->s.sys[SYS_IOB + 2] >> MOTION_SELECT & 1) &&
 	       !(m->s.sys[SYS_IOB + 1] >> MOTION_SELECT & 1);
 }
 
 // Held level, the handle leans back halfway, with gravity shared evenly by its Y and Z. The stick tilts it up to 30
 // degrees each way from there, as far as the program follows it
 static void motionTilt(const struct Gpl* m, int force, int axis[3]) {
-	int const roll = m->aim[0] / 55, pitch = m->aim[1] / 55;
+	int const roll = m->aim[0] / 55, pitch = (m->ports->remote == MOTION_FORWARD ? -1 : 1) * (m->aim[1] / 55);
 	int const way[3] = { -roll * 181 / 128, 1024 - pitch, 1024 + pitch };   // 181/128 is the square root of 2
 	int const square = way[0] * way[0] + way[1] * way[1] + way[2] * way[2];
 	int length = 1024;
@@ -1353,7 +1357,7 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		// Buttons with a wire each on ports D and E (3 is a unit's own "port" where there's one)
 		for (unsigned i = 0; i < 12 && port > 2; i++) {
 			if (m->ports->port[i] == port && !m->ports->row[i] && (m->buttons >> i & 1) && !m->ports->unit[0] && !m->ports->radio &&
-			    (!m->ports->remote || m->ports->remote == MOTION_REMOTE)) {
+			    (!m->ports->remote || motionSensor(m))) {
 				pins ^= m->ports->mask[i];
 			}
 		}
@@ -1697,8 +1701,21 @@ static uint8_t nandRead(struct Gpl* m) {
 
 static int dacChannel(const struct GplState* s, unsigned ch);
 
+// The colour converter at 0x79F0: a dot's Y, Cb and Cr go in, each 0 to 255, and R, G and B come out at 0x79F4. A
+// program unpacking JPEG pictures was the source, and the numbers are JPEG's own
+enum { SYS_YUV = 0x1F0 };
+
+static uint16_t colourPart(const struct GplState* s, unsigned part) {
+	int const y = s->sys[SYS_YUV] & 0xFF, cb = (s->sys[SYS_YUV + 1] & 0xFF) - 128, cr = (s->sys[SYS_YUV + 2] & 0xFF) - 128;
+	int const v = y + (part == 0 ? 359 * cr : part == 1 ? -88 * cb - 183 * cr : 454 * cb) / 256;
+	return (uint16_t) (v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
 static uint16_t sysRead(struct Gpl* m, unsigned r) {
 	struct GplState* const s = &m->s;
+	if (r >= SYS_YUV + 4 && r < SYS_YUV + 7) {
+		return colourPart(s, r - SYS_YUV - 4);
+	}
 	if (r >= SYS_IOA && r < SYS_IOA + 0x28 && (r & 7) < 5) {
 		return portRead(m, (r - SYS_IOA) >> 3, r & 7);
 	}
@@ -2272,7 +2289,7 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->remote == 1) {
 		airStep(m);
 	}
-	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->remote == MOTION_REMOTE && !motionSelected(m)) {
+	if (r >= SYS_IOB && r < SYS_IOB + 5 && motionSensor(m) && !motionSelected(m)) {
 		s->airN = 0;
 	}
 	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->remote == 2 && !waveSelected(m)) {
@@ -2333,6 +2350,9 @@ static uint16_t videoRead(struct Gpl* m, unsigned r) {
 	return s->video[r];
 }
 
+// Kept in FB_PPU_GO, whose reads never show it: a picture was finished since the last vertical blank
+enum { FB_DRAWN = 0x100 };
+
 // Frame-buffer mode: draws a picture. How long it takes isn't documented: 3 ms here. One handheld's program asks
 // for a picture late in each frame and swaps the buffers only if it's done by the vertical blank, which 4 ms is too
 // long for; the other games keep the same pace from 2.5 to 10
@@ -2355,7 +2375,7 @@ static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		return;
 	case V_FB_GO:
 		// With frame buffer mode on (P_PPU_Ctrl bit 7), 1 draws the picture into the buffer at FBO
-		s->video[r] = v;
+		s->video[r] = (uint16_t) ((v & ~FB_DRAWN) | (s->video[r] & FB_DRAWN));
 		if ((v & 1) && (s->video[V_PPU] & 0x80) && !s->tick[GPL_TICK_DRAW].period) {
 			drawStart(m);
 		}
@@ -2650,6 +2670,7 @@ static void ticked(struct Gpl* m, unsigned which) {
 		break;
 	case GPL_TICK_DRAW:
 		s->tick[which].period = 0;
+		s->video[V_FB_GO] |= FB_DRAWN;
 		return;
 	case GPL_TICK_PULSE:
 		pulseTick(s);
@@ -2890,7 +2911,7 @@ bool gplStickUsed(const struct Gpl* m) {
 void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	m->buttons = buttons;
 	memcpy(m->aim, stick, sizeof m->aim);
-	if (m->ports->remote == MOTION_REMOTE && !m->ports->mask[0] && (buttons & 15)) { // with no D-pad of its own, ours tilts it all the way
+	if (motionSensor(m) && !m->ports->mask[0] && (buttons & 15)) { // with no D-pad of its own, ours tilts it all the way
 		m->aim[0] = (int16_t) ((buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0]);
 		m->aim[1] = (int16_t) ((buttons & PLUG_UP) ? -32768 : (buttons & PLUG_DOWN) ? 32767 : stick[1]);
 	}
@@ -3016,7 +3037,13 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 		if (line == m->height) {
 			// Vblank (bit 0) and the frame's end (bit 11), which games read with vblank's (MAME's lead). In
 			// frame-buffer mode some ask for their next picture at bit 11
-			s->videoIrq |= (m->board->flags & PLUG_BOARD_FRAME_END) ? 1 : 0x801;
+			s->videoIrq |= (m->board->flags & PLUG_BOARD_FRAME_END) ? 0 : 0x800;
+			// In frame-buffer mode vblank's comes only with a new picture. Two games swap their buffers at each one
+			// without a look, and count frame ends for two to a picture
+			if (!(s->video[V_PPU] & 0x80) || (s->video[V_FB_GO] & FB_DRAWN)) {
+				s->videoIrq |= 1;
+			}
+			s->video[V_FB_GO] &= (uint16_t) ~FB_DRAWN;
 			if (s->video[V_TG_CTRL1] & 1) {
 				sensorFrame(m);
 			}
