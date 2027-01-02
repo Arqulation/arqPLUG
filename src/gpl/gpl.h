@@ -87,7 +87,8 @@ struct GplState {
 	uint8_t figure, figureFrames; // the toy on the console's stand, 0 for none, and frames since it was put there
 	bool figureHeld;   // a button that changes it was down
 	uint8_t reel; // how far the reel beside the accelerometer has turned, in quarter steps
-	int16_t tiltAim[2], tiltJerk[2]; // where the stick was last frame, and what its moves add, in 256ths of a g
+	int16_t tiltAim[2], tiltJerk[2]; // where the stick was last frame, and what its moves add, in 256ths of a g.
+	// With the other sensor: which way the handle flicks and the button held for it, and the frames the flick has left
 	// Each DMA channel's other transfer, from its registers 1 to 6: written while one waits or runs, it follows
 	// it. dmaSets counts the ones given before the channel starts; dmaQueued and dmaEvery are a bit a channel.
 	uint16_t dmaNext[4][8];

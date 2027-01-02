@@ -486,6 +486,35 @@ static void motionTilt(const struct Gpl* m, int force, int axis[3]) {
 	}
 }
 
+// On a handle that has a D-pad too, L, R and X flick it left, right and forward, once a press: a push for three frames
+// and the stop for three more, both harder than the finest range can show. The games want both halves. How hard and how
+// long are this emulator's choice
+enum { FLICK_FRAMES = 3, FLICK_FORCE = 700 };   // in 256ths of 1 g
+
+static void motionFlicked(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	int const way = (m->buttons & PLUG_L) ? 1 : (m->buttons & PLUG_R) ? 2 : (m->buttons & PLUG_X) ? 3 : 0;
+	if (s->tiltJerk[0]) {
+		s->tiltJerk[0]--;
+	} else if (way && way != s->tiltAim[1]) {
+		s->tiltJerk[0] = 2 * FLICK_FRAMES;
+		s->tiltAim[0] = (int16_t) way;
+	}
+	s->tiltAim[1] = (int16_t) way;
+}
+
+static void motionFlick(const struct Gpl* m, int force, int axis[3]) {
+	static int8_t const ways[4][3] = { { 0, 0, 0 }, { -1, 0, 0 }, { 1, 0, 0 }, { 0, 1, -1 } };
+	if (!m->s.tiltJerk[0]) {
+		return;
+	}
+	int const push = (m->s.tiltJerk[0] > FLICK_FRAMES ? FLICK_FORCE : -FLICK_FORCE) * force / 256;
+	for (unsigned i = 0; i < 3; i++) {
+		int const v = axis[i] + ways[m->s.tiltAim[0] & 3][i] * push;
+		axis[i] = v > 511 ? 511 : v < -512 ? -512 : v;
+	}
+}
+
 static uint8_t motionByte(struct Gpl* m, uint8_t v) {
 	struct GplState* const s = &m->s;
 	if (!s->airN) {
@@ -504,6 +533,7 @@ static uint8_t motionByte(struct Gpl* m, uint8_t v) {
 		int const force = 256 >> (s->waveReg[MOTION_RANGE] >> 3 & 3);
 		int axis[3];
 		motionTilt(m, force, axis);
+		motionFlick(m, force, axis);
 		unsigned const word = ((unsigned) axis[r / 2 - 1] & 0x3FF) << 6 | 1;
 		return (uint8_t) (r & 1 ? word >> 8 : word);
 	}
@@ -2917,6 +2947,9 @@ void gplButtons(struct Gpl* m, uint16_t buttons, const int16_t stick[2]) {
 	}
 	if (m->ports->tilt) {
 		tiltMoved(m);
+	}
+	if (motionSensor(m) && m->ports->mask[0]) {
+		motionFlicked(m);
 	}
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	for (unsigned i = 0; i < 12; i++) {

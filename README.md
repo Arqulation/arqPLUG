@@ -40,6 +40,9 @@ and a swing (X or Y) half a second later. A sword's trigger is B.
 On a unit that is both tilted and touched, the stick tilts it and A touches where the stick points. Hold B to keep the
 unit still while you pick the spot.
 
+On a handle with a motion sensor, the stick tilts it. If it has a D-pad too, L and R flick it left and right and X flicks
+it forward, to punch, jump or swing a sword.
+
 On the gun with a clip, B is the shield and X takes the clip out. Letting go puts it back, which reloads.
 
 On the cartridge handhelds B is Home, Y is Help, X the brightness, L and R the volume and Start Enter.
