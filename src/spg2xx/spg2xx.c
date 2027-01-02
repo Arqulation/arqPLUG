@@ -929,9 +929,18 @@ static uint16_t ioRead(struct Spg2xx* m, unsigned r) {
 	return s->io[r];
 }
 
+// TMB1's rate, by the timebase setup
+static uint32_t timebase1(const struct SpgState* s) {
+	static const uint16_t rates[2][4] = { { 8, 16, 32, 64 }, { 12000, 24000, 40000, 40000 } };
+	return rates[s->io[IO_TIMEBASE] >> 4 & 1][s->io[IO_TIMEBASE] & 3];
+}
+
+// Timer A counts where its two sources meet. The first is always on with 5, which leaves the second's own rate
 static void timerASource(struct SpgState* s) {
 	static const uint16_t rates[8] = { 0, 0, 32768, 8192, 4096, 0, 0, 0 };
-	tickSet(s, SPG_TICK_TIMER_A, rates[s->io[IO_TIMER_A_CTRL] & 7]);
+	static const uint16_t seconds[8] = { 2048, 1024, 256, 0, 4, 2, 0, 0 };
+	unsigned const first = s->io[IO_TIMER_A_CTRL] & 7, second = s->io[IO_TIMER_A_CTRL] >> 3 & 7;
+	tickSet(s, SPG_TICK_TIMER_A, first != 5 ? rates[first] : second == 3 ? timebase1(s) : seconds[second]);
 }
 
 static void timerBSource(struct SpgState* s) {
@@ -943,10 +952,14 @@ static void timerBSource(struct SpgState* s) {
 static unsigned timerADivider(const struct SpgState* s) {
 	static const uint16_t rates[8] = { 0, 0, 32768, 8192, 4096, 0, 0, 0 };
 	unsigned const rate = rates[s->io[IO_TIMER_A_CTRL] & 7];
+	if ((s->io[IO_TIMER_A_CTRL] & 7) == 5) {
+		return 1;
+	}
 	switch (s->io[IO_TIMER_A_CTRL] >> 3 & 7) {
 	case 0: return rate / 2048;
 	case 1: return rate / 1024;
 	case 2: return rate / 256;
+	case 3: return timebase1(s) < rate ? rate / timebase1(s) : 1;
 	case 4: return rate / 4;
 	case 5: return rate / 2;
 	case 6: return 1;
@@ -995,11 +1008,13 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		portWritten(m, (r - 1) / 5);
 		return;
 	case IO_TIMEBASE: {
-		static const uint32_t tmb1[2][4] = { { 8, 16, 32, 64 }, { 12000, 24000, 40000, 40000 } };
 		static const uint32_t tmb2[2][4] = { { 128, 256, 512, 1024 }, { 105000, 210000, 420000, 840000 } };
 		s->io[r] = v;
-		tickSet(s, SPG_TICK_TMB1, tmb1[v >> 4 & 1][v & 3]);
+		tickSet(s, SPG_TICK_TMB1, timebase1(s));
 		tickSet(s, SPG_TICK_TMB2, tmb2[v >> 4 & 1][v >> 2 & 3]);
+		if ((s->io[IO_TIMER_A_CTRL] & 0x3F) == (3 << 3 | 5)) {
+			timerASource(s);
+		}
 		return;
 	}
 	case IO_TIMEBASE + 1:
@@ -1835,6 +1850,41 @@ static uint16_t switchSlid(struct SpgState* s, uint16_t buttons) {
 	return s->slidOver ? 4 : 0;
 }
 
+// The exercise bike (docs/notes/bike.md). The handlebar closes one of five contacts on port A pins 0 to 4, or two between
+// them. The pedals, turned forward by R and back by L, pass a sensor on pin 5 and then one on pin 6: each pulls C0 low as
+// well and interrupts
+enum { POWER_HELD = 1, POWER_OFF = 2 };
+
+static void bikeSwitched(struct Spg2xx* m, uint16_t pressed) {
+	// Port B pin 5 holds the bike's power on: once a program has raised it, letting it fall is switching off.
+	// Any button switches it on again
+	struct SpgState* const s = &m->s;
+	uint16_t const* const b = &s->io[6];
+	if (s->power == POWER_OFF) {
+		if (pressed) {
+			spgReset(m);
+		}
+	} else if (b[2] & b[3] & 0x20) {
+		s->power = (b[1] & 0x20) ? POWER_HELD : s->power == POWER_HELD ? POWER_OFF : 0;
+	}
+}
+
+static void bikeRidden(struct Spg2xx* m, uint16_t buttons, int steer) {
+	enum { PEDAL_TURN = 24 };
+	struct SpgState* const s = &m->s;
+	unsigned const at = (unsigned) (steer + 32768 + 4096) / 8192;
+	m->adc[2] = 0;  // the handlebar's cable is in: it grounds port B pin 6
+	m->pins[0] ^= (uint16_t) (1u << at / 2 | 1u << (at + 1) / 2);
+	if (buttons & (PLUG_L | PLUG_R)) {
+		s->crank = (uint8_t) ((s->crank + ((buttons & PLUG_R) ? 1 : PEDAL_TURN - 1)) % PEDAL_TURN);
+		if (s->crank == 0 || s->crank == PEDAL_TURN / 4) {
+			m->pins[0] ^= s->crank ? 0x40 : 0x20;
+			m->pins[2] ^= 1;
+			s->io[IO_INT_STATUS] |= 0x0200;
+		}
+	}
+}
+
 void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	m->extra = 0;
@@ -1854,6 +1904,9 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	if (m->portChip & PLUG_CHIP_VOICE) {
 		voiceHeard(&m->s, (uint16_t) (buttons & ~m->held));
 	}
+	if (m->portChip & PLUG_CHIP_BIKE) {
+		bikeSwitched(m, (uint16_t) (buttons & ~m->held));
+	}
 	m->held = buttons;
 	m->keyPressed = 0;
 	for (unsigned i = 0; i < 8; i++) {
@@ -1870,6 +1923,9 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	}
 	if (m->portChip & PLUG_CHIP_REMOTE) {
 		remoteStarted(&m->s, buttons, stick[0], stick[1]);
+	}
+	if (m->portChip & PLUG_CHIP_BIKE) {
+		bikeRidden(m, buttons, stick[0]);
 	}
 	// The D-pad, held, pushes the stick all the way over
 	int const x = (buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0];
@@ -1946,6 +2002,12 @@ size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t s
 		if (line < SPG_HEIGHT) {
 			drawLine(m, line);
 		}
+	}
+	if (s->power == POWER_OFF) {
+		for (unsigned i = 0; i < SPG_WIDTH * SPG_HEIGHT; i++) {
+			picture[i] = rgb888(s, 0);
+		}
+		memset(sound, 0, m->soundFrames * 2 * sizeof *sound);
 	}
 	return m->soundFrames;
 }

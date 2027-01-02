@@ -104,6 +104,8 @@ struct SpgState {
 	uint8_t wheel, wheelWait;
 	// And its slide switch, and whether the button for it was held
 	bool slidOver, slideHeld;
+	uint8_t crank; // the exercise bike's: frames into the pedals' turn
+	uint8_t power; // and whether its program holds its power on, or has let go
 	// A keyboard (docs/notes/keyboard.md): what it's doing, its clock and data lines, half clocks into
 	// a byte, the byte coming in or going out, and the bytes waiting to go out
 	uint8_t keyboardMode, keyboardHalf, keyboardWaiting;

@@ -119,7 +119,8 @@ Sprites are four words each in sprite RAM: tile, X, Y, attributes (as a page's, 
   output with its attribute clear; inputs read through.
 - `0x10` timebase setup, `0x11` clear. `0x12`-`0x15` timer A (data, control, on, interrupt clear),
   `0x16`-`0x19` timer B. A timer counts up from its preload and interrupts when it wraps. `0x1b`
-  reads timer B's count; one game times its logo and a start-up check with it.
+  reads timer B's count; one game times its logo and a start-up check with it. Timer A's first source can be
+  always on (5) and its second TMB1 (3), which MAME leaves stopped; one cartridge's whole program waits on that.
 - `0x1c`: the current line.
 - `0x20` system control (bit 15 watchdog); `0x21` interrupt enable; `0x22` interrupt status (a
   write of 1s clears): bits 0-1 timebases 1 and 2, 3 the 4 Hz tick, 4-6 1024, 2048 and 4096 Hz,

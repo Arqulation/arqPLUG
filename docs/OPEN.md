@@ -60,8 +60,8 @@ evidence (Arqulators' docs/STRUCTURE.md).
       voices' gains and levels are guesses.
     - The video unit has a device on the I2C block that reads back what was written to it (MAME
       thinks it may be the camera). It's taken as 256 bytes of memory.
-    - The exercise bike's inputs are random in MAME; ours rest at their idle values, and one of its
-      cartridges waits on them with a black screen.
+    - The exercise bike (docs/notes/bike.md) is worked out from its cartridges. How fast a turn of the pedals is
+      here, and how far apart its two sensors are, are choices.
 13. **SPG110** (docs/notes/spg110.md). There's no datasheet; everything comes from MAME, which marks
     every SPG110 set as not working.
     - The colours come from a model fitted to MAME's measured table, not from the table itself.

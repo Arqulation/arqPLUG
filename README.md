@@ -46,6 +46,10 @@ On the cartridge handhelds B is Home, Y is Help, X the brightness, L and R the v
 
 On a console whose toys stand on top, R puts the next toy on and L the one before. It starts with none.
 
+On the exercise bike, R pedals forward and L backward, and the left stick turns the handlebar. The D-pad is the bike's own
+small stick, X its bottom middle button, which starts a ride, and A, B, Y and Start the other four. Choosing the
+stop sign in a ride's menu switches the bike off, and any button switches it on again.
+
 On the storybook, A, B, X and Y are its colours from the top, left and right turn the page and Start is its menu. When
 you've chosen to read alone, up and down turn its wheel, which moves from word to word, and Select says the word. L or R
 slides its switch, which asks whether to go on without the TV. Smooth Speech, under Audio, takes the robotic edge off its
