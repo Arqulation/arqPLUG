@@ -1315,7 +1315,8 @@ static uint16_t spgRead(struct Spg2xx* m, uint32_t a) {
 			if (m->bankUpper && off >= half) {
 				off = (off & (half - 1)) + m->s.bankUpper;
 			}
-			return m->rom[(off + m->s.bankWhole) & m->romMask];
+			off += m->s.bankWhole;   // a ROM on two chips needn't be a power of two
+			return m->rom[off < m->romWords ? off : off & m->romMask];
 		}
 		if (m->board->mirrored) {
 			return m->rom[a & m->romMask];
