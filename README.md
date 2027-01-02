@@ -46,6 +46,11 @@ On the cartridge handhelds B is Home, Y is Help, X the brightness, L and R the v
 
 On a console whose toys stand on top, R puts the next toy on and L the one before. It starts with none.
 
+On the storybook, A, B, X and Y are its colours from the top, left and right turn the page, Start is its menu and Select
+reads the page out. Up and down turn its wheel, which moves from word to word when you've chosen to read alone. L or R
+slides its switch, which asks whether to go on without the TV. Smooth Speech, under Audio, takes the robotic edge off its
+voice.
+
 On the Beena, L and R turn the book's pages and Select moves the pen from the tablet to the book, which is then shown
 with the television's picture small in a corner. Touch or the mouse puts the pen down where it is; the left stick moves
 it and A presses it. The D-pad is the left pad, or the right one with L2 held, and B and Y are the red buttons.

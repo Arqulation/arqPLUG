@@ -102,3 +102,9 @@ Evidence:
 Guesses: a step of loudness is 4.3 dB, and the sizes are 0.04, 0.11, 0.18, 0.27, 0.36, 0.45, 0.58 and 0.79 of the peak, or
 0.1 and 0.5 in 1 bit. Both come from comparing how the values spread with the other coding's voice. The level is set to
 match that voice too.
+
+**The unit's controls.** All are on the SPG2xx's ports, and MAME 0.289 has the buttons only. The wheel is two switches on
+A13 and A14, a quarter of a turn apart, and the program counts a click for every four steps. It counts once the player
+has chosen to read alone (the yellow button, after the story's own choice), and each click moves one word on or back. C2
+is a slide switch, high at rest. When it moves, the program asks whether to go on with the TV or without, and without it
+the picture stays white. A hidden test screen shows the wheel's count.

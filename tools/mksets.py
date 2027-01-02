@@ -624,9 +624,9 @@ OWN_BUTTONS = {
 	"tvtchsb": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"jak_sinv": (HIGH, {0: (0, 5), 1: (0, 6), 2: (0, 7), 3: (0, 8), 4: (0, 9), 5: (0, 10), 11: (0, 11)}),
 	"jak_tsm": ((0xFFF8, 0xFFFF, 0xFFFF), {4: (0, 2), 5: (0, 0), 6: (0, 1)}),
-	# the storybook: the page arrows on left and right and on L and R, its four colours from the top, its menu button and
-	# the one that reads the page. Up and down turn its wheel (spg2xx.c's wheelTurned)
-	"telestry": ((0x609F, 0xFFFF, 0xFFFF), {2: (0, 15), 3: (0, 12), 4: (0, 8), 5: (0, 9), 6: (0, 10), 7: (0, 11), 8: (0, 15), 9: (0, 12), 10: (0, 5), 11: (0, 6)}),
+	# the storybook: the page arrows on left and right, its four colours from the top, its menu button and the one that
+	# reads the page. Up and down turn its wheel and L and R slide its switch (spg2xx.c's wheelTurned and switchSlid)
+	"telestry": ((0x609F, 0xFFFF, 0xFFFF), {2: (0, 15), 3: (0, 12), 4: (0, 8), 5: (0, 9), 6: (0, 10), 7: (0, 11), 10: (0, 5), 11: (0, 6)}),
 	"tomycar": (HIGH, {2: (2, 8), 3: (2, 9), 4: (2, 11), 5: (2, 10), 6: (2, 6), 7: (2, 7), 8: (2, 5)}),
 	"wrlshunt": ((0x0001, 0x00FF, 0), {0: (1, 0), 1: (1, 1), 2: (1, 2), 3: (1, 3), 4: (1, 4), 5: (1, 5), 6: (1, 6), 7: (1, 7)}),
 }

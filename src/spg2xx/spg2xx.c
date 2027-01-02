@@ -1729,6 +1729,14 @@ static uint16_t wheelTurned(struct SpgState* s, uint16_t buttons) {
 	return places[s->wheel];
 }
 
+// And its switch on port C pin 2, which has the program ask whether to go on with the TV or without: L or R slides it
+static uint16_t switchSlid(struct SpgState* s, uint16_t buttons) {
+	bool const held = buttons & (PLUG_L | PLUG_R);
+	s->slidOver ^= held && !s->slideHeld;
+	s->slideHeld = held;
+	return s->slidOver ? 4 : 0;
+}
+
 void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	m->extra = 0;
@@ -1760,6 +1768,7 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	}
 	if (m->portChip & PLUG_CHIP_SPEECH) {
 		m->pins[0] ^= wheelTurned(&m->s, buttons);
+		m->pins[2] ^= switchSlid(&m->s, buttons);
 	}
 	// The D-pad, held, pushes the stick all the way over
 	int const x = (buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0];

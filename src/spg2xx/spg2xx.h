@@ -102,6 +102,8 @@ struct SpgState {
 	bool speechClock, speechDriven;
 	// The same unit's wheel: its place, a quarter of a click each, and frames until it turns again
 	uint8_t wheel, wheelWait;
+	// And its slide switch, and whether the button for it was held
+	bool slidOver, slideHeld;
 	// A keyboard (docs/notes/keyboard.md): what it's doing, its clock and data lines, half clocks into
 	// a byte, the byte coming in or going out, and the bytes waiting to go out
 	uint8_t keyboardMode, keyboardHalf, keyboardWaiting;
