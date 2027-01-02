@@ -618,9 +618,9 @@ OWN_BUTTONS = {
 	**dict.fromkeys(("pvmil8", "pvmilfin"), ((0, 0xFFFF, 0xFFFF), {4: (0, 0), 5: (0, 1), 6: (0, 2), 7: (0, 3), 10: (2, 4), 11: (2, 5)})),
 	"ban_tam2": (HIGH, {0: (2, 1), 1: (2, 0), 4: (0, 0), 5: (0, 1), 6: (0, 2), 7: (0, 4), 8: (0, 5), 9: (0, 6)}),
 	"dinothun": (HIGH, {0: (0, 4), 1: (0, 5), 2: (0, 6), 3: (0, 7), 4: (0, 1), 5: (0, 2), 6: (0, 3), 11: (0, 0)}),
-	"genitvp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
-	"vtechtvssp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
-	"vtechtvsgr": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
+	"genitvp": (HIGH, {}),
+	"vtechtvssp": (HIGH, {}),
+	"vtechtvsgr": (HIGH, {}),
 	# the drawing boards: the pen or its button, then mix, eraser, waste bin and menu; the colours and tools are in KEYS.
 	# This one's mixer pulls a pin of its own up.
 	"lexiart": ((0xFEFF, 0xFFFF, 0x7FFF), {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (0, 3), 4: (0, 6), 5: (0, 4), 6: (0, 5), 7: (0, 7), 8: (2, 15), 9: (2, 2, 2, 9), 10: (2, 0, 2, 10), 11: (2, 1, 2, 10)}),
@@ -831,6 +831,9 @@ PINS = {
 PIN_ORDER = sorted(set(PINS.values()))
 
 PEN_ORDER = sorted(set(PENS.values()))
+
+# A cordless keyboard and its mouse (docs/notes/keyboard.md)
+DESKS = {"genitvp", "vtechtvssp", "vtechtvsgr"}
 
 # A key grid's other keys, by set or MAME's name for its ports: the buttons while L2 is held and then while R2 is, in
 # the order up, down, left, right, A, B, X, Y, L, R, Start, Select, as (port, pin, across port, across pin)
@@ -1120,7 +1123,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), MOVED.get(name, (family_of(path),))[0], crc(OWN_MACHINES.get(name, machine)), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES) | 524288 * (name in LENSES_BESIDE) | 8388608 * (ports in SHIFTED_PADS) | 1048576 * (name in SPEECH_CHIPS) | 2097152 * (ports in UART_REMOTES) | 4194304 * (name in STRUMMED) | 16777216 * (name in BIKES),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES) | 524288 * (name in LENSES_BESIDE) | 8388608 * (ports in SHIFTED_PADS) | 1048576 * (name in SPEECH_CHIPS) | 2097152 * (ports in UART_REMOTES) | 4194304 * (name in STRUMMED) | 16777216 * (name in BIKES) | 33554432 * (name in DESKS),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
 				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
 				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0,

@@ -727,6 +727,84 @@ static uint8_t remoteByte(struct SpgState* s) {
 	return v;
 }
 
+// A cordless keyboard and its mouse, on the UART (docs/notes/keyboard.md), in packets of two bytes. It uses the other
+// keyboard's fields and tick: the packet, how many of its bytes are still to come, the key last sent and the frames
+// until a held one goes again
+enum { DESK_HZ = 480, DESK_KEY = 0x300, DESK_MOVE = 0x400, DESK_AGAIN = 6, DESK_FASTEST = 6 };
+#define deskPacket keyboardQueue
+#define deskLeft keyboardWaiting
+#define deskSent keyboardByte
+#define deskAgain keyboardHalf
+
+// The codes of its keys as Plug's typed ones, by where they are on the French keyboard, the German and the Spanish
+static uint8_t const deskKeys[3][PLUG_KEYS] = {
+#define DESK_LETTERS(a, m, q, w, y, z) \
+	a, 53, 51, 36, 20, 37, 38, 39, 32, 40, 48, 47, m, 54, 31, 30, q, 21, 35, 22, 24, 52, w, 50, y, z, \
+	14, 2, 3, 4, 5, 6, 7, 8, 16, 15
+#define DESK_REST \
+	[PLUG_KEY_MINUS] = 13, [PLUG_KEY_CARET] = 12, [PLUG_KEY_AT] = 29, [PLUG_KEY_BRACKET] = 28, \
+	[PLUG_KEY_SPACE] = 70, [PLUG_KEY_ERASE] = 11, [PLUG_KEY_ENTER] = 9, [PLUG_KEY_HOME] = 63, \
+	[PLUG_KEY_MODE] = 71, [PLUG_KEY_SMALL] = 64
+	{ DESK_LETTERS(18, 46, 34, 49, 23, 19), DESK_REST, [PLUG_KEY_SEMICOLON] = 56, [PLUG_KEY_COLON] = 45,
+	  [PLUG_KEY_COMMA] = 55, [PLUG_KEY_PERIOD] = 56, [PLUG_KEY_SLASH] = 44, [PLUG_KEY_RO] = 27 },
+	{ DESK_LETTERS(34, 55, 18, 19, 49, 23), DESK_REST, [PLUG_KEY_SEMICOLON] = 46, [PLUG_KEY_COLON] = 27,
+	  [PLUG_KEY_COMMA] = 56, [PLUG_KEY_PERIOD] = 45, [PLUG_KEY_SLASH] = 44 },
+	{ DESK_LETTERS(34, 55, 18, 19, 23, 49), DESK_REST, [PLUG_KEY_SEMICOLON] = 46, [PLUG_KEY_COLON] = 27,
+	  [PLUG_KEY_COMMA] = 56, [PLUG_KEY_PERIOD] = 45, [PLUG_KEY_SLASH] = 44 },
+};
+
+// The key held, with the flag that's clear while Shift is
+static unsigned deskKey(const struct Spg2xx* m, uint16_t buttons) {
+	// The arrows, the mouse's button, Esc, Help, the instructions, Backspace, Space, Enter and the main menu
+	static uint8_t const pad[12] = { 26, 42, 43, 41, 64, 1, 69, 66, 11, 70, 9, 63 };
+	unsigned const shift = (m->typed >> PLUG_KEY_SHIFT & 1) ? 0x100 : 0;
+	for (unsigned i = 0; i < 12; i++) {
+		if (buttons >> i & 1) {
+			return pad[i] | shift;
+		}
+	}
+	for (unsigned i = 0; i < PLUG_KEYS; i++) {
+		if ((m->typed >> i & 1) && deskKeys[m->deskLayout][i]) {
+			return deskKeys[m->deskLayout][i] | shift;
+		}
+	}
+	return 0;
+}
+
+static void deskMoved(struct Spg2xx* m, uint16_t buttons, int x, int y) {
+	struct SpgState* const s = &m->s;
+	if (s->deskLeft || !(s->io[IO_UART_CTRL] & 0x40)) {
+		return;
+	}
+	unsigned const key = deskKey(m, buttons);
+	x = x * DESK_FASTEST / 32000;
+	y = y * DESK_FASTEST / 32000;
+	s->deskAgain -= s->deskAgain > 0;
+	unsigned v;
+	if (key != s->deskSent || (key && !s->deskAgain)) {
+		v = DESK_KEY ^ key;
+		s->deskSent = (uint16_t) key;
+		s->deskAgain = DESK_AGAIN;
+	} else if (x || y) {
+		v = DESK_MOVE | (unsigned) (x & 31) << 5 | (unsigned) (y & 31);
+	} else {
+		return;
+	}
+	s->deskPacket[0] = (uint8_t) (0x20 | v >> 7);
+	s->deskPacket[1] = (uint8_t) (0x80 | (v & 0x7F));
+	s->deskLeft = 2;
+	tickSet(s, SPG_TICK_KEYBOARD, DESK_HZ);
+}
+
+static void deskTicked(struct SpgState* s) {
+	s->io[IO_UART_RX] = s->deskPacket[2 - s->deskLeft];
+	s->io[IO_UART_STATUS] |= 1;
+	s->io[IO_INT_STATUS] |= (s->io[IO_UART_CTRL] & 1) ? 0x0100 : 0;
+	if (!--s->deskLeft) {
+		s->tick[SPG_TICK_KEYBOARD].period = 0;
+	}
+}
+
 // A camera (docs/notes/camera.md). The video chip compares its pictures and marks each 8x8 cell that changed, two to
 // a word; the hand moving in front of it is the touch panel's finger
 enum { V_MOTION_AT = 0x95, V_MOTION = 0x9D, MOTION_ACROSS = 40, MOTION_DOWN = 30, HAND = 3 };
@@ -1047,7 +1125,7 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0400;
 		return;
 	case IO_UART_STATUS:
-		if (m->portChip & PLUG_CHIP_REMOTE) {
+		if (m->portChip & (PLUG_CHIP_REMOTE | PLUG_CHIP_DESK)) {
 			s->io[r] &= (uint16_t) ~(v & 3);
 			s->io[IO_INT_STATUS] &= (uint16_t) ~0x0100;
 			return;
@@ -1446,6 +1524,8 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 			voiceTicked(s);
 		} else if (m->portChip & PLUG_CHIP_REMOTE) {
 			remoteTicked(s);
+		} else if (m->portChip & PLUG_CHIP_DESK) {
+			deskTicked(s);
 		} else {
 			keyboardTicked(s);
 		}
@@ -1933,6 +2013,9 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	int const y = (buttons & PLUG_UP) ? -32768 : (buttons & PLUG_DOWN) ? 32767 : stick[1];
 	if (m->portChip & PLUG_CHIP_MOUSE) {
 		mouseMoved(&m->s, stick);
+	}
+	if (m->portChip & PLUG_CHIP_DESK) {
+		deskMoved(m, buttons, stick[0], stick[1]);
 	}
 	if (m->portChip & (PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA)) {
 		touchMoved(&m->s, buttons & PLUG_A, (int const[2]) { x, y });

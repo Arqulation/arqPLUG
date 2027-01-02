@@ -226,6 +226,7 @@ enum PlugPortChip {
 	PLUG_CHIP_STRUMMED = 1 << 22, // a guitar's buttons, one at a time on the same pins
 	PLUG_CHIP_SHIFTED = 1 << 23, // two pads behind a receiver that gives their buttons one at a time on port A
 	PLUG_CHIP_BIKE = 1 << 24, // an exercise bike's handlebar and pedals on ports A and C
+	PLUG_CHIP_DESK = 1 << 25, // a cordless keyboard and its mouse, on the UART
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

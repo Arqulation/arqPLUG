@@ -103,6 +103,10 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "out of memory");
 		}
 		p->touch = p->game.set->pen || (p->game.set->portChip & (PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA));
+		if (p->game.set->portChip & PLUG_CHIP_DESK) {
+			p->keyboard = PLUG_KEYBOARD_LAPTOP;
+			p->spg->deskLayout = p->game.set->name == plugNameCrc("vtechtvsgr", 10) ? 1 : p->game.set->name == plugNameCrc("vtechtvssp", 10) ? 2 : 0;
+		}
 		// Battery-kept RAM that the set gives first contents for, as a board leaves the factory
 		struct PlugRegionData const* const nvram = &p->game.region[PLUG_R_NVRAM];
 		if (nvram->size && p->spg->ram) {
@@ -588,7 +592,7 @@ bool plugStickUsed(const struct Plug* p) {
 	if (p->spg) {
 		const struct PlugBoard* const b = &plugBoards[set->board];
 		return b->stickX || b->stickY || b->pedals || p->spg->pen ||
-			(p->spg->portChip & (PLUG_CHIP_MOUSE | PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA));
+			(p->spg->portChip & (PLUG_CHIP_MOUSE | PLUG_CHIP_TOUCH | PLUG_CHIP_CAMERA | PLUG_CHIP_DESK));
 	}
 	if (p->gpl) {
 		return gplStickUsed(p->gpl);
@@ -617,6 +621,7 @@ bool plugStickUsed(const struct Plug* p) {
 void plugRunFrame(struct Plug* p) {
 	if (p->spg) {
 		p->spg->plainSpeech = p->plainSpeech;
+		p->spg->typed = p->typed;
 		spgButtons(p->spg, p->buttons, p->stick);
 		p->soundFrames = spgRunFrame(p->spg, p->picture, p->sound, PLUG_SOUND_FRAMES);
 		p->frame++;

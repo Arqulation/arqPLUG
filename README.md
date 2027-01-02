@@ -64,6 +64,9 @@ with the television's picture small in a corner. Touch or the mouse puts the pen
 it and A presses it. The D-pad is the left pad, or the right one with L2 held, and B and Y are the red buttons.
 Where there is a card reader, hold R2 to hold a card: L and R take another and A pulls it through the reader.
 
+On the learning station with a cordless keyboard and mouse, the left stick is the mouse and A its button. The D-pad is the
+arrows, B Esc, X Help, Y the instructions, L Backspace, R the space bar, Start Enter and Select the main menu.
+
 A unit with a keyboard or keypad of its own takes the computer's keyboard. With only a controller, L3 opens one over
 the picture (On-Screen Keyboard, under Input, on by default). Each stick moves over half of it and L2 and R2 type, or
 use the D-pad and A. Y holds a key down, X deletes and Start enters. Without sticks, set Two-Thumb Typing to Buttons: the

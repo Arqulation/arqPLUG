@@ -138,6 +138,8 @@ struct Spg2xx {
 	uint8_t serialPort; // the port a serial ID chip is on plus one, 0 for none
 	uint32_t portChip;  // enum PlugPortChip flags
 	bool plainSpeech;   // the speech chip's voice without its smoothing filter
+	uint64_t typed;     // the keys typed, as Plug has them
+	uint8_t deskLayout; // the cordless keyboard's: 0 French, 1 German, 2 Spanish
 	uint16_t keyPressed; // the buttons it reports, as its two bytes
 	uint16_t held;       // the buttons held last frame
 	const struct PlugPulse* pulse; // a square-wave device, NULL for none
