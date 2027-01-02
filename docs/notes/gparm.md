@@ -81,6 +81,9 @@ the wirings in a table.
   (0x30), 2 bit 7 set once it has moved (one program wants the value 2 in the low bits), 3 and 4 how far. Most boards
   have it turned half round. Some programs only ask it when port F's pin 5 is low, which is when it has moved.
 
+`fairicam` has nine keys in a grid the program scans itself, C7 to C9 driven high in turn and D11 to D13 read, high for a
+held key, and two more low when held on C10 and D8. Its screen looks like a touch panel's but it has none.
+
 ## Not done
 
 - A real camera picture: a grey one stands in.

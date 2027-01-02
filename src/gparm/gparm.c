@@ -793,7 +793,7 @@ static uint32_t ioRead(struct GpArm* m, uint32_t a, int size) {
 			}
 			if (m->pins->chip == 5) v = gpArmTouchRead(m, a >> 5 & 7, v);
 		}
-		if (a == 0xC0000060 && m->handheld) {   // the keys, low when held: three, and on pin 12 the power key
+		if (a == 0xC0000060 && m->handheld && !(m->pins && m->pins->across[0])) {   // the keys, low when held: three, and on pin 12 the power key (without a key grid)
 			v |= 0x1700;
 			if (m->buttons & PLUG_A) v &= ~0x100u;
 			if (m->buttons & PLUG_B) v &= ~0x200u;

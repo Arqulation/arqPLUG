@@ -559,7 +559,7 @@ NO_BANK = ()
 SERIAL_IDS = {"tvsprt10": 1, "decathln": 1, "decathlna": 1, "itvphone": 2, "jouet": 2}
 
 # The boards with a key chip on port A (docs/notes/key-chip.md)
-KEY_CHIPS = {"comil", "foxsport", "inmotion", "lexifit", "wiwi18"}
+KEY_CHIPS = {"foxsport", "inmotion", "lexifit", "wiwi18"}
 
 # The MAME state classes whose boards have a sequence chip on port A (docs/notes/sequence-chip.md)
 SEQUENCE_CHIPS = {"oplayer_100in1_state", "denver_200in1_state"}
@@ -598,6 +598,16 @@ FORMATTED = {"tomycar": (7, 0, 6, 0, 0, 0, 1, 0)}
 # the buttons as above
 HIGH = (0xFFFF,) * 3
 OWN_BUTTONS = {
+	# a flying game's five buttons, from the code that reads them; which is which is a guess
+	"jak_swcl": (HIGH, {4: (0, 4), 5: (0, 14), 6: (0, 5), 7: (0, 3), 10: (0, 15)}),
+	# the 220-in-1 handhelds' directions on port C and their three buttons on port D
+	**dict.fromkeys(("beijuehh", "bornk220", "bornkidh"), ((0, 0, 0xEFFF), {0: (2, 5), 1: (2, 6), 2: (2, 7), 3: (2, 8), 4: (3, 1), 5: (3, 2), 10: (3, 3)})),
+	# a quiz's keypad, scanned by port A: the answers in its second column, the lifelines and walking away in its first
+	"comil": (HIGH, {4: (1, 0, 0, 1), 5: (1, 1, 0, 1), 6: (1, 2, 0, 1), 7: (1, 3, 0, 1), 8: (1, 0, 0, 0), 9: (1, 1, 0, 0), 10: (1, 2, 0, 0), 11: (1, 3, 0, 0)}),
+	# the sudoku units' port B, whose arrows are on a chip, and the quiz units' first handset with the two shared buttons
+	# (docs/notes/elan.md, 5.4)
+	**dict.fromkeys(("sudelan", "sudelan3"), (HIGH, {4: (1, 6), 5: (1, 7), 6: (1, 2), 7: (1, 3), 8: (1, 4), 9: (1, 5), 10: (1, 0), 11: (1, 1)})),
+	**dict.fromkeys(("pvmil8", "pvmilfin"), ((0, 0xFFFF, 0xFFFF), {4: (0, 0), 5: (0, 1), 6: (0, 2), 7: (0, 3), 10: (2, 4), 11: (2, 5)})),
 	"ban_tam2": (HIGH, {0: (2, 1), 1: (2, 0), 4: (0, 0), 5: (0, 1), 6: (0, 2), 7: (0, 4), 8: (0, 5), 9: (0, 6)}),
 	"dinothun": (HIGH, {0: (0, 4), 1: (0, 5), 2: (0, 6), 3: (0, 7), 4: (0, 1), 5: (0, 2), 6: (0, 3), 11: (0, 0)}),
 	"genitvp": (HIGH, {4: (1, 3), 5: (1, 6), 6: (1, 7), 7: (2, 10), 8: (2, 11), 9: (2, 12)}),
@@ -612,6 +622,11 @@ OWN_BUTTONS = {
 	"gcslottv": ((0x0020, 0x0001, 0), {1: (0, 1), 2: (0, 0), 3: (0, 2), 4: (0, 5), 5: (0, 7), 10: (0, 3), 11: (1, 0)}),
 	# its toys are on L and R (gpl.c's figureFrame)
 	"beambox": ((0xFFFF, 0xFFFF, 0xFEFF), {0: (0, 11), 1: (0, 12), 2: (0, 8), 3: (0, 10), 4: (0, 13)}),
+	# the capsule toy's OK button beside the dial, and the driving set's five buttons and the mat's ten pads,
+	# from the code that reads them; which is which is a guess
+	"pokegach": ((0xFFFF, 0xE0FF, 0xFFFF), {4: (1, 8)}),
+	"anpanbd": (HIGH, {2: (0, 8), 3: (0, 9), 4: (0, 10), 5: (0, 11), 10: (0, 12)}),
+	"anpanm15": ((0, 0xFFFF, 0xFFFF), {k: (0, k) for k in range(10)}),
 	"pocketmr": ((0, 0x1A00, 0), {8: (1, 11), 9: (1, 12), 11: (1, 9)}),
 	"fpsport": ((0, 0x0003, 0), {0: (4, 0), 1: (4, 1), 2: (4, 2), 3: (4, 3), 4: (4, 4), 5: (4, 7), 6: (4, 8), 7: (4, 9)}),
 	# the arrows, the mouse's button, and on the keyboard its three menu keys, the decide key and three more the games test
@@ -671,8 +686,21 @@ RADIOS = {"wrlshunt"}
 # the one that pairs a remote and the one that leaves a game
 REMOTES = {"kiugames"}
 
+# And the one whose radio is another kind (gpl.c's wave functions), with eight buttons
+WAVE_REMOTES = {"jak_umdf"}
+
+# And the ones with a receiver on port B's pin 8, which passes on a code: the code's bit for each button.
+# The two that move between the shapes, then the triangle, the square and the circle
+CODE_REMOTES = dict.fromkeys(("vbaby", "tiviboo"), {2: 10, 3: 6, 4: 5, 5: 7, 6: 8})
+
 # And the ones with a guard chip on port A: it answers pins 1 and 2 falling with pulses on pin 3
 GUARDED = {"wlsair60"}
+
+# The ones with a dial
+DIALS = {"pokegach"}
+
+# And the 220-in-1 handhelds, whose guard chips are on port C: which of gpl.c's
+GUARDS_C = {"beijuehh": 3, "bornk220": 2, "bornkidh": 2}
 
 # And the ones whose vblank handler waits for the frame-end interrupt
 FRAME_END_WAITERS = {"anpanbd", "anpanm15"}
@@ -703,6 +731,14 @@ REPLY_CHIPS = {"spg2xx_game_ordentv_state"}
 # The MAME state classes whose boards have controllers on port A and the UART
 # (docs/notes/poker-controllers.md)
 CONTROLLER_CHIPS = {"sentx6p_state"}
+
+# The input ports of units whose pads come through a receiver, one button at a time on port A, and of the one whose
+# remote is on the UART (docs/notes/remotes.md)
+SHIFTED_PADS = {"wirels60"}
+
+# And the guitar whose buttons come the same way, in another order
+STRUMMED = {"shredmjr"}
+UART_REMOTES = {"vii"}
 
 # The ones with a mouse on port A (docs/notes/keyboard.md)
 MICE = {"anpantv"}
@@ -771,6 +807,7 @@ PINS = {
 	"anpanm19": pins(a="A8", b="A9", x="A10", y="A11"), "anp2020t": pins(a="G5"),
 	"kidizmp": pins(up="A15/A8", down="A14/A8", left="A15/A10", right="A14/A10", a="A13/A8",
 		b="A12/A8", x="A12/A10", y="A14/A11", l="A12/A9", r="A13/A9", start="A13/A10", select="A15/A9"),   # (x the shutter, y effects, start the menu; A14/A9 does something unknown)
+	"fairicam": pins(up="D11/C7", down="D12/C7", left="D13/C7", right="D11/C8", a="D12/C8", b="D13/C8", x="D11/C9", y="D12/C9", l="D13/C9", start="C10", select="D8"),
 	"arcadege": pins(x="E2", y="E3", select="H5"),   # (volume and menu; the rest are on the lock chip)
 	"pdcm2": pins(up="D13", down="D10", left="D11", right="D8", b="D2", x="D7", y="D1", l="D9", r="D0", start="D6", select="D5"),   # (its own A is on B, as a press of A touches; D3 and D4 are the volume, and D12 does nothing alone)
 	"airobo": pins(up="B10", down="B11", left="B9", right="B8", a="B8", b="B9", x="B12", select="F8"),   # (right goes on and left goes back; B12 is the touch sensor on the robot and F8 the power key)
@@ -959,6 +996,10 @@ def main():
 				entry = ((entry[0][0] & ~7,) + entry[0][1:], (entry[1][0] | 7,) + entry[1][1:], tuple(buttons))
 			if name in CAMERAS:
 				entry = entry[:3] + (((0,) * 12, (0,), (0,), (0, *(1 + port * 16 + pin for port, pin in CAMERAS[name]), int(name in GUARDED))),)
+			if name in DIALS:
+				entry = entry[:3] + (((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 0, True),)
+			if name in GUARDS_C:
+				entry = entry[:3] + (((0,) * 12, (0,), (0,), (0, 0, 0, GUARDS_C[name])),)
 			if name in FORMATTED:
 				entry = entry[:3] + (((0,) * 12, (0,), (0,), (0, 0, 0, 0), FORMATTED[name]),)
 			if name in RECEIVERS:
@@ -970,7 +1011,13 @@ def main():
 				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), True))
 			if name in REMOTES:
 				entry = (entry[0], entry[1], tuple([(3, 1 << i) for i in range(7)] + [(0xFF, 0)] * 3 + [(0, 1), (0, 8)]),
-				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, True))
+				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 1))
+			if name in CODE_REMOTES:
+				entry = (entry[0], entry[1], tuple((3, 1 << CODE_REMOTES[name][i]) if i in CODE_REMOTES[name] else (0xFF, 0) for i in range(12)),
+				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 3))
+			if name in WAVE_REMOTES:
+				entry = (entry[0], entry[1], tuple([(3, 1 << i) for i in range(8)] + [(0xFF, 0)] * 4),
+				         ((0,) * 12, (0,), (0,), (0, 0, 0, 0), (0,), (0,), False, 2))
 			if entry not in port_table:
 				port_table.append(entry)
 			if own:
@@ -1022,6 +1069,8 @@ def main():
 					flags += ("PLUG_BOARD_PORTA_BANK",)
 					# The menu copies a game to RAM whole and sets chip select 1 to 8M words, which the biggest one needs
 					ram_words = 0x800000
+				if cls == "beijuehh_game_state":   # (MAME's lead)
+					flags += ("PLUG_BOARD_PORTBD_BANK",)
 				if name in FRAME_END_WAITERS:
 					flags += ("PLUG_BOARD_FRAME_END",)
 				eeprom, sda, scl = GPL_EEPROMS.get(name, (0, 32, 1))
@@ -1045,7 +1094,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), MOVED.get(name, (family_of(path),))[0], crc(OWN_MACHINES.get(name, machine)), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES) | 524288 * (name in LENSES_BESIDE) | 1048576 * (name in SPEECH_CHIPS),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES) | 524288 * (name in LENSES_BESIDE) | 8388608 * (ports in SHIFTED_PADS) | 1048576 * (name in SPEECH_CHIPS) | 2097152 * (ports in UART_REMOTES) | 4194304 * (name in STRUMMED),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
 				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
 				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0,
@@ -1144,7 +1193,7 @@ def main():
 	for idle, driven, buttons, *matrix in port_table:
 		out("\t{{0x%04x, 0x%04x, 0x%04x}, {0x%04x, 0x%04x, 0x%04x}, {%s}, {%s}%s}," % (idle + driven + (
 			", ".join("%d" % b[0] for b in buttons), ", ".join("0x%04x" % b[1] for b in buttons),
-			"".join(", {%s}" % ", ".join("%d" % v for v in part) for part in (matrix[0][:3] if matrix else ((0,),) * 3)) + ", " + ("true, " if matrix and matrix[0][3][0] else "false, ") + "{%d, %d}, " % (matrix[0][3][1:3] if matrix else (0, 0)) + ("true, " if matrix and matrix[0][3][3] else "false, ") + "{%s}" % ", ".join("%d" % v for v in (matrix[0][5] if matrix and len(matrix[0]) > 5 else (0,))) + "".join(", true" if matrix and len(matrix[0]) > at and matrix[0][at] else ", false" for at in (6, 7)) + ", {%s}" % ", ".join("%d" % v for v in (matrix[0][4] if matrix and len(matrix[0]) > 4 else (0,))))))
+			"".join(", {%s}" % ", ".join("%d" % v for v in part) for part in (matrix[0][:3] if matrix else ((0,),) * 3)) + ", " + ("true, " if matrix and matrix[0][3][0] else "false, ") + "{%d, %d}, " % (matrix[0][3][1:3] if matrix else (0, 0)) + "%d, " % (matrix[0][3][3] if matrix else 0) + "{%s}" % ", ".join("%d" % v for v in (matrix[0][5] if matrix and len(matrix[0]) > 5 else (0,))) + (", true" if matrix and len(matrix[0]) > 6 and matrix[0][6] else ", false") + ", %d" % (matrix[0][7] if matrix and len(matrix[0]) > 7 else 0) + ", {%s}" % ", ".join("%d" % v for v in (matrix[0][4] if matrix and len(matrix[0]) > 4 else (0,))) + (", true" if matrix and len(matrix[0]) > 8 else ""))))
 	out("};")
 	out()
 	out("const struct PlugBoard plugBoards[] = {")

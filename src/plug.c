@@ -309,7 +309,9 @@ bool plugLoad(struct Plug* p, const char* path) {
 			return loadFail(p, "the set has no program ROM");
 		}
 		p->trk = malloc(sizeof *p->trk);
-		if (!p->trk || !trkInit(p->trk, rom->data, rom->size, p->game.set->ports)) {
+		// (MAME gives one set another's ports)
+		uint32_t const own = plugNameCrc("senspid", 7), ports = p->game.set->name == own ? own : p->game.set->ports;
+		if (!p->trk || !trkInit(p->trk, rom->data, rom->size, ports)) {
 			free(p->trk);
 			p->trk = NULL;
 			return loadFail(p, "out of memory");

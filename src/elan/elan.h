@@ -20,6 +20,9 @@ enum { ELAN_WIDTH = 256, ELAN_HEIGHT = 224, ELAN_LINES = 256, ELAN_SOUND_RATE = 
 
 enum ElanChip { ELAN_EU3A05, ELAN_EU3A13, ELAN_EU3A14, ELAN_EP3A19A };
 
+// How a unit's buttons reach it: on the ports, or as messages
+enum ElanController { ELAN_PAD, ELAN_GLOVES, ELAN_HANDSET, ELAN_LOCK };
+
 struct ElanChannel {
 	uint32_t pos;     // in nibbles
 	int16_t signal;   // the ADPCM decoder's
@@ -61,8 +64,9 @@ struct Elan {
 	uint8_t extRamAt;         // bit 0 RAM at 0x400000, bit 1 at 0x800000
 	uint16_t tileRamBase;     // the EU3A14's tilemap RAM past 0x200
 	uint8_t spriteListDefault;
-	uint8_t portCMirror;      // a board whose port C reads back what was written, with these bits set
-	uint8_t randomBits[3];    // a port's bits that read noise
+	bool lockPad;             // the lock chip has the first player's buttons
+	enum ElanController controller;
+	bool bothTimers;          // a program that uses timer levels 0 and 1
 	double clock, fps;
 	uint16_t buttons;
 	bool gun;                 // a light gun, aimed by the stick

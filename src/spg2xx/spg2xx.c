@@ -15,7 +15,7 @@ enum {
 	IO_TIMER_B_CTRL = 0x17, IO_TIMER_B_ON = 0x18, IO_TIMER_B_CLEAR = 0x19, IO_TIMER_B_COUNT = 0x1B, IO_LINE = 0x1C,
 	IO_INT_ENABLE = 0x21, IO_INT_STATUS = 0x22, IO_EXT_MEMORY = 0x23, IO_ADC_CTRL = 0x25, IO_ADC_PAD = 0x26,
 	IO_ADC_DATA = 0x27, IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
-	IO_DS = 0x2F, IO_UART_STATUS = 0x31, IO_UART_TX = 0x35, IO_UART_RX = 0x36, IO_SPI_CTRL = 0x40, IO_SPI_TX_STATUS = 0x41,
+	IO_DS = 0x2F, IO_UART_CTRL = 0x30, IO_UART_STATUS = 0x31, IO_UART_BAUD = 0x33, IO_UART_TX = 0x35, IO_UART_RX = 0x36, IO_SPI_CTRL = 0x40, IO_SPI_TX_STATUS = 0x41,
 	IO_SPI_TX = 0x42, IO_SPI_RX_STATUS = 0x43, IO_SPI_RX = 0x44, IO_SPI_MISC = 0x45, IO_SIO_SETUP = 0x50,
 	IO_SIO_STATUS = 0x51, IO_SIO_CONTROL = 0x52, IO_SIO_DATA = 0x54,
 	// Video registers (0x2800 on)
@@ -104,6 +104,37 @@ static bool drivenLow(const struct SpgState* s, unsigned pin) {
 }
 
 static bool speechWave(const struct SpgState* s);
+// Two pads' receiver (docs/notes/remotes.md): port A pins 8 and 9 both high rest it, each time pin 9 then rises or
+// pin 8 falls is the next button's turn, and with pin 9 low that button pulls its pad's line low. It uses the key
+// chip's fields: the two pins as last seen, and whose turn it is
+#define shiftedPins keyQuery
+// The guitar's (shredmjr): pin 8 rising is the first button's turn, and pin 9 rising the next one's.
+#define shiftedTurn keyEdges
+
+static void shiftedWritten(const struct Spg2xx* m, struct SpgState* s) {
+	uint8_t const pins = (uint8_t) ((s->io[2] ^ (s->io[3] & ~s->io[4])) >> 8 & 3);
+	if (pins == s->shiftedPins) {
+		return;
+	}
+	uint8_t const risen = pins & ~s->shiftedPins;
+	s->shiftedPins = pins;
+	if (m->portChip & PLUG_CHIP_STRUMMED) {
+		s->shiftedTurn = (uint8_t) (risen & 1 ? 0 : s->shiftedTurn + (risen >> 1));
+	} else if (pins == 3) {
+		s->shiftedTurn = 0xFF;
+	} else if (pins == 2) {
+		s->shiftedTurn++;
+	}
+}
+
+static bool shiftedDown(const struct Spg2xx* m) {
+	static uint16_t const order[8] = { PLUG_A, PLUG_B, PLUG_SELECT, PLUG_START, PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT };
+	static uint16_t const guitar[8] = { PLUG_DOWN, PLUG_UP, PLUG_R, PLUG_X, PLUG_Y, PLUG_B, PLUG_A, PLUG_L };
+	if (m->portChip & PLUG_CHIP_STRUMMED) {
+		return m->s.shiftedTurn < 8 && (m->held & guitar[m->s.shiftedTurn]);
+	}
+	return m->s.shiftedPins < 2 && m->s.shiftedTurn < 8 && (m->held & order[m->s.shiftedTurn]);
+}
 
 static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
@@ -157,6 +188,9 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 			line = false;
 		}
 		in = (uint16_t) ((in & ~1u) | line);
+	}
+	if ((m->portChip & (PLUG_CHIP_SHIFTED | PLUG_CHIP_STRUMMED)) && port == 0) {
+		in = (uint16_t) ((in | 0x1C00) & ~(shiftedDown(m) ? 0x0400u : 0u));
 	}
 	if ((m->portChip & PLUG_CHIP_CONTROLLERS) && port == 1) {
 		in = (uint16_t) ((in & ~0x3Fu) | 1);
@@ -646,6 +680,53 @@ static void voiceHeard(struct SpgState* s, uint16_t pressed) {
 	}
 }
 
+// A remote's receiver, on the UART (docs/notes/remotes.md), whose FIFO interrupts once a packet's eight bytes are in.
+// It uses the keyboard's fields and tick: the packet's buttons, tilt across and down, and the tilts' upper bits, and
+// how many bytes are still to be read, REMOTE_COMING while they're on their way
+enum { REMOTE_BYTES = 8, REMOTE_COMING = 0xFF };
+#define remotePacket keyboardQueue
+#define remoteLeft keyboardWaiting
+
+static void remoteStarted(struct SpgState* s, uint16_t buttons, int x, int y) {
+	static uint16_t const order[8] = { PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT, PLUG_A, PLUG_B, PLUG_X, PLUG_Y };
+	if (s->remoteLeft || !(s->io[IO_UART_CTRL] & 0x40)) {
+		return;
+	}
+	s->remotePacket[0] = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		s->remotePacket[0] |= (uint8_t) ((buttons & order[i]) ? 1u << i : 0);
+	}
+	x /= 64;
+	y /= 64;
+	s->remotePacket[1] = (uint8_t) x;
+	s->remotePacket[2] = (uint8_t) y;
+	s->remotePacket[3] = (uint8_t) ((y >> 8 & 3) << 2 | (x >> 8 & 3));
+	s->remoteLeft = REMOTE_COMING;
+	unsigned const scale = (s->io[IO_UART_BAUD + 1] & 0xFFu) << 8 | (s->io[IO_UART_BAUD] & 0xFFu);
+	tickSet(s, SPG_TICK_KEYBOARD, CLOCK / (16 * (0x10000 - scale)) / (10 * REMOTE_BYTES) + 1);
+}
+
+static void remoteTicked(struct SpgState* s) {
+	s->tick[SPG_TICK_KEYBOARD].period = 0;
+	s->remoteLeft = REMOTE_BYTES;
+	s->io[IO_UART_STATUS] |= 0x81;
+	s->io[IO_INT_STATUS] |= (s->io[IO_UART_CTRL] & 1) ? 0x0100 : 0;
+}
+
+static uint8_t remoteByte(struct SpgState* s) {
+	if (!s->remoteLeft || s->remoteLeft == REMOTE_COMING) {
+		return 0;
+	}
+	uint8_t const packet[REMOTE_BYTES] = {
+		s->remotePacket[0], s->remotePacket[1], s->remotePacket[2], 0, 0, s->remotePacket[3], 0xFF, 0
+	};
+	uint8_t const v = packet[REMOTE_BYTES - s->remoteLeft];
+	if (!--s->remoteLeft) {
+		s->io[IO_UART_STATUS] &= (uint16_t) ~0x81;
+	}
+	return v;
+}
+
 // A camera (docs/notes/camera.md). The video chip compares its pictures and marks each 8x8 cell that changed, two to
 // a word; the hand moving in front of it is the touch panel's finger
 enum { V_MOTION_AT = 0x95, V_MOTION = 0x9D, MOTION_ACROSS = 40, MOTION_DOWN = 30, HAND = 3 };
@@ -738,6 +819,9 @@ static void portWritten(struct Spg2xx* m, unsigned port) {
 	if ((m->portChip & PLUG_CHIP_KEY) && port == 0) {
 		keyWritten(m);
 	}
+	if ((m->portChip & (PLUG_CHIP_SHIFTED | PLUG_CHIP_STRUMMED)) && port == 0) {
+		shiftedWritten(m, &m->s);
+	}
 	if ((m->portChip & PLUG_CHIP_CHECK) && port == 1) {
 		checkWritten(&m->s);
 	}
@@ -810,6 +894,9 @@ static uint16_t ioRead(struct Spg2xx* m, unsigned r) {
 	case IO_UART_STATUS:
 		return (m->portChip & PLUG_CHIP_CONTROLLERS) ? (uint16_t) (s->io[r] | 0x40) : s->io[r];
 	case IO_UART_RX:
+		if (m->portChip & PLUG_CHIP_REMOTE) {
+			return remoteByte(s);
+		}
 		if (!(m->portChip & PLUG_CHIP_CONTROLLERS)) {
 			return s->io[r];
 		}
@@ -945,6 +1032,11 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		s->io[IO_INT_STATUS] &= (uint16_t) ~0x0400;
 		return;
 	case IO_UART_STATUS:
+		if (m->portChip & PLUG_CHIP_REMOTE) {
+			s->io[r] &= (uint16_t) ~(v & 3);
+			s->io[IO_INT_STATUS] &= (uint16_t) ~0x0100;
+			return;
+		}
 		if (m->portChip & PLUG_CHIP_VOICE) {
 			s->io[r] &= (uint16_t) ~(v & 3);
 			return;
@@ -954,6 +1046,10 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		// The UART sends at once; only the controllers and the voice chip listen
 		if (m->portChip & PLUG_CHIP_VOICE) {
 			voiceTook(s, (uint8_t) v);
+			return;
+		}
+		if (m->portChip & PLUG_CHIP_REMOTE) {
+			s->io[IO_UART_STATUS] |= 2;  // the remote is sent an answer, which each byte's end is waited for
 			return;
 		}
 		if (m->portChip & PLUG_CHIP_CONTROLLERS) {
@@ -1332,6 +1428,8 @@ static void ticked(struct Spg2xx* m, unsigned which) {
 			mouseTicked(s);
 		} else if (m->portChip & PLUG_CHIP_VOICE) {
 			voiceTicked(s);
+		} else if (m->portChip & PLUG_CHIP_REMOTE) {
+			remoteTicked(s);
 		} else {
 			keyboardTicked(s);
 		}
@@ -1761,7 +1859,7 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	for (unsigned i = 0; i < 8; i++) {
 		m->keyPressed |= (uint16_t) ((buttons & keyButtons[i]) ? 1u << i : 0);
 	}
-	for (unsigned i = 0; i < 12; i++) {
+	for (unsigned i = 0; i < 12 && !(m->portChip & (PLUG_CHIP_SHIFTED | PLUG_CHIP_STRUMMED | PLUG_CHIP_REMOTE)); i++) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3 && !m->ports->row[i]) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
 		}
@@ -1769,6 +1867,9 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	if (m->portChip & PLUG_CHIP_SPEECH) {
 		m->pins[0] ^= wheelTurned(&m->s, buttons);
 		m->pins[2] ^= switchSlid(&m->s, buttons);
+	}
+	if (m->portChip & PLUG_CHIP_REMOTE) {
+		remoteStarted(&m->s, buttons, stick[0], stick[1]);
 	}
 	// The D-pad, held, pushes the stick all the way over
 	int const x = (buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0];

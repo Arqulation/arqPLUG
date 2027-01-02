@@ -66,6 +66,14 @@ struct GplState {
 	uint8_t airReg[32], airAddress[5], airPaired[5], airSent[32], airCmd, airN; // and the address the remote was given
 	bool airOut, airIn, airEnabled;
 	uint64_t airAt;
+	// The other kind of radio, which has the packets, the command and the times above too: its registers, how much
+	// of the answer is read, and its packet line
+	uint16_t waveReg[64];
+	uint8_t waveAt;
+	bool waveLine;
+	uint64_t codeAt;   // when a receiver's code began, and the code and frames since
+	uint16_t code;
+	uint8_t codeFrames;
 	struct I2cMem camera; // the registers of a camera on the sensor port
 	struct I2cMem dayClock, motion; // and of the clock chip and motion sensor that share one handheld's camera bus
 	uint8_t dayFrames;    // frames into its clock's second
@@ -110,6 +118,7 @@ struct Gpl {
 	const struct PlugPorts* ports;
 	const uint16_t* rom;
 	uint32_t romWords;
+	uint32_t romBank; // where the bank the board's pins pick starts
 	uint32_t romMask; // the ROM's words (to a power of two) less one
 	uint16_t const* cart;       // a cartridge's words, on chip select 2; NULL without one
 	uint32_t cartMask;

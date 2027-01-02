@@ -789,16 +789,27 @@ active high. Unused bits read 1 (MAME also defines many "Unknown" DIP bits that 
 
 ### 5.4 Serial and odd inputs (from MAME comments)
 
-* **buzztime**: MAME's port A read returns random data (the "I/O lives in here" port), and
-  port B writes are logged. A comment in MAME (with base ROM addresses) gives the handset
-  protocol: set $5043 bit 0 high; then 8 times: wait for $5041 bit 0 to go high, read $5041
-  bit 1 (MSB first, byte laid out aaabbbcc); then set $5043 bit 0 low. The comment also lists
-  RAM variables (cursor $300-$303, command $3E5, watchdog $3E6, active player $3E9, player data
-  $44x-$4Fx) and routine addresses (WaitForVBI $EBAA, WaitForTimer $EC24, and so on).
-* **pvwwcas**: port C read returns the last value written to port C, with bit 2 forced to 1.
-  The game toggles bits 0 and 1 as if clocking serial data.
-* **tsbuzz family**: IN1 bit 2 reads a random bit (motion peripherals, protocol unknown). Bit 0
-  = start/pause (held at boot for test mode). Bit 1 = button (skips levels).
+* **buzztime**'s handset: the console raises $5043 bit 0, and the handset sends a byte on port A, bit 0 its clock and
+  bit 1 the data, a bit at each change of the clock, the top one first and the clock's first change a rise. The byte
+  is `aaabbbcc`: the player, the button (0-4 the answers, 5 and 6 two that step, 7 enter) and 2. The clock's speed isn't
+  known; each level is held for 1 ms here. Only the first player's is connected.
+* **The lock chip** (pvwwcas, sudelan, sudelan3, pvmil8, pvmilfin) is on port C: bit 0 its clock, 1 data to it, 2 data
+  from it, 3 low resets it. The console sends 16 bits and takes 16 in, both low bit first, the chip's on a falling
+  clock. The answer's top six bits are the top six of `(low + $49) ^ high` of the word sent *before*, and a wrong one
+  stops the program in an endless loop, which MAME's three ROM patches skip. The low ten are buttons, high when down:
+  up, down, left and right from bit 0, and on pvwwcas three more at 5 to 7. On the two quiz units they are the third
+  and fourth players' answers, which aren't connected; the first two players' are on port A, high when down, and the
+  two buttons all share on port C bits 4 and 5. The sudoku units have eight more on port B, of which 6 selects. Port
+  C's outputs have to read back as written.
+* **tsbuzz family**: the gloves and toys send messages on IN1 bit 2, 20 bits: $FD, a byte, and the sum of its two
+  halves. The line changes at each bit's end and in a 1's middle too; a 1 is two waits of 1 to 3 of the 2048 Hz
+  timer's ticks and a 0 one of 4 to 9. Ours are 2 and 6, after four more 1s to settle the reader. On spidtt, teentit
+  and batvgc both halves are the same number: 8 both hands, 9 neither, A and B one hand, and 4 to 7 the same for the
+  second player. tsbuzz takes 8 to B then 0 to 8, and only the equal pairs are sent here. The consoles also send such
+  messages back, on port A bits 0 and 1, which nothing listens to. Bit 0 = start/pause (held at boot for test
+  mode). Bit 1 = button (skips levels).
+* **vjstarzd** reads its mat, and plays its music, in timer level 1's interrupt, and uses level 0 as well, so it gets
+  both, half a period apart. Its level 12 sends bytes to a music chip on port C, which isn't here.
 * **rad_gtg** trackball: the direction bits are IN2 bit 3 (Y) and bit 5 (X). The pulses come
   as levels 12/13 on scanlines 20/40 in the "adc" config.
 * **rad_tetr**: player 2 is not read directly (serial or ADC, unknown).
@@ -826,7 +837,7 @@ options screen sets from a shot at (128, 104). Port B bit 1 is the safety. A sho
 | elan_eu3a05_pal_4mb | 4mb | EU3A05 | 4 MB | **PAL** ($500B reads $00), 50 Hz | |
 | elan_rad_sinv | 4mb | EU3A05 | 1 MB mirrored, **plus 64 KB RAM at ext:$400000-$40FFFF** (only ever cleared) **and 64 KB RAM at ext:$800000-$80FFFF** ("pixram": the line-drawing game points the **tile gfx base** here to get a bitmap layer). The RAM ranges win over the mirror. | NTSC | |
 | elan_buzztime | 4mb | EU3A05 | 2 MB ROM at ext:$000000, mirrored once at $200000 (so to $3FFFFF), **64 KB RAM at ext:$800000-$80FFFF**. Higher addresses are open. | NTSC | **alt timer** (level 1). Port A read is random, port B write is logged. A 2 MB cartridge, if present, **replaces** the whole 2 MB ROM image. With no cartridge the 2 MB "bios" ROM is used. Only 2 MB carts are accepted. |
-| pvwwcas | 4mb | EU3A05 | 2 MB, mirrored every 2 MB | **PAL**, 50 Hz | port C read = last written \| $04 |
+| pvwwcas | 4mb | EU3A05 | 2 MB, mirrored every 2 MB | **PAL**, 50 Hz | the lock chip on port C (5.4) |
 
 **EU3A13 (in elan_eu3a05):**
 
@@ -928,15 +939,15 @@ Status abbreviations: NW = MACHINE_NOT_WORKING, IG = IMPERFECT_GRAPHICS, IS = IM
   start, 6 unused, 7 select. IN1: 0-4 P2 pad buttons 1-5.
 * **airblsjs** IN2: 0 up, 1 down, 2 left, 3 right, 4 pause, 5 start, 6 trigger, 7 missile.
   IN0, IN1 unused.
-* **sudoku** (buzztime, pvwwcas, sudelan3, sudelan, pvmil8, pvmilfin): IN0-IN2 are all 8
-  unknown DIP-style bits, default 1 (MAME does not know these controls).
+* **sudoku** (buzztime, pvwwcas, sudelan3, sudelan, pvmil8, pvmilfin): MAME does not
+  know these controls; 5.4 has what they are.
 * **sudoku2p** IN0 (P1) / IN1 (P2): 0-3 buttons 1-4, 4 up, 5 down, 6 left, 7 right.
 * **rad_ftet** IN0 (P1) / IN2 (P2): 0 left, 1 right, 2 up, 3 down, 4 B1, 5 B2, 6 pause (B4),
   7 hold (B3). IN1 unused.
 * **carlecfg** IN1: 0 start/pause, 1 select, 2 B1, 3 B2, 4 left, 5 right, 6 up (guess), 7
   down (guess).
 * **eu3a14** base: all unknown.
-* **tsbuzz**: IN1 0 start (test-mode hold), 1 B1, 2 random "custom" bit.
+* **tsbuzz**: IN1 0 start (test-mode hold), 1 B1, 2 the gloves' messages (5.4).
 * **rad_gtg** IN0: 0 left, 1 right, 2 start, 3 B1 (back/backspin), 4-5 unknown, 6 up, 7 down.
   IN1 unknown. IN2: 3 "track Y" direction, 5 "track X" direction.
 * **rad_rsg** IN0: 0 right, 1 left, 2 B1, 3 up, 4 down. Rest unknown. Test mode: MAME notes the
@@ -956,9 +967,7 @@ All offsets are into the ROM image as loaded.
 
 | Init | Change | CPU view |
 |---|---|---|
-| init_sudelan3 | ROM $000FCC, $000FCD, $000FCE set to $EA (three NOPs) | EU3A13 fixed window = ext:$000000, so **$EFCC-$EFCE** (also bank 0 at $6FCC). Removes a 3-byte jump into an endless loop. MAME asks whether the game believes it was soft-powered-off. |
-| init_sudelan | ROM $000D0F-$000D11 set to $EA | **$ED0F-$ED11**. Same reason. |
-| init_pvwwcas | ROM $1F8D92-$1F8D94 set to $EA | EU3A05 with 2 MB mirror: ext:$3F8D92 is ROM $1F8D92, so **$ED92-$ED94** in the fixed window. Same, or an I/O failure. |
+| init_sudelan3, init_sudelan, init_pvwwcas | three NOPs each, over the jump to itself a wrong answer from the lock chip leads to | Not done here: the chip answers (5.4). |
 | init_tvbg (all tvbg sets) | **Every ROM byte** has its bits permuted (a data-line swap). MAME is unsure whether it is inside the chip or on the board. | Decoded byte bit 7 = raw bit 6, bit 6 = raw 5, bit 5 = raw 7, bit 4 = raw 0, bit 3 = raw 2, bit 2 = raw 3, bit 1 = raw 1, bit 0 = raw 4. Do it once at load; ROM bytes are only read in decoded form. |
 
 buzztime machine_start: copies the 2 MB cartridge (or, with no cart, the 2 MB bios) over the
@@ -1050,9 +1059,8 @@ Sound
 
 Per set
 
-31. ROM patches in sudelan3, sudelan and pvwwcas skip endless loops whose cause is unknown
-    (soft-off detection or I/O).
-32. tsbuzz-family motion inputs and buzztime port A return random data. rad_tetr player 2 is
+31. ROM patches in sudelan3, sudelan and pvwwcas skip the lock chip's check (5.4).
+32. tsbuzz-family motion inputs and buzztime port A return random data in MAME (5.4). rad_tetr player 2 is
     not emulated. bratzra's dump may be missing the game code. airblsjs is BAD_DUMP.
 33. MAME lists these as behaviours of the real hardware, not emulation bugs: rad_sinv's UFO
     wraps at the screen edges; enemies in one game draw over the score panel; one score-table

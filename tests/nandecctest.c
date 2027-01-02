@@ -45,10 +45,19 @@ int main(void) {
 		 "44be164cf56a8097872e04f482a516efa322cd1c44be164cf56a8097872e04f482a516efa322cd1c"
 		 "44be164cf56a8097872e04f482a516efa322cd1c44be164cf56a8097872e04f4",
 		 12, 8, 516, 0, 20, 4},
+		// (the first's code over a page of 4096: that sample's last chunk after more zeros, and seven of zeros)
+		{"000000000000000000000000ffff66ffffffffffffffffff8d572f0367c3601bb3c571b6f2"
+		 "4e8c9d522d6c7ccbc3121419374e8c9d522d6c7ccbc3121419374e8c9d522d6c7ccbc3121419374e8c9d522d6c7ccbc312141937"
+		 "4e8c9d522d6c7ccbc3121419374e8c9d522d6c7ccbc3121419374e8c9d522d6c7ccbc312141937",
+		 8, 8, 515, 0, 13},
 	};
 	int failures = 0;
 	uint32_t seed = 1;
 	for (unsigned k = 0; k < NAND_ECC_KINDS; k++) {
+		if (!kinds[k].spare) {
+			printf("code %u: no sample\n", k);
+			return 1;
+		}
 		memset(good, 0, sizeof good);
 		nandEccInit(&ecc, (enum NandEccKind) k);
 		unsigned const data = nandEccPage(&ecc);

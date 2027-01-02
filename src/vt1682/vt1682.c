@@ -490,7 +490,7 @@ static uint8_t regRead(struct Vt1682* m, uint16_t a) {
 		if (m->link) {
 			return unitKeysRead(m, 8, 3);
 		}
-		if (m->inputs == IN_SERIAL) {
+		if (m->inputs == IN_SERIAL || m->inputs == IN_MUX) { // (one of the boards has both)
 			uint8_t const pos = m->s.serialPos;
 			uint8_t const p1 = pos < 8 ? m->s.serialLatch[0] >> pos & 1 : 1;
 			uint8_t const p2 = pos < 8 ? m->s.serialLatch[1] >> pos & 1 : 1;
@@ -576,7 +576,7 @@ static void regWrite(struct Vt1682* m, uint16_t a, uint8_t v) {
 		aluWrite(m->s.alu[0], r - 0x30, v);
 		break;
 	case 0x49:
-		if (m->inputs == IN_SERIAL && (old & 1) && !(v & 1)) {
+		if ((m->inputs == IN_SERIAL || m->inputs == IN_MUX) && (old & 1) && !(v & 1)) {
 			m->s.serialPos = 0;
 			uint8_t const p1 = layoutRead(layouts[7].bit, m->buttons);
 			m->s.serialLatch[0] = p1;

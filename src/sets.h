@@ -101,6 +101,7 @@ enum {
 	PLUG_BOARD_PORTD_BANK = 1 << 10, // GPL16250: port D's top six bits bank the ROM in 256K words, in a 1M window
 	PLUG_BOARD_LCD_160 = 1 << 11,    // GPL16250: a 160x128 screen, the picture's top left
 	PLUG_BOARD_PORTA_BANK = 1 << 14, // GPL16250: port A's top three bits bank the ROM in 8M words
+	PLUG_BOARD_PORTBD_BANK = 1 << 16, // GPL16250: port D's top two bits and B's 5 and 7 bank the ROM in 4M words
 	PLUG_BOARD_FRAME_END = 1 << 13,  // GPL16250: its vblank handler waits for the frame-end interrupt
 	PLUG_BOARD_SPI = 1 << 12,        // GPL16250: the program is in SPI flash, RAM as on a NAND board
 };
@@ -139,7 +140,7 @@ struct PlugBoard {
 	uint16_t sprites;
 	uint8_t bankLines;
 	struct PlugBankLine bank[12];
-	uint16_t flags;
+	uint32_t flags;
 };
 
 // A set's input ports, as MAME describes them: what P1, P2 and P3 read with nothing pressed, the bits
@@ -157,11 +158,15 @@ struct PlugPorts {
 	uint8_t across[8], down[8];
 	bool tilt; // an accelerometer on port B, tilted by the stick
 	uint8_t camera[2]; // the data and clock pins of a camera on the sensor port, numbered the same way
-	bool guard; // a chip on port A that answers pins 1 and 2 falling with pulses on pin 3
+	uint8_t guard; // which of gpl.c's guard chips it has, 0 for none
 	uint8_t unit[2]; // the data and clock pins, on port A, of a remote's receiver with the console's clock in it
 	bool radio; // a gun's wireless chip on port A's pins 8 to 11, and a reply chip on its pins 3 to 5 and 7
-	bool remote; // a remote's radio on the SPI controller: port A's pin 2 selects it, 1 enables it, D12 is its interrupt
+	// A remote's radio on the SPI controller. 1: port A's pin 2 selects it, 1 enables it, D12 is its interrupt.
+	// 2: port B's pin 11 selects it and pin 8 is up once a packet is sent or received.
+	// 3: no radio on the controller but a receiver on port B's pin 8, which passes on a code for what's held
+	uint8_t remote;
 	uint8_t formatted[8]; // how a new save EEPROM starts, the rest of it 0; all 0 for a blank one, which is all 0xFF
+	bool dial; // a dial on L and R that closes contacts on port B's pins 12, 10 and 11 in turn as it goes forwards
 };
 
 struct PlugRegionData {
@@ -216,6 +221,9 @@ enum PlugPortChip {
 	PLUG_CHIP_LENS = 1 << 18, // GeneralPlus ARM: a camera on the settings chip's bus
 	PLUG_CHIP_LENS_BESIDE = 1 << 19, // GeneralPlus ARM: a camera on two lines of its own
 	PLUG_CHIP_SPEECH = 1 << 20, // a speech decoder on the serial interface and port C
+	PLUG_CHIP_REMOTE = 1 << 21, // a remote whose buttons and tilt come over the UART
+	PLUG_CHIP_STRUMMED = 1 << 22, // a guitar's buttons, one at a time on the same pins
+	PLUG_CHIP_SHIFTED = 1 << 23, // two pads behind a receiver that gives their buttons one at a time on port A
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

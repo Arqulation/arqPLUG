@@ -104,6 +104,150 @@ static uint8_t gunRead(const struct Elan* m, unsigned axis) {
 	return (uint8_t) (v > 255 ? 255 : v);
 }
 
+// ---- Controllers that send messages (docs/notes/elan.md, 5.4) ----
+
+// What one is sending, in system registers the chips don't have: its buttons already down, its bits, top first, how many
+// are left, the ticks to the next change, and the flags below
+#define sendHeld(s) ((s)->sys[0x18])
+#define sendBits(s) (&(s)->sys[0x19])
+#define sendLeft(s) ((s)->sys[0x1C])
+#define sendWait(s) ((s)->sys[0x1D])
+#define sendFlags(s) ((s)->sys[0x1E])
+// Whether the second timer's tick, halfway between the first's, is still to come
+#define secondTimer(s) ((s)->sys[0x1F])
+enum { SEND_LINE = 1, SEND_HALF = 2, SEND_ASKED = 4 };
+enum { GLOVE_SHORT = 2, GLOVE_LONG = 6, HANDSET_HELD = 2 };
+
+static void sendStart(struct ElanState* s, uint32_t bits, unsigned count) {
+	bits <<= 24 - count;
+	for (unsigned i = 0; i < 3; i++) {
+		sendBits(s)[i] = (uint8_t) (bits >> (16 - 8 * i));
+	}
+	sendLeft(s) = (uint8_t) count;
+	sendWait(s) = 0;
+	sendFlags(s) &= (uint8_t) ~SEND_HALF;
+}
+
+static bool sendBit(const struct ElanState* s) {
+	return sendBits(s)[0] & 0x80;
+}
+
+static void sendNext(struct ElanState* s) {
+	uint32_t const bits = ((uint32_t) sendBits(s)[0] << 16 | (uint32_t) sendBits(s)[1] << 8 | sendBits(s)[2]) << 1;
+	for (unsigned i = 0; i < 3; i++) {
+		sendBits(s)[i] = (uint8_t) (bits >> (16 - 8 * i));
+	}
+	sendLeft(s)--;
+}
+
+// The gloves' wire changes level at each bit's end, and in a 1's middle too, which takes two short waits to a 0's long
+static void glovesTicked(struct ElanState* s) {
+	if (sendWait(s) && --sendWait(s)) {
+		return;
+	}
+	if (!sendWait(s) && !(sendFlags(s) & SEND_ASKED)) {
+		return;
+	}
+	sendFlags(s) ^= SEND_LINE;
+	if (!sendLeft(s)) {
+		sendFlags(s) &= (uint8_t) ~SEND_ASKED;
+	} else if (!sendBit(s)) {
+		sendWait(s) = GLOVE_LONG;
+		sendNext(s);
+	} else {
+		sendWait(s) = GLOVE_SHORT;
+		if (sendFlags(s) & SEND_HALF) {
+			sendNext(s);
+		}
+		sendFlags(s) ^= SEND_HALF;
+	}
+}
+
+// A handset sends its byte while the console holds port B's line 0 up: a bit at each change of its clock
+static void handsetTicked(struct ElanState* s) {
+	if (!sendLeft(s) || !(s->gpioOut[1] & 1)) {
+		return;
+	}
+	if (!(sendFlags(s) & SEND_ASKED)) {
+		sendFlags(s) |= SEND_ASKED;
+		sendWait(s) = HANDSET_HELD;
+	} else if (!--sendWait(s)) {
+		sendWait(s) = HANDSET_HELD;
+		sendNext(s);
+		if (!sendLeft(s)) {
+			sendFlags(s) &= (uint8_t) ~SEND_ASKED;
+		}
+	}
+}
+
+static uint8_t handsetLines(const struct ElanState* s) {
+	bool const sending = sendLeft(s) && (sendFlags(s) & SEND_ASKED);
+	return (uint8_t) (sending ? (sendLeft(s) & 1 ? 0 : 1) | (sendBit(s) ? 2 : 0) : 0);
+}
+
+// A chip on port C that reads the pad and proves itself (docs/notes/elan.md, 5.4). The console clocks a word out to it
+// and its answer in, low bit first: the top six bits come from the word before, the low ten are buttons. What it
+// keeps: that word, the one coming in, how many bits of it there are, and the clock's level
+#define lockBefore(s) (&(s)->sys[0x19])
+#define lockWord(s) (&(s)->sys[0x1B])
+#define lockBits(s) ((s)->sys[0x1D])
+#define lockClock(s) ((s)->sys[0x1E])
+
+static void lockWritten(struct ElanState* s) {
+	uint8_t const out = s->gpioOut[2];
+	bool const clock = out & 1, fell = lockClock(s) && !clock;
+	lockClock(s) = clock;
+	if (!(out & 8)) {
+		lockBefore(s)[0] = lockBefore(s)[1] = lockBits(s) = 0;
+	} else if (fell) {
+		if (lockBits(s) == 16) {
+			memcpy(lockBefore(s), lockWord(s), 2);
+			lockBits(s) = 0;
+		}
+		uint8_t* const byte = &lockWord(s)[lockBits(s) / 8];
+		uint8_t const bit = (uint8_t) (1u << lockBits(s) % 8);
+		*byte = (uint8_t) ((*byte & ~bit) | (out & 2 ? bit : 0));
+		lockBits(s)++;
+	}
+}
+
+static uint8_t lockLine(const struct Elan* m) {
+	static uint16_t const order[8] = { PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT, PLUG_A, PLUG_B, PLUG_START, PLUG_SELECT };
+	const struct ElanState* const s = &m->s;
+	unsigned answer = (((lockBefore(s)[0] + 0x49u) ^ lockBefore(s)[1]) & 0xFC) << 8;
+	for (unsigned i = 0; i < 8 && m->lockPad; i++) {
+		answer |= (m->buttons & order[i]) ? 1u << i : 0;
+	}
+	return lockBits(s) ? answer >> (lockBits(s) - 1) & 1 : 0;
+}
+
+static void controllerPressed(struct Elan* m, uint16_t buttons) {
+	// Gloves: both hands, the right, the left, and the hands at rest, then the second player's; a byte of the move twice
+	static uint16_t const gloves[8] = { PLUG_X, PLUG_Y, PLUG_A, PLUG_B, PLUG_SELECT, PLUG_START, PLUG_R, PLUG_L };
+	static uint8_t const moves[8] = { 0x8, 0x9, 0xA, 0xB, 0x4, 0x5, 0x6, 0x7 };
+	// The quiz handset: answers 1 to 5, then back, on and enter
+	static uint16_t const handset[8] = {
+		PLUG_A, PLUG_B, PLUG_X, PLUG_Y, PLUG_L, PLUG_UP | PLUG_LEFT, PLUG_DOWN | PLUG_RIGHT, PLUG_START
+	};
+	struct ElanState* const s = &m->s;
+	if (m->controller != ELAN_GLOVES && m->controller != ELAN_HANDSET) {
+		return;
+	}
+	uint8_t const before = sendHeld(s);
+	sendHeld(s) = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		bool const down = buttons & (m->controller == ELAN_GLOVES ? gloves : handset)[i], pressed = down && !(before >> i & 1);
+		sendHeld(s) |= (uint8_t) (down << i);
+		if (m->controller == ELAN_GLOVES && pressed && !(sendFlags(s) & SEND_ASKED)) {
+			unsigned const v = moves[i];
+			sendStart(s, 0xFFD000u | v << 8 | v << 4 | (2 * v & 15), 24);
+			sendFlags(s) |= SEND_ASKED;
+		} else if (m->controller == ELAN_HANDSET && pressed && !sendLeft(s)) {
+			sendStart(s, i << 2 | 2, 8);
+		}
+	}
+}
+
 static uint8_t portRead(struct Elan* m, unsigned port) {
 	const struct PlugPorts* const p = m->ports;
 	uint8_t v = (uint8_t) p->idle[port];
@@ -115,11 +259,15 @@ static uint8_t portRead(struct Elan* m, unsigned port) {
 	if (m->gun && port == 1) {
 		v ^= 1; // the trigger's line rests high
 	}
-	if (m->randomBits[port]) {
-		v = (uint8_t) ((v & ~m->randomBits[port]) | (nextRandom(m) & m->randomBits[port]));
+	if (m->controller == ELAN_GLOVES && port == 1) {
+		v = (uint8_t) ((v & ~4) | (sendFlags(&m->s) & SEND_LINE ? 4 : 0));
+	} else if (m->controller == ELAN_HANDSET && port == 0) {
+		v = (uint8_t) ((v & ~3) | handsetLines(&m->s));
 	}
-	if (port == 2 && m->portCMirror) {
-		v = m->s.gpioOut[2] | m->portCMirror;
+	if (port == 2 && m->controller == ELAN_LOCK) {
+		// Its outputs, those with the direction bit clear, read back
+		uint8_t const in = m->s.gpioDir[2];
+		v = (uint8_t) ((m->s.gpioOut[2] & ~in) | (((v & ~4) | lockLine(m) << 2) & in));
 	}
 	return v;
 }
@@ -274,7 +422,9 @@ static void sysWrite(struct Elan* m, unsigned r, uint8_t v) {
 	if (m->chip != ELAN_EU3A14 && r >= 0x17) {
 		return;
 	}
-	s->sys[r] = v;
+	if (r != 0x18) { // it only starts a copy, and its place has the controllers' sendHeld
+		s->sys[r] = v;
+	}
 	if (r == 0x0C) {
 		s->bank = (uint16_t) (v << 8 | s->sys[0x0D]);
 	} else if (r == 0x0D && m->chip == ELAN_EU3A13) {
@@ -360,6 +510,9 @@ static void cpuWrite(struct Elan* m, uint16_t a, uint8_t v) {
 		unsigned const port = (a - 0x5040u) >> 1;
 		if (a & 1) {
 			s->gpioOut[port] = v;
+			if (port == 2 && m->controller == ELAN_LOCK) {
+				lockWritten(s);
+			}
 		} else {
 			s->gpioDir[port] = v;
 		}
@@ -406,12 +559,6 @@ static void tvbgSwap(uint8_t* rom, uint32_t size) {
 	}
 }
 
-static void nops(uint8_t* rom, uint32_t size, uint32_t at) {
-	for (uint32_t n = at; n < at + 3 && n < size; n++) {
-		rom[n] = 0xEA;
-	}
-}
-
 bool elanInit(struct Elan* m, const uint8_t* rom, uint32_t size, uint32_t machine, uint32_t init,
               uint32_t portsName, const struct PlugPorts* ports) {
 	memset(m, 0, sizeof *m);
@@ -440,27 +587,16 @@ bool elanInit(struct Elan* m, const uint8_t* rom, uint32_t size, uint32_t machin
 	}
 	memcpy(m->romCopy, rom, m->romSize);
 	m->rom = rom;
-	// The sets' fixes: three NOPs over a jump into an endless loop, and the board games' crossed lines
-	if (init == plugNameCrc("init_sudelan3", 13)) {
-		nops(m->romCopy, m->romSize, 0x000FCC);
-	} else if (init == plugNameCrc("init_sudelan", 12)) {
-		nops(m->romCopy, m->romSize, 0x000D0F);
-	} else if (init == plugNameCrc("init_pvwwcas", 12)) {
-		nops(m->romCopy, m->romSize, 0x1F8D92);
-	} else if (init == plugNameCrc("init_tvbg", 9)) {
+	// The board games' crossed lines
+	if (init == plugNameCrc("init_tvbg", 9)) {
 		tvbgSwap(m->romCopy, m->romSize);
 	}
-	// What MAME reads as noise: the quiz handsets' port, the motion games' sensor bit
-	if (machine == plugNameCrc("elan_buzztime", 13)) {
-		m->randomBits[0] = 0xFF;
-	}
-	if (portsName == plugNameCrc("tsbuzz", 6)) {
-		m->randomBits[1] = 0x04;
-	}
+	m->controller = machine == plugNameCrc("elan_buzztime", 13) ? ELAN_HANDSET :
+	                portsName == plugNameCrc("tsbuzz", 6) ? ELAN_GLOVES :
+	                portsName == plugNameCrc("sudoku", 6) ? ELAN_LOCK : ELAN_PAD;
+	m->lockPad = machine != plugNameCrc("elan_eu3a13_pal_2mb", 19); // the quiz unit's has the third and fourth players
+	m->bothTimers = portsName == plugNameCrc("vjstarzd", 8);
 	m->gun = portsName == plugNameCrc("radica_hnt3", 11);
-	if (machine == plugNameCrc("pvwwcas", 7)) {
-		m->portCMirror = 0x04;
-	}
 	for (unsigned n = 0; n < 512; n++) {
 		elanPaletteEntry(m, n);
 	}
@@ -501,6 +637,7 @@ void elanButtons(struct Elan* m, uint16_t buttons, const int16_t* stick) {
 		buttons = (uint16_t) ((b & ~(unsigned) (PLUG_A | PLUG_L | PLUG_Y | PLUG_START)) | (b & PLUG_A ? PLUG_L : 0) |
 			(b & PLUG_L ? PLUG_Y : 0) | (b & PLUG_Y ? PLUG_START : 0) | (b & PLUG_START ? PLUG_A : 0));
 	}
+	controllerPressed(m, buttons);
 	m->buttons = buttons;
 	m->stick[0] = stick[0];
 	m->stick[1] = stick[1];
@@ -541,6 +678,15 @@ size_t elanRunFrame(struct Elan* m, uint32_t* picture, int16_t* sound, size_t mo
 				if (!m->timerOff && m->chip != ELAN_EP3A19A) {
 					raise(m, m->altTimer ? 1 : 0);
 				}
+				if (m->controller == ELAN_GLOVES) {
+					glovesTicked(s);
+				} else if (m->controller == ELAN_HANDSET) {
+					handsetTicked(s);
+				}
+				secondTimer(s) = true;
+			} else if (m->bothTimers && secondTimer(s) && s->cycles >= s->nextTimer - timerPeriod / 2) {
+				secondTimer(s) = false;
+				raise(m, 1);
 			}
 			s->soundSub += spent * ELAN_SOUND_RATE;
 			while (s->soundSub >= cyclesPerSample) {

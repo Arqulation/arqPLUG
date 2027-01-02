@@ -227,7 +227,7 @@ enum { AIR_ENABLE = 1, AIR_SELECT = 2, AIR_BYTES = 10, AIR_PAIR = 0x88, AIR_PAIR
 enum { AIR_CONFIG = 0, AIR_STATUS = 7, AIR_RX_ADDRESS = 0x0A, AIR_TX_ADDRESS = 0x10, AIR_FIFO = 0x17 };
 
 static bool airSelected(const struct Gpl* m) {
-	return m->ports->remote && (m->s.sys[SYS_IOA + 2] >> AIR_SELECT & 1) && !(m->s.sys[SYS_IOA + 1] >> AIR_SELECT & 1);
+	return m->ports->remote == 1 && (m->s.sys[SYS_IOA + 2] >> AIR_SELECT & 1) && !(m->s.sys[SYS_IOA + 1] >> AIR_SELECT & 1);
 }
 
 // Its registers' reset values, five address bytes among them. No remote is paired: all ones is nobody's address.
@@ -301,6 +301,80 @@ static uint8_t airByte(struct Gpl* m, uint8_t v) {
 	return status;
 }
 
+// Another remote's radio, whose registers are 16 bits: a command byte, the register with bit 7 set to read it, then
+// the value's two bytes, high first. WAVE_FIFO takes and gives a packet, a byte at a time, and WAVE_LINK sends it or
+// listens, its packet line up once that's done. A packet is how many bytes follow, the remote's number in two, low
+// first, and the kind. A remote that pairs or comes back answers with the kind it got. WAVE_ASK and WAVE_ASK_AGAIN
+// get the buttons, low when pressed, and six signed words, low byte first: three of tilt, in which WAVE_G is the
+// force at rest, and three that stay 0. WAVE_TRIM gets six words of trim.
+enum { WAVE_SELECT = 11, WAVE_LINE = 8, WAVE_LINK = 7, WAVE_FIFO = 0x50, WAVE_CLEAR = 0x52, WAVE_ID = 0x5A5A, WAVE_G = 0x100 };
+enum { WAVE_PAIR = 8, WAVE_BACK = 10, WAVE_ASK = 16, WAVE_ASK_AGAIN = 20, WAVE_TRIM = 36 };
+
+static bool waveSelected(const struct Gpl* m) {
+	return m->ports->remote == 2 && (m->s.sys[SYS_IOB + 2] >> WAVE_SELECT & 1) && !(m->s.sys[SYS_IOB + 1] >> WAVE_SELECT & 1);
+}
+
+static uint8_t waveAnswer(const struct Gpl* m, unsigned at) {
+	struct GplState const* const s = &m->s;
+	unsigned const kind = s->airSent[3];
+	bool const asked = kind == WAVE_ASK || kind == WAVE_ASK_AGAIN;
+	switch (at) {
+	case 0: return asked ? 16 : kind == WAVE_TRIM ? 15 : 3;
+	case 1: return kind == WAVE_PAIR ? WAVE_ID & 0xFF : s->airSent[1];
+	case 2: return kind == WAVE_PAIR ? WAVE_ID >> 8 : s->airSent[2];
+	case 3: return (uint8_t) kind;
+	}
+	if (!asked) {
+		return 0;
+	}
+	if (at == 4) {
+		unsigned held = 0;
+		for (unsigned i = 0; i < 12; i++) {
+			if (m->ports->port[i] == PLUG_PORT_UNIT && (m->buttons >> i & 1)) {
+				held |= m->ports->mask[i];
+			}
+		}
+		return (uint8_t) ~held;
+	}
+	int const force[3] = { m->aim[0] * WAVE_G / 32768, m->aim[1] * WAVE_G / 32768, WAVE_G };
+	unsigned const word = (at - 5) / 2;
+	return word < 3 ? (uint8_t) ((unsigned) force[word] >> ((at - 5) % 2 * 8)) : 0;
+}
+
+static uint8_t waveByte(struct Gpl* m, uint8_t v) {
+	struct GplState* const s = &m->s;
+	if (!s->airN) {
+		s->airCmd = v;
+		s->airN = 1;
+		return 0;
+	}
+	unsigned const at = s->airN - 1u, r = s->airCmd & 0x7F;
+	s->airN += s->airN < 0xFF;
+	if (s->airCmd & 0x80) {
+		if (r == WAVE_FIFO) {
+			s->waveAt += s->waveAt < 0xFF;
+			return waveAnswer(m, s->waveAt - 1u);
+		}
+		// Its clock runs and it's in step, with no error in the packet
+		unsigned const value = r == 3 ? 0x1800 : r == 0x40 ? 0xC000 : r < 64 ? s->waveReg[r] : 0;
+		return (uint8_t) (at ? value : value >> 8);
+	}
+	if (r == WAVE_FIFO) {
+		s->airSent[at % sizeof s->airSent] = v;
+	} else if (r == WAVE_CLEAR) {
+		s->waveAt = 0;
+	} else if (r < 64) {
+		s->waveReg[r] = (uint16_t) (s->waveReg[r] << 8 | v);
+		if (r == WAVE_LINK && at == 1) {
+			bool const sends = s->waveReg[r] & 0x100, listens = s->waveReg[r] & 0x80;
+			s->waveLine = false;
+			s->airAt = sends || (listens && s->airOut) ? s->clock + CLOCK / 4000 : 0;
+			s->airOut = sends || (s->airOut && !listens); // what was sent last has one answer
+		}
+	}
+	return 0;
+}
+
 // Its select and enable pins: enabled with a packet to send and set to transmit, it has the answer half a
 // millisecond later
 static void airStep(struct Gpl* m) {
@@ -315,12 +389,16 @@ static void airStep(struct Gpl* m) {
 	s->airEnabled = enabled;
 }
 
-static void airTick(struct GplState* s) {
+static void airTick(struct GplState* s, bool wave) {
 	static uint8_t const pairing[5] = { 0xE3, 0xC3, 0xAA, 0xE5, 0x53 };
 	if (!s->airAt || s->clock < s->airAt) {
 		return;
 	}
 	s->airAt = 0;
+	if (wave) {
+		s->waveLine = true;
+		return;
+	}
 	bool const pairs = !memcmp(s->airAddress, pairing, sizeof pairing);
 	uint8_t flags = 0x10; // nobody answered
 	if (pairs || !memcmp(s->airAddress, s->airPaired, sizeof s->airPaired)) {
@@ -387,7 +465,7 @@ static void spiSend(struct Gpl* m, uint8_t v) {
 	if (!(ctrl & 0x8000) || (ctrl & 0x100)) {
 		return;
 	}
-	uint8_t const out = flashSelected(m) ? flashByte(m, v) : airSelected(m) ? airByte(m, v) : 0xFF, in = (ctrl & 0x2000) ? v : out;
+	uint8_t const out = flashSelected(m) ? flashByte(m, v) : airSelected(m) ? airByte(m, v) : waveSelected(m) ? waveByte(m, v) : 0xFF, in = (ctrl & 0x2000) ? v : out;
 	if (s->spiRxCount == 8) {
 		s->sys[SYS_SPI_RX_STS] |= 0x100;
 		if (!(s->sys[SYS_SPI_MISC] & 0x200)) {
@@ -553,6 +631,19 @@ const uint16_t* gplRamRun(const struct Gpl* m, uint32_t a, unsigned n) {
 	return m->csRam && a >= 0x20000 ? ramRun(m, a - 0x20000, n, &rom) : NULL;
 }
 
+// Where the ROM's 4M-word bank starts that the board's pins pick: D15 the lowest line, then D14, B5 and B7
+static uint32_t romBank(const struct Gpl* m) {
+	if (!(m->board->flags & PLUG_BOARD_PORTBD_BANK)) {
+		return 0;
+	}
+	unsigned const b = portOut(&m->s, 1) & m->s.sys[SYS_IOB + 2], d = portOut(&m->s, 3) & m->s.sys[SYS_IOD + 2];
+	return ((d >> 15 & 1) | (d >> 14 & 1) << 1 | (b >> 5 & 1) << 2 | (b >> 7 & 1) << 3) << 22;
+}
+
+static inline uint32_t romAt(const struct Gpl* m, uint32_t a) {
+	return m->board->flags & PLUG_BOARD_PORTBD_BANK ? ((a & 0x3FFFFF) | m->romBank) & m->romMask : a & m->romMask;
+}
+
 // A word of the chip-select space: the ROM, repeating, and any RAM on chip select 1
 uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 	if (m->csRam) {
@@ -563,7 +654,7 @@ uint16_t gplCsRead(const struct Gpl* m, uint32_t a) {
 			return word ? *word : 0;
 		}
 	}
-	uint32_t w = a & m->romMask;
+	uint32_t w = romAt(m, a);
 	if (m->board->flags & PLUG_BOARD_PORTD_BANK) {
 		w = ((a & 0xFFFFF) + (uint32_t) (m->s.sys[SYS_IOD + 1] >> 10) * 0x40000) & m->romMask;
 	}
@@ -592,7 +683,10 @@ const uint16_t* gplRun(const struct Gpl* m, uint32_t a, unsigned n) {
 			return NULL;
 		}
 	}
-	uint32_t const w = at & m->romMask;
+	uint32_t const w = romAt(m, at);
+	if (n > 0x400000 - (at & 0x3FFFFF) && (m->board->flags & PLUG_BOARD_PORTBD_BANK)) {
+		return NULL;
+	}
 	if ((m->board->flags & (PLUG_BOARD_PORTD_BANK | PLUG_BOARD_PORTA_BANK)) || w >= m->romWords || n > m->romWords - w) {
 		return NULL;
 	}
@@ -1117,22 +1211,70 @@ static void replyStep(struct GplState* s) {
 	}
 }
 
-// The guard chip: the program holds pins A1 and A2 high for two seconds, with A3 low all the while, lets them
-// fall, and goes on only if A3 then changes ten times in 101 to 179 ticks of its 1024 Hz clock
-enum { GUARD_EDGES = 10 };
-static uint64_t const guardHalf = (uint64_t) CLOCK * 14 / 1024;
+// A remote's receiver, on pin B8, which the program samples 32768 / 6 times a second. The line rests high. A code is
+// low for 3 samples, then 16 bits, the top one first, each high for 3 samples for a 1 or 7 for a 0 and low for 3,
+// or 12 after the last. Bit 14 is the even bits' parity below it, and bit 15 the odd ones'.
+enum { CODE_LINE = 8, CODE_ONE = 3, CODE_ZERO = 7, CODE_LOW = 3, CODE_END = 12, CODE_AGAIN = 15 };
 
-static void guardStep(struct GplState* s) {
-	bool const high = eepromLine(s, 1) && eepromLine(s, 2);
+static bool codeLine(const struct GplState* s) {
+	uint64_t at = s->codeAt ? (s->clock - s->codeAt) * 32768 / 6 / CLOCK : UINT64_MAX;
+	if (at < CODE_LOW) {
+		return false;
+	}
+	at -= CODE_LOW;
+	for (unsigned bit = 16; bit--;) {
+		unsigned const high = s->code >> bit & 1 ? CODE_ONE : CODE_ZERO, low = bit ? CODE_LOW : CODE_END;
+		if (at < high + low) {
+			return at < high;
+		}
+		at -= high + low;
+	}
+	return true;
+}
+
+// Each frame: a code when what's held changes, and again now and then while anything is
+static void codeFrame(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	unsigned code = 0;
+	for (unsigned i = 0; i < 12; i++) {
+		if (m->ports->port[i] == PLUG_PORT_UNIT && (m->buttons >> i & 1)) {
+			code |= m->ports->mask[i];
+		}
+	}
+	for (unsigned bit = 0; bit < 14; bit++) {
+		code ^= (code >> bit & 1) << (14 + bit % 2);
+	}
+	s->codeFrames += s->codeFrames < 0xFF;
+	if (s->codeFrames >= (code == s->code ? CODE_AGAIN : 4) && (code != s->code || code)) {
+		s->code = (uint16_t) code;
+		s->codeAt = s->clock;
+		s->codeFrames = 0;
+	}
+}
+
+// The guard chips, which answer the program letting their pins fall with changes on a line that rests low. The
+// program counts them in ticks of its 1024 Hz clock:
+// 1: it holds both pins high for two seconds, then wants ten changes in 101 to 179 ticks.
+// 2: three tries, each wanting three to eight changes from 20 ticks later to 720, or it stops.
+// 3: as 1, but the count starts 250 ticks later, and the tenth is due 1100 to 2899 ticks after that.
+static struct { uint8_t port, line, edges; uint16_t pins, ticks; } const guards[] = {
+	{ 0, 3, 10, 0x0006, 14 }, { 2, 9, 6, 0x1000, 60 }, { 2, 12, 10, 0x0202, 260 },
+};
+
+static void guardStep(struct Gpl* m) {
+	struct GplState* const s = &m->s;
+	unsigned const pins = guards[m->ports->guard - 1].pins, port = guards[m->ports->guard - 1].port;
+	bool const high = ((portOut(s, port) | ~s->sys[SYS_IOA + port * 8 + 2]) & pins) == pins;
 	if (s->guardHigh && !high) {
 		s->guardAt = s->clock;
 	}
 	s->guardHigh = high;
 }
 
-static bool guardLine(const struct GplState* s) {
-	uint64_t const edges = s->guardAt ? (s->clock - s->guardAt) / guardHalf : 0;
-	return edges <= GUARD_EDGES && (edges & 1);
+static bool guardLine(const struct Gpl* m) {
+	unsigned const which = m->ports->guard - 1;
+	uint64_t const edges = m->s.guardAt ? (m->s.clock - m->s.guardAt) * 1024 / ((uint64_t) CLOCK * guards[which].ticks) : 0;
+	return edges <= guards[which].edges && (edges & 1);
 }
 
 // The reel's quarter steps in a frame, and about how many clocks they're spread over
@@ -1158,6 +1300,12 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		uint16_t const dir = s->sys[base + 2];
 		// Port E's bits 15-14 are the boot pins the boot ROM reads: both low on a NAND board, for the flash
 		uint16_t pins = port < 3 ? m->pins[port] : port == 4 && m->bootRom ? 0x3FFF : 0xFFFF;
+		// Buttons with a wire each on ports D and E (3 is a unit's own "port" where there's one)
+		for (unsigned i = 0; i < 12 && port > 2; i++) {
+			if (m->ports->port[i] == port && !m->ports->row[i] && (m->buttons >> i & 1) && !m->ports->unit[0] && !m->ports->radio && !m->ports->remote) {
+				pins ^= m->ports->mask[i];
+			}
+		}
 		pins &= (uint16_t) ~matrixLow(m, port);
 		if (m->wiredGun && port == 0) { // its other three keys, high when pressed
 			pins = (uint16_t) ((pins & ~7) | (m->buttons & PLUG_LEFT ? 1 : 0) | (m->buttons & PLUG_RIGHT ? 2 : 0) | (m->buttons & PLUG_START ? 4 : 0));
@@ -1178,6 +1326,10 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		} else if (m->handheld && port == 4 && (m->buttons & PLUG_A)) {
 			pins &= (uint16_t) ~0x600;
 		}
+		if (port == 1 && m->ports->dial) {
+			static uint16_t const contact[4] = { 0, 1 << 12, 1 << 10, 1 << 11 };
+			pins = (uint16_t) ((pins & ~0x1C00) | contact[s->reel >> 1 & 3]);
+		}
 		if (port == 4 && m->ports->tilt) {
 			pins &= (uint16_t) ~reelPins(m);
 		}
@@ -1187,11 +1339,18 @@ static uint16_t portRead(struct Gpl* m, unsigned port, unsigned r) {
 		if (m->board->eeprom && port == m->board->eepromPort) {
 			pins = (uint16_t) ((pins & ~(1u << m->board->eepromSda)) | (unsigned) s->eeprom.out << m->board->eepromSda);
 		}
-		if (m->ports->guard && port == 0) {
-			pins = (uint16_t) ((pins & ~8u) | (unsigned) guardLine(s) << 3);
+		if (m->ports->guard && port == guards[m->ports->guard - 1].port) {
+			unsigned const pin = guards[m->ports->guard - 1].line;
+			pins = (uint16_t) ((pins & ~(1u << pin)) | (unsigned) guardLine(m) << pin);
 		}
 		if (m->ports->unit[0] && port == 0 && !s->unit.out) {
 			pins &= (uint16_t) ~(1u << (m->ports->unit[0] - 1));
+		}
+		if (m->ports->remote == 3 && port == 1) {
+			pins = (uint16_t) ((pins & ~(1u << CODE_LINE)) | (unsigned) codeLine(s) << CODE_LINE);
+		}
+		if (m->ports->remote == 2 && port == 1) {
+			pins = (uint16_t) ((pins & ~(1u << WAVE_LINE)) | (unsigned) s->waveLine << WAVE_LINE);
 		}
 		if (m->ports->radio && port == 0) {
 			pins = (uint16_t) ((pins & ~(1u << RADIO_OUT)) | (unsigned) s->radioOut << RADIO_OUT);
@@ -1907,6 +2066,8 @@ static void watchdogSet(struct Gpl* m) {
 	m->s.watchdog = m->handheld > 1 && (ctrl & 0x8000) ? m->s.clock + ((uint64_t) CLOCK * 2 >> (ctrl & 7)) : 0;
 }
 
+static void gplMapCheck(struct Gpl* m);
+
 static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 	if (r == SYS_WATCHDOG || (r == SYS_WATCHDOG + 1 && v == 0xA005)) {
 		m->s.sys[r] = v;
@@ -2057,11 +2218,17 @@ static void sysWrite(struct Gpl* m, unsigned r, uint16_t v) {
 		radioStep(m);
 		replyStep(s);
 	}
-	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->remote) {
+	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->remote == 1) {
 		airStep(m);
 	}
-	if (r >= SYS_IOA && r < SYS_IOA + 5 && m->ports->guard) {
-		guardStep(s);
+	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->remote == 2 && !waveSelected(m)) {
+		s->airN = 0;
+	}
+	if (r >= SYS_IOB && r < SYS_IOD + 5 && (m->board->flags & PLUG_BOARD_PORTBD_BANK)) {
+		gplMapCheck(m);
+	}
+	if (r >= SYS_IOA && r < SYS_IOA + 0x18 && m->ports->guard) {
+		guardStep(m);
 	}
 	if (r >= SYS_IOB && r < SYS_IOB + 5 && m->ports->tilt) {
 		tiltStep(m, portB);
@@ -2155,7 +2322,8 @@ static void videoWrite(struct Gpl* m, unsigned r, uint16_t v) {
 // The chip selects' sizes and the bank, which the CPU's pages follow
 static void gplMapCheck(struct Gpl* m) {
 	uint16_t const* const sys = m->s.sys;
-	uint64_t const key = 1ull << 63 | (uint64_t) sys[SYS_MCS0] << 32 | (uint64_t) sys[SYS_MCS0 + 1] << 16 | sys[SYS_BANK];
+	m->romBank = romBank(m);
+	uint64_t const key = 1ull << 63 | (uint64_t) m->romBank << 32 | (uint64_t) sys[SYS_MCS0] << 32 | (uint64_t) sys[SYS_MCS0 + 1] << 16 | sys[SYS_BANK];
 	if (key != m->mapKey) {
 		m->mapKey = key;
 		memset(m->readPage, 0, sizeof m->readPage);
@@ -2193,7 +2361,7 @@ static void gplMapPage(struct Gpl* m, unsigned page) {
 			return;
 		}
 	}
-	uint32_t const w = cs & m->romMask;
+	uint32_t const w = romAt(m, cs);
 	if (!(m->board->flags & (PLUG_BOARD_PORTD_BANK | PLUG_BOARD_PORTA_BANK)) && m->romMask >= 0x7FFF && w + 0x8000 <= m->romWords) {
 		m->readPage[page] = &m->rom[w];
 	}
@@ -2420,7 +2588,7 @@ static void ticked(struct Gpl* m, unsigned which) {
 		s->sys[SYS_TB_A + which - GPL_TICK_TB_A] |= 0x8000;
 		break;
 	case GPL_TICK_SOUND:
-		airTick(s);
+		airTick(s, m->ports->remote == 2);
 		gplSoundSample(m);
 		break;
 	case GPL_TICK_DAC:
@@ -2746,6 +2914,9 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	m->soundFrames = 0;
 	uint64_t const start = s->clock;
 	s->frameStart = start;
+	if (m->ports->remote == 3) {
+		codeFrame(m);
+	}
 	if (!m->nandRecalled) {   // the frontend has put its save there since the unit was made
 		nandRecall(m);
 	}
@@ -2807,8 +2978,8 @@ size_t gplRunFrame(struct Gpl* m, uint32_t* picture, int16_t* sound, size_t soun
 	if (m->motionUnit) {
 		motionFrame(m);
 	}
-	if (m->ports->tilt) {
-		s->reel = (uint8_t) (s->reel + reelTurn(m) * REEL_STEPS);
+	if (m->ports->tilt || m->ports->dial) {
+		s->reel = (uint8_t) (s->reel + reelTurn(m) * (m->ports->dial ? 1 : REEL_STEPS));
 	}
 	if (s->watchdog && s->clock >= s->watchdog) {   // the chip starts again, with its memory as it was
 		static uint16_t kept[0x7000];

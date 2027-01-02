@@ -37,8 +37,14 @@ static uint8_t ioRead(struct Trk* m, uint16_t a) {
 	case 0x05: v |= 0x20; break;   // the DMA unit is done
 	case 0x65: case 0x66: v = 0; break;   // what is left of a DMA: done at once
 	case 0x70: v = inputs(m, 0); break;
-	case 0x73: v = inputs(m, 1); break;
-	case 0x77: v = inputs(m, 2); break;
+	case 0x73: v = m->ports == plugNameCrc("senspid", 7) ? s->regs[r] : inputs(m, 1); break;
+	case 0x77:
+		v = inputs(m, 2);
+		if (m->ports == plugNameCrc("senspid", 7)) {
+			// A sound chip that only takes commands: picked by pin 2 low, a bit on pin 0 as pin 1 falls, and pin 4 its answer
+			v = (uint8_t) ((s->regs[r] & ~0x10) | (!(s->regs[r] & 4) && !(s->regs[r] & 2) ? 0 : 0x10));
+		}
+		break;
 	case 0x7B: v = inputs(m, 3); break;
 	default: break;
 	}
@@ -75,6 +81,11 @@ static void ioWrite(struct Trk* m, uint16_t a, uint8_t v) {
 	case 0x00: s->pending &= (uint16_t) ~v; break;          // a handler writes its bit to acknowledge it
 	case 0x01: s->pending &= (uint16_t) ~(v << 8); break;
 	case 0x73:
+		if (m->ports == plugNameCrc("senspid", 7)) {   // its mat's latch on pin 2 and clock on pin 0
+			if (s->regs[r] & ~v & 4) s->serialAt = 0;
+			else if (s->regs[r] & ~v & 1) s->serialAt++;
+			break;
+		}
 		s->regs[r] = v;
 		if (v == 3) s->serialAt = 0;
 		else s->serialAt++;
@@ -232,6 +243,11 @@ static uint8_t inputs(const struct Trk* m, unsigned which) {
 		static const uint16_t bits[18] = { [3] = PLUG_A, [5] = PLUG_B, [7] = PLUG_X, [9] = PLUG_Y, [11] = PLUG_UP, [13] = PLUG_DOWN, [15] = PLUG_LEFT, [17] = PLUG_RIGHT };
 		unsigned const n = m->s.serialAt;
 		return which == 0 ? (uint8_t) (n < 18 && (m->buttons & bits[n]) ? 0 : 1) : 0xFF;
+	}
+	if (m->ports == plugNameCrc("senspid", 7)) {
+		static const uint16_t bits[8] = { PLUG_A, PLUG_B, PLUG_SELECT, PLUG_START, PLUG_UP, PLUG_DOWN, PLUG_LEFT, PLUG_RIGHT };
+		unsigned const n = m->s.serialAt - 1u;   // one on each clock after the latch
+		return which == 0 && n < 8 && (m->buttons & bits[n]) ? 0xFE : 0xFF;
 	}
 	for (size_t i = 0; i < sizeof pads / sizeof *pads; i++) {
 		if (plugNameCrc(pads[i].ports, strlen(pads[i].ports)) != m->ports) continue;
