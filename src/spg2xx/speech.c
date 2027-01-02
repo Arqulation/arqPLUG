@@ -250,7 +250,6 @@ static void quiet(struct SpeechChip* s) {
 	s->playing = s->waiting = s->opened = false;
 	s->waitingBytes = 0;
 	s->at = SPEECH_SAMPLES;
-	s->sample = 0;
 }
 
 static void store(struct SpeechChip* s, uint16_t v) {
@@ -329,6 +328,21 @@ uint16_t speechStatus(const struct SpeechChip* s) {
 	return (uint16_t) v;
 }
 
+// The sound between the middle two of the last samples, at this part of the way: a windowed sinc. Holding each sample
+// instead would add harsh tones above half the clip's rate
+static float between(const int16_t* recent, float part) {
+	float const turn = sinf(3.14159265f * part) / 3.14159265f;
+	float sum = 0;
+	if (turn < 1e-4f) {
+		return recent[part < 0.5f ? SPEECH_TAPS / 2 - 1 : SPEECH_TAPS / 2];
+	}
+	for (int i = 0; i < SPEECH_TAPS; i++) {
+		float const t = part - (float) (i - (SPEECH_TAPS / 2 - 1)), u = t / (SPEECH_TAPS / 2), w = 1 - u * u;
+		sum += recent[i] * (i & 1 ? turn : -turn) / t * w * w;
+	}
+	return sum;
+}
+
 int speechNext(struct SpeechChip* s, uint32_t rate, bool plain) {
 	uint32_t const own = SPEECH_CLOCK / (s->divider + 1u);
 	unsigned const size = s->bands ? s->bandFrame : SPEECH_FRAME;
@@ -359,7 +373,8 @@ int speechNext(struct SpeechChip* s, uint32_t rate, bool plain) {
 				s->done = true;
 			}
 		}
-		s->sample = s->at < SPEECH_SAMPLES ? s->out[s->at++] : 0;
+		memmove(s->recent, s->recent + 1, sizeof s->recent - sizeof *s->recent);
+		s->recent[SPEECH_TAPS - 1] = s->at < SPEECH_SAMPLES ? s->out[s->at++] : 0;
 	}
-	return s->sample * s->volume / 15;
+	return (int) (between(s->recent, (float) s->phase / (float) rate) * s->volume / 15);
 }

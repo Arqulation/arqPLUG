@@ -109,3 +109,6 @@ has chosen to read alone (the yellow button, after the story's own choice), and 
 Read To Me button says the word then, and does nothing on a page that's read out. C2
 is a slide switch, high at rest. When it moves, the program asks whether to go on with the TV or without, and without it
 the picture stays white. A hidden test screen shows the wheel's count.
+
+**The way out.** The voice's 12 kHz goes to the SPG2xx's 70 kHz through a 16-sample windowed sinc. Holding each sample
+instead put tones above 6 kHz that the clips can't hold, and the voice sounded harsh over the music.

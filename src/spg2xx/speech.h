@@ -12,7 +12,7 @@
 enum {
 	// Samples a second for a divider of 0, and the two codings' frames: bytes and samples
 	SPEECH_CLOCK = 3960000, SPEECH_FRAME = 18, SPEECH_SAMPLES = 160, SPEECH_BAND_FRAME = 40, SPEECH_BAND_SAMPLES = 128, SPEECH_PAST = 160, SPEECH_ORDER = 10,
-	SPEECH_BURST = 15, SPEECH_HELD = 128
+	SPEECH_BURST = 15, SPEECH_HELD = 128, SPEECH_TAPS = 16
 };
 
 struct SpeechChip {
@@ -36,7 +36,7 @@ struct SpeechChip {
 	float overlap[SPEECH_BAND_SAMPLES]; // the band coding's: the last frame's second half, for the next one's first
 	int16_t out[SPEECH_SAMPLES];
 	uint8_t at;                // the next sample out
-	int16_t sample;
+	int16_t recent[SPEECH_TAPS]; // the last samples out, the newest last
 	uint32_t phase;
 };
 
