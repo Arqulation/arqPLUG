@@ -1992,9 +1992,11 @@ size_t spgRunFrame(struct Spg2xx* m, uint32_t* picture, int16_t* sound, size_t s
 		}
 		uint64_t const begin = start + lineStart(m, line), end = start + lineStart(m, line + 1);
 		if (line == s->video[0x36] && s->video[0x37] < 160) {
-			// The screen position interrupt, at its dot (counted in pairs across the line)
-			runTo(m, begin + (end - begin) * s->video[0x37] * 2 / SPG_WIDTH);
-			if (s->video[V_INT_ENABLE] & 2) {
+			// The screen position interrupt, at its dot (counted in pairs across the line). The vertical blank
+			// starts as the last line's picture ends, a fifth of a line before the next line's first dot. Its
+			// handler can move the position in that time
+			runTo(m, begin + (end - begin) * s->video[0x37] * 2 / SPG_WIDTH + (line == SPG_HEIGHT ? (end - begin) / 5 : 0));
+			if ((s->video[V_INT_ENABLE] & 2) && (line != SPG_HEIGHT || s->video[0x36] == SPG_HEIGHT)) {
 				s->video[V_INT_STATUS] |= 2;
 			}
 		}

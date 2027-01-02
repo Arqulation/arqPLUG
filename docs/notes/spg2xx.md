@@ -95,7 +95,9 @@ Word addresses. Unlisted registers read back what was written.
 - `0x2a`: blend level (0-3 for 8, 16, 24 or 32 of 32). `0x30`: fade, subtracted from each 8-bit
   channel. `0x3c`: saturation (0x20 normal).
 - `0x36`/`0x37`: the line and dot (in pairs) of the position interrupt. Any line of the frame works,
-  the blanking lines too: one game times its frames by line 240. `0x38`: the current line.
+  the blanking lines too: one game times its frames by line 240. The vertical blank comes first when
+  both are due on that line: some programs move the position down a line at a time and count on the
+  blank to put it back at the top. `0x38`: the current line.
 - `0x3e`/`0x3f`: light gun Y and X.
 - `0x42` sprite control: bit 0 enable, bit 1 sprite coordinates from the top left (else from the
   centre, Y up).
