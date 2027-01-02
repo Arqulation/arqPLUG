@@ -253,7 +253,8 @@ static void bankUpdate(struct Spg2xx* m, bool reset) {
 			} else if ((l->flags & PLUG_LINE_KEPT) && !reset) {
 				level = (s->bankLevels & mask) != 0;
 			} else {
-				level = (l->flags & PLUG_LINE_HIGH) || (buffer & ~attr & bit);
+				// (a flipping line's flag is where it starts, and undriven it rests low, so its first rise counts)
+				level = ((l->flags & PLUG_LINE_HIGH) && !(l->flags & PLUG_LINE_FLIP)) || (buffer & ~attr & bit);
 			}
 		}
 		if (l->flags & (PLUG_LINE_LATCHED | PLUG_LINE_RAM)) {
@@ -702,7 +703,8 @@ static void remoteStarted(struct SpgState* s, uint16_t buttons, int x, int y) {
 	s->remotePacket[2] = (uint8_t) y;
 	s->remotePacket[3] = (uint8_t) ((y >> 8 & 3) << 2 | (x >> 8 & 3));
 	s->remoteLeft = REMOTE_COMING;
-	unsigned const scale = (s->io[IO_UART_BAUD + 1] & 0xFFu) << 8 | (s->io[IO_UART_BAUD] & 0xFFu);
+	// The low byte's register takes all 16 bits at once: vii's own program writes no other
+	unsigned const scale = ((s->io[IO_UART_BAUD + 1] & 0xFFu) << 8 | s->io[IO_UART_BAUD]) & 0xFFFF;
 	tickSet(s, SPG_TICK_KEYBOARD, CLOCK / (16 * (0x10000 - scale)) / (10 * REMOTE_BYTES) + 1);
 }
 

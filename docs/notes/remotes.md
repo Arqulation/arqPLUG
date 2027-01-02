@@ -18,6 +18,9 @@ The order is A, B, menu, start, up, down, left, right. The first pad's line is p
 the boards with the larger ROMs; nothing is connected to it here. The larger boards also keep their ROM bank on pins
 0 to 7 and 13.
 
+Pin 13 flips the ROM's upper half in and out each time it rises, and the menus leave it undriven until they start a game.
+It rests low, so the first rise counts. `itvg49` is the one with a ROM large enough to tell: it started the wrong games.
+
 ## A guitar's buttons the same way
 
 `shredmjr` (`PLUG_CHIP_STRUMMED`), from MAME: pin 8 rising starts at the first button, pin 9 rising goes to the next,
@@ -37,7 +40,7 @@ UART's FIFO to interrupt when all eight are in:
 | 5 | the tilts' top bits: X in 0-1, Y in 2-3, Z in 4-5 |
 | 6, 7 | 0xFF, 0 |
 
-The interrupt's routine then sends a packet back with a sum at its end, and waits after each byte for the status
+The program sets the speed with one 16-bit write to `0x3D33`. The interrupt's routine then sends a packet back with a sum at its end, and waits after each byte for the status
 register's bit 1, which says it has gone. Without it the routine never ends. C and D are X and Y here, the stick is the
 tilt in X and Y, and Z stays 0.
 
