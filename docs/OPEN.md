@@ -160,7 +160,6 @@ evidence (Arqulators' docs/STRUCTURE.md).
       it to FIQ in P_INT_Priority3; one game's handler loops for good if bits 2-0 read 0.
     - `mobigos` is black: its second flash isn't dumped. No cartridge of `mobigof`'s region is dumped; others run in it,
       but cartridges always get the `mobigo` console.
-    - `pocketmr`: its camera gives no picture, which only what looks like a test screen asks for.
     - `pdcm2`: its camera's view is a plain grey picture, and which camera chip it has isn't known. What its key on port D pin 12 is called isn't known: alone it does nothing in the
       menu or the one game tried, so it has no button.
     - The toy stand: the toys' order on L and R follows the numbers their bases give, 1 to 6, and 7 isn't used. How
@@ -192,7 +191,7 @@ evidence (Arqulators' docs/STRUCTURE.md).
 
 16. **SPG29x.** A handheld with a camera shows its picture on its own LCD, from the picture unit and past the TV
     encoder's fade. Its camera sees a drawn scene with a face that follows the stick, and its photos go to its album.
-    Its photo games aren't checked.
+    All thirty of its games start. Nothing is known to be wrong.
 17. **VT1682** (docs/notes/vt1682.md).
     - The organiser's second controller isn't dumped. Its handshake and clock follow what the program sends and waits
       for. The commands for pictures from a computer are answered but not checked.
