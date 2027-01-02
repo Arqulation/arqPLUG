@@ -7,6 +7,7 @@
 #include "../mwmem.h"
 #include "../sets.h"
 #include "../unsp/unsp.h"
+#include "speech.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -30,7 +31,7 @@ enum {
 
 // The sound block: 16 channels (32 on the GPL16250) playing 8-bit, 16-bit or ADPCM samples from memory, each through an
 // envelope and a pan, mixed at 70312.5 Hz (a sample every 384 CPU cycles)
-enum { SPG_SOUND_CYCLES = 384 };
+enum { SPG_SOUND_CYCLES = 384, SPG_SOUND_RATE = 27000000 / SPG_SOUND_CYCLES };
 
 struct SpgVoice {
 	uint32_t accum;             // the step toward the next sample, in 1/131072ths
@@ -93,6 +94,14 @@ struct SpgState {
 	bool replyClock, replySelect;
 	uint8_t replyBits;
 	uint16_t replyIn, replyOut;
+	// A speech chip, its status going out and how many bits went, its clock line and whether the program drives
+	// its data line, as last seen
+	struct SpeechChip speech;
+	uint16_t speechOut;
+	uint8_t speechBit;
+	bool speechClock, speechDriven;
+	// The same unit's wheel: its place, a quarter of a click each, and frames until it turns again
+	uint8_t wheel, wheelWait;
 	// A keyboard (docs/notes/keyboard.md): what it's doing, its clock and data lines, half clocks into
 	// a byte, the byte coming in or going out, and the bytes waiting to go out
 	uint8_t keyboardMode, keyboardHalf, keyboardWaiting;
@@ -123,7 +132,8 @@ struct Spg2xx {
 	uint32_t romMask;   // the ROM's words (to a power of two) less one
 	bool bankUpper;     // some bank lines move only the window's upper half
 	uint8_t serialPort; // the port a serial ID chip is on plus one, 0 for none
-	uint16_t portChip;  // enum PlugPortChip flags
+	uint32_t portChip;  // enum PlugPortChip flags
+	bool plainSpeech;   // the speech chip's voice without its smoothing filter
 	uint16_t keyPressed; // the buttons it reports, as its two bytes
 	uint16_t held;       // the buttons held last frame
 	const struct PlugPulse* pulse; // a square-wave device, NULL for none
@@ -143,7 +153,7 @@ struct Spg2xx {
 
 // The machine on a set's board with its ROM; false when the board's RAM can't be had
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint16_t portChip,
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint32_t portChip,
              const struct PlugPen* pen, const struct PlugKeys* keys, bool spg110);
 void spgFree(struct Spg2xx* m);
 void spgReset(struct Spg2xx* m);

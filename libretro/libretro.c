@@ -31,6 +31,9 @@ static bool loaded;
 // Keys and values match saved configurations; labels are what the menu shows. The sections and their
 // order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator.
 static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ "arq_plug_smooth_speech", "Smooth Speech", NULL,
+		"Takes the robotic edge off the voice of units with a speech chip, such as storybooks. Off: the voice as it's stored.",
+		NULL, "audio", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_plug_left_stick_dpad", "Left Stick as D-Pad", NULL,
 		"The left stick presses the D-pad too. Off: the game ignores the left stick.",
 		NULL, "input", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
@@ -57,6 +60,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 
 static struct retro_core_option_v2_category categories[] = {
+	{ "audio", "Audio", "Sound filters." },
 	{ "input", "Input", "Controllers." },
 	{ NULL, NULL, NULL },
 };
@@ -325,6 +329,7 @@ void retro_run(void) {
 			held |= buttons[i].bit;
 		}
 	}
+	plug.plainSpeech = optionIs(environ_cb, "arq_plug_smooth_speech", "disabled");
 	plug.buttons = held;
 	plug.stick[0] = typing ? 0 : input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 	plug.stick[1] = typing ? 0 : input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);

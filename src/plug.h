@@ -109,6 +109,7 @@ struct Plug {
 	enum PlugKeyboard keyboard; // the unit's own, whose held keys are the bits above in typed
 	uint64_t typed;
 	bool touch; // the board has a touch panel: the stick points at it and A presses there
+	bool plainSpeech; // a player's choice: a speech chip's voice as it's coded, without the smoothing filter
 	// The last frame: width by height, 0RGB8888, a row each width pixels
 	uint32_t picture[PLUG_MAX_WIDTH * PLUG_MAX_HEIGHT];
 	unsigned width, height;

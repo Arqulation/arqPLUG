@@ -215,6 +215,7 @@ enum PlugPortChip {
 	PLUG_CHIP_FRAME_PULSE = 1 << 17, // GeneralPlus ARM: the panel tells of each frame on an interrupt pin
 	PLUG_CHIP_LENS = 1 << 18, // GeneralPlus ARM: a camera on the settings chip's bus
 	PLUG_CHIP_LENS_BESIDE = 1 << 19, // GeneralPlus ARM: a camera on two lines of its own
+	PLUG_CHIP_SPEECH = 1 << 20, // a speech decoder on the serial interface and port C
 };
 
 // A device that puts square waves on pins once another pin changes: the port (0-2), the starting pin,

@@ -624,6 +624,9 @@ OWN_BUTTONS = {
 	"tvtchsb": ((0, 0, 0xF7FF), {4: (2, 11)}),
 	"jak_sinv": (HIGH, {0: (0, 5), 1: (0, 6), 2: (0, 7), 3: (0, 8), 4: (0, 9), 5: (0, 10), 11: (0, 11)}),
 	"jak_tsm": ((0xFFF8, 0xFFFF, 0xFFFF), {4: (0, 2), 5: (0, 0), 6: (0, 1)}),
+	# the storybook: the page arrows on left and right and on L and R, its four colours from the top, its menu button and
+	# the one that reads the page. Up and down turn its wheel (spg2xx.c's wheelTurned)
+	"telestry": ((0x609F, 0xFFFF, 0xFFFF), {2: (0, 15), 3: (0, 12), 4: (0, 8), 5: (0, 9), 6: (0, 10), 7: (0, 11), 8: (0, 15), 9: (0, 12), 10: (0, 5), 11: (0, 6)}),
 	"tomycar": (HIGH, {2: (2, 8), 3: (2, 9), 4: (2, 11), 5: (2, 10), 6: (2, 6), 7: (2, 7), 8: (2, 5)}),
 	"wrlshunt": ((0x0001, 0x00FF, 0), {0: (1, 0), 1: (1, 1), 2: (1, 2), 3: (1, 3), 4: (1, 4), 5: (1, 5), 6: (1, 6), 7: (1, 7)}),
 }
@@ -848,6 +851,9 @@ CART_LISTS = ("jakks_gamekey_", "vii", "smarttv_cart", "telestory_cart", "icangu
 	"smartcycle_cart")
 CART_EEPROMS = {"rom_24lc04": 512}
 
+# A speech decoder on the serial interface (docs/notes/speech-chip.md)
+SPEECH_CHIPS = {"telestry"}
+
 # XaviX, MobiGo and Didj cartridges sit beside the console's own ROM, so a cartridge set loads its host's files as well.
 # A list several consoles share picks each cartridge's host by its compatibility, matched to the filter
 # each console's machine configuration sets on the list. The EEPROMs a cartridge carries (bytes).
@@ -1039,7 +1045,7 @@ def main():
 			sets.append((crc(name), 0 if parent == "0" else crc(parent), MOVED.get(name, (family_of(path),))[0], crc(OWN_MACHINES.get(name, machine)), crc(ports), crc(init),
 				SCRAMBLES.get(init, 0), SERIAL_IDS[name] + 1 if name in SERIAL_IDS else 0,
 				PULSE_ORDER.index(PULSES.get(name, PULSES.get(cls))) + 1 if name in PULSES or cls in PULSES else 0,
-				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES) | 524288 * (name in LENSES_BESIDE),
+				1 if name in KEY_CHIPS else 2 if cls in SEQUENCE_CHIPS else 12 if cls in REPLY_CHIPS else 16 if cls in CONTROLLER_CHIPS else 32 if cls in TOUCH_CHIPS else 64 if name in MICE else 128 if name in CHECK_CHIPS else 256 if name in MOTION_CAMERAS else 512 if name in VOICES else CLOCK_CHIPS.get(name, 0) | 4096 * (name in CARDS) | 8192 * (name in ON_THEIR_SIDE) | 16384 * (name in LOCKED) | 32768 * (name in CELLS) | 65536 * (name in ON_THE_OTHER) | 131072 * (name in FRAME_PULSES) | 262144 * (name in LENSES) | 524288 * (name in LENSES_BESIDE) | 1048576 * (name in SPEECH_CHIPS),
 				set_flags, first, len(steps), port_table.index(entry), board_table.index(board),
 				PEN_ORDER.index(PENS[name]) + 1 if name in PENS else 0,
 				KEY_ORDER.index(KEYS.get(name) or KEYS[ports]) + 1 if name in KEYS or ports in KEYS else 0,

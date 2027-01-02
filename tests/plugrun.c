@@ -12,6 +12,7 @@
 // starts from one, its frames numbered on from where it was saved (so <frames> is still the last one).
 // PLUG_RUN_AHEAD=n runs n more frames after each and goes back, as a frontend's run-ahead does: nothing may change by it.
 // PLUG_RESET=frame resets the unit before that frame, as the player's reset does.
+// PLUG_PLAIN_SPEECH=1 leaves a speech chip's voice without its smoothing filter.
 // PLUG_CLOCK=n is the time a unit's clock starts at, in seconds from 1 January 2005.
 // PLUG_TIME=1 prints the milliseconds a frame takes, PLUG_INTERPRET=1 turns the recompiler off and PLUG_HELPERS=n
 // sets how many threads may help the GPL16250 draw, 0 for none.
@@ -121,6 +122,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	unsigned long const frames = strtoul(argv[2], NULL, 10);
+	plug.plainSpeech = getenv("PLUG_PLAIN_SPEECH") != NULL;
 	const char* const every = getenv("PLUG_PPM_EVERY");
 	unsigned long const step = every ? strtoul(every, NULL, 10) : 0;
 	uLong sound = crc32(0, Z_NULL, 0);

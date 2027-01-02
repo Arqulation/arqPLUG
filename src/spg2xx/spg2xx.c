@@ -17,7 +17,7 @@ enum {
 	IO_ADC_DATA = 0x27, IO_NTSC_PAL = 0x2B, IO_RANDOM = 0x2C, IO_FIQ_SELECT = 0x2E,
 	IO_DS = 0x2F, IO_UART_STATUS = 0x31, IO_UART_TX = 0x35, IO_UART_RX = 0x36, IO_SPI_CTRL = 0x40, IO_SPI_TX_STATUS = 0x41,
 	IO_SPI_TX = 0x42, IO_SPI_RX_STATUS = 0x43, IO_SPI_RX = 0x44, IO_SPI_MISC = 0x45, IO_SIO_SETUP = 0x50,
-	IO_SIO_STATUS = 0x51,
+	IO_SIO_STATUS = 0x51, IO_SIO_CONTROL = 0x52, IO_SIO_DATA = 0x54,
 	// Video registers (0x2800 on)
 	V_LINE = 0x38, V_INT_ENABLE = 0x62, V_INT_STATUS = 0x63, V_SPRITE_CTRL = 0x42,
 };
@@ -103,6 +103,8 @@ static bool drivenLow(const struct SpgState* s, unsigned pin) {
 	return (r[2] & ~level) >> (pin - 1) % 16 & 1;
 }
 
+static bool speechWave(const struct SpgState* s);
+
 static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	uint16_t const* const r = &m->s.io[1 + 5 * port];
 	uint16_t const buffer = r[1], dir = r[2], attr = r[3], special = r[4];
@@ -141,6 +143,10 @@ static uint16_t portPins(struct Spg2xx* m, unsigned port) {
 	}
 	if ((m->portChip & PLUG_CHIP_REPLY) && port == 2) {
 		in = (uint16_t) ((in & ~0x200u) | (m->s.replyOut >> m->s.replyBits & 1) << 9);
+	}
+	if ((m->portChip & PLUG_CHIP_SPEECH) && port == 2) {
+		bool const bit = m->s.speechOut << m->s.speechBit & 0x8000;
+		in = (uint16_t) ((in & ~0xC00u) | (speechWave(&m->s) ? 0x400 : 0) | (bit ? 0x800 : 0));
 	}
 	if ((m->portChip & PLUG_CHIP_CONTROLLERS) && port == 0) {
 		struct SpgState* const s = &m->s;
@@ -354,6 +360,25 @@ static void replyWritten(struct SpgState* s) {
 	}
 	s->replyClock = clock;
 	s->replySelect = select;
+}
+
+// The speech chip's lines on port C (docs/notes/speech-chip.md): the program lets go of C11 and clocks the
+// status in on it with C12, high bit first. C10 carries a square wave off the chip's clock.
+static void speechWritten(struct SpgState* s) {
+	uint16_t const* const r = &s->io[11];
+	bool const clock = (r[1] ^ (r[2] & ~r[3])) >> 12 & 1, driven = r[2] >> 11 & 1;
+	if (!driven && s->speechDriven) {
+		s->speechOut = speechStatus(&s->speech);
+		s->speechBit = 0;
+	} else if (clock && !s->speechClock && s->speechBit < 15) {
+		s->speechBit++;
+	}
+	s->speechClock = clock;
+	s->speechDriven = driven;
+}
+
+static bool speechWave(const struct SpgState* s) {
+	return s->clock / (4u * s->speech.divider + 4u) & 1;
 }
 
 // A PS/2 keyboard on port C (docs/notes/keyboard.md): C0 its clock and C1 its data, each pulled low by
@@ -722,6 +747,9 @@ static void portWritten(struct Spg2xx* m, unsigned port) {
 	if ((m->portChip & PLUG_CHIP_REPLY) && port == 2) {
 		replyWritten(&m->s);
 	}
+	if ((m->portChip & PLUG_CHIP_SPEECH) && port == 2) {
+		speechWritten(&m->s);
+	}
 	if ((m->portChip & PLUG_CHIP_KEYBOARD) && port == 2) {
 		keyboardWritten(&m->s);
 	}
@@ -953,6 +981,15 @@ static void ioWrite(struct Spg2xx* m, unsigned r, uint16_t v) {
 		// The serial interface: bit 10 starts it, and it's ready (status bit 15) at once
 		s->io[r] = v;
 		s->io[IO_SIO_STATUS] = (v & 0x0400) ? 0x8000 : 0;
+		if (v & 0x0400) {
+			speechControl(&s->speech, s->io[IO_SIO_CONTROL]);
+		}
+		return;
+	case IO_SIO_DATA:
+		s->io[r] = v;
+		if (m->portChip & PLUG_CHIP_SPEECH) {
+			speechWord(&s->speech, v);
+		}
 		return;
 	case IO_INT_STATUS:
 		s->io[r] &= (uint16_t) ~v;
@@ -1582,7 +1619,7 @@ static void drawLine(struct Spg2xx* m, unsigned line) {
 }
 
 bool spgInit(struct Spg2xx* m, uint16_t* rom, uint32_t words, const struct PlugBoard* board,
-             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint16_t portChip,
+             const struct PlugPorts* ports, uint8_t serialPort, const struct PlugPulse* pulse, uint32_t portChip,
              const struct PlugPen* pen, const struct PlugKeys* keys, bool spg110) {
 	memset(m, 0, sizeof *m);
 	m->spg110 = spg110;
@@ -1677,6 +1714,21 @@ void spgReset(struct Spg2xx* m) {
 	spgCpuReset(m, &s->cpu);
 }
 
+// The storybook's wheel, two switches on port A a quarter of a turn apart: up and down turn it while they're held
+static uint16_t wheelTurned(struct SpgState* s, uint16_t buttons) {
+	enum { WHEEL_FRAMES = 6 };
+	if (!(buttons & (PLUG_UP | PLUG_DOWN))) {
+		s->wheelWait = 0;
+	} else if (s->wheelWait) {
+		s->wheelWait--;
+	} else {
+		s->wheel = (s->wheel + ((buttons & PLUG_DOWN) ? 1 : 3)) & 3;
+		s->wheelWait = WHEEL_FRAMES - 1;
+	}
+	static uint16_t const places[4] = { 0, 0x2000, 0x6000, 0x4000 };
+	return places[s->wheel];
+}
+
 void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 	memcpy(m->pins, m->ports->idle, sizeof m->pins);
 	m->extra = 0;
@@ -1705,6 +1757,9 @@ void spgButtons(struct Spg2xx* m, uint16_t buttons, const int16_t stick[2]) {
 		if ((buttons >> i & 1) && m->ports->port[i] < 3 && !m->ports->row[i]) {
 			m->pins[m->ports->port[i]] ^= m->ports->mask[i];
 		}
+	}
+	if (m->portChip & PLUG_CHIP_SPEECH) {
+		m->pins[0] ^= wheelTurned(&m->s, buttons);
 	}
 	// The D-pad, held, pushes the stick all the way over
 	int const x = (buttons & PLUG_LEFT) ? -32768 : (buttons & PLUG_RIGHT) ? 32767 : stick[0];
