@@ -880,6 +880,7 @@ static uint32_t ioReadInner(struct S29* m, uint32_t a) {
 		if (a == 0x08040000) return s->lcd;
 		if (a >= 0x08070000 && a < 0x08070100) return s->miu[(a & 0xFF) / 4];
 		break;
+	case 0x08210018: return s->csiClock;
 	case 0x082100E4: return s->timerClock;
 	}
 	if (a >= 0x08060000 && a < 0x08060080) {
@@ -1103,6 +1104,7 @@ static void ioWriteInner(struct S29* m, uint32_t a, uint32_t v, uint32_t mask) {
 			return;
 		}
 		break;
+	case 0x08210018: merge(&s->csiClock, v, mask); return;
 	case 0x082100E4: merge(&s->timerClock, v, mask & 0xFFFF); return;
 	}
 	if (a >= 0x0821006C && a <= 0x08210080) {
@@ -1495,6 +1497,44 @@ static void camFrame(struct S29* m) {
 	}
 }
 
+// What an ordinary camera sees: sky, grass and a smiling face that the stick moves about. The picture is RGB565 with
+// control bit 19 set, as the viewfinder wants it, else pairs of pixels with a shared colour (Y, Cb, Y, Cr), as a
+// photo to be compressed is
+static uint32_t sceneColour(const struct S29* m, int x, int y, int w, int h) {
+	int const r = h / 4, dx = x - w / 2 - m->aim[0] * (w / 2 - r) / 32768, dy = y - h / 2 - m->aim[1] * (h / 2 - r) / 32768;
+	int const away = dx * dx + dy * dy, eye = (dx < 0 ? -dx : dx) - r * 3 / 8;
+	if (away <= r * r) {
+		bool const eyes = eye * eye * 4 + (dy + r / 4) * (dy + r / 4) <= r * r / 36;
+		bool const smile = dy > r / 5 && away <= r * r * 4 / 9 && away >= r * r * 11 / 36;
+		return eyes || smile || away >= r * r * 15 / 16 ? 0x402010 : 0xF8D040;
+	}
+	return y > h * 2 / 3 ? 0x309830 : 0x4090E0 + (uint32_t) (y * 90 / h) * 0x010100;
+}
+
+static void cameraView(struct S29* m) {
+	uint32_t const* const r = m->s.csi;
+	unsigned const w = r[0x38 / 4] & 0x7FE, h = r[0x38 / 4] >> 16 & 0x7FF;
+	uint32_t const at = r[0x20 / 4] & (m->ramSize - 1) & ~1u;
+	if (!(r[0] & m->s.csiClock & 1) || !w || !h || w > 640 || h > 480 || at + w * h * 2 > m->ramSize) {
+		return;
+	}
+	uint8_t* p = m->ram + at;
+	for (unsigned y = 0; y < h; y++) {
+		for (unsigned x = 0; x < w; x++, p += 2) {
+			uint32_t const c = sceneColour(m, (int) x, (int) y, (int) w, (int) h);
+			int const red = c >> 16 & 0xFF, green = c >> 8 & 0xFF, blue = c & 0xFF;
+			if (r[0] & 1u << 19) {
+				unsigned const v = (unsigned) (red >> 3 << 11 | green >> 2 << 5 | blue >> 3);
+				p[0] = (uint8_t) v;
+				p[1] = (uint8_t) (v >> 8);
+			} else {
+				p[0] = (uint8_t) ((77 * red + 150 * green + 29 * blue) >> 8);
+				p[1] = (uint8_t) ((x & 1 ? 128 * red - 107 * green - 21 * blue : 128 * blue - 43 * red - 85 * green) / 256 + 128);
+			}
+		}
+	}
+}
+
 unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned soundMax) {
 	m->sound = sound;
 	m->soundFrames = 0;
@@ -1503,6 +1543,9 @@ unsigned s29RunFrame(struct S29* m, uint32_t* picture, int16_t* sound, unsigned 
 	for (unsigned line = 0; line < lines; line++) {
 		m->s.line = line;
 		if (line == 0) {
+			if (!m->i2cBytes) {
+				cameraView(m);
+			}
 			if (m->s.csiCapture) {   // the frame asked for has come in
 				m->s.csiCapture = false;
 				if (m->i2cBytes) camFrame(m);

@@ -49,6 +49,7 @@ struct S29State {
 	uint32_t sd[8];        // the SD controller's registers
 	uint32_t spi[0x10];    // the SPI controller's registers
 	uint32_t csi[0x40];    // the camera interface's registers
+	uint32_t csiClock;     // its clock, on with bit 0
 	bool csiCapture;       // a frame asked for
 	uint32_t nf[0x10];     // the NAND controller's registers, by word
 	uint32_t nfAt;         // the chip's read pointer, a byte in its raw image (pages with their spares)
