@@ -105,6 +105,7 @@ match that voice too.
 
 **The unit's controls.** All are on the SPG2xx's ports, and MAME 0.289 has the buttons only. The wheel is two switches on
 A13 and A14, a quarter of a turn apart, and the program counts a click for every four steps. It counts once the player
-has chosen to read alone (the yellow button, after the story's own choice), and each click moves one word on or back. C2
+has chosen to read alone (the yellow button, after the story's own choice), and each click moves one word on or back. The
+Read To Me button says the word then, and does nothing on a page that's read out. C2
 is a slide switch, high at rest. When it moves, the program asks whether to go on with the TV or without, and without it
 the picture stays white. A hidden test screen shows the wheel's count.
