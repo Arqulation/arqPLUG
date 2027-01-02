@@ -553,6 +553,11 @@ BANKS = {
 	"spg2xx_game_marc101_state": lines("B", (0, 22, "RTH"), (1, 23, "RTH"), (12, 24, "RTH")),
 	"spg2xx_game_marc250_state": lines("B", (0, 22, "RH"), (1, 23, "RH"), (12, 24, "RH"), (11, 25, "RH"), (2, 26, "RH")),
 }
+# The sets wired otherwise than their class. This one's ROM is twice the size it needs, and its second line drives two
+# of the ROM's, which skips the half that isn't used
+SET_BANKS = {
+	"lx_jg7415": lines("B", (0, 22, ""), (1, 23, ""), (1, 24, ""), (2, 25, ""), (3, 26, "")),
+}
 NO_BANK = ()
 
 # The V-Tac sets' serial ID chips (docs/notes/serial-id.md): the port each one's on (0-2)
@@ -1032,7 +1037,7 @@ def main():
 					board["map"] = cls + "::" + board["map"].split("::")[-1]
 				board["eeprom"] = board["eeprom"] or I2C_REGISTERS.get(cls, 0)
 				wiring = eeprom_wiring(board, text + base_text) if board["eeprom"] or board["microwire"] else (2, 0, 1, 0, 0)
-				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text, resolve_ports(blocks, ports) if ports in blocks else {}), cls in BANKS) + wiring + (BANKS.get(cls, NO_BANK),)
+				board = board_entry(board, maps, base_maps, adc_axes(board, text + base_text, resolve_ports(blocks, ports) if ports in blocks else {}), cls in BANKS) + wiring + (SET_BANKS.get(name, BANKS.get(cls, NO_BANK)),)
 				if name in OWN_RAMS:
 					board = board[:2] + OWN_RAMS[name] + board[4:]
 				if name in OWN_EEPROMS:
