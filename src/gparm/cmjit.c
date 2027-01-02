@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "cmjit-internal.h"
+#include "codemem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -488,7 +489,7 @@ bool cmJitCreate(struct GpArm* m) {
 		perfMap = fopen(name, "w");
 	}
 	bool const all = j->sites && j->blocks && j->links && j->entries && j->segments && j->lines;
-	void* const code = all ? mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
+	void* const code = all ? mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0) : MAP_FAILED;
 	if (code == MAP_FAILED) {
 		cmJitDestroy(m);
 		return false;
@@ -503,7 +504,10 @@ bool cmJitCreate(struct GpArm* m) {
 	}
 	j->code = code;
 	j->codeEnd = j->code + CODE_SIZE;
-	if (!cmBackendInit(j)) {
+	codeMemWrite();
+	bool const ready = cmBackendInit(j);
+	codeMemRun();
+	if (!ready) {
 		cmJitDestroy(m);
 		return false;
 	}
@@ -692,7 +696,10 @@ static struct Block* compile(struct GpArm* m, uint32_t address) {
 	*b = (struct Block) { .key = address, .start = start, .end = start + (end - address), .count = (uint16_t) count };
 	struct JitLink links[MAX_LINKS];
 	int linkCount;
-	if (!cmBackendCompile(j, b, insts, live, links, &linkCount)) return NULL;
+	codeMemWrite();
+	bool const compiled = cmBackendCompile(j, b, insts, live, links, &linkCount);
+	codeMemRun();
+	if (!compiled) return NULL;
 	b->valid = true;
 	uint32_t const index = j->blockCount++;
 	for (uint32_t line = b->start >> 8; line <= (b->end - 1) >> 8; line++) {

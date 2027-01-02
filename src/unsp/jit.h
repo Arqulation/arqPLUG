@@ -14,7 +14,10 @@
 // just before an instruction that would do anything else (a register, an interrupt enable, code being overwritten) for
 // the interpreter to run that one.
 
-#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32) && !defined(__APPLE__)
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32) && (!defined(__APPLE__) || TARGET_OS_OSX)
 #define UNSP_JIT 1
 #else
 #define UNSP_JIT 0

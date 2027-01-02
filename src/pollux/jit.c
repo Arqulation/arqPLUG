@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "jit-internal.h"
+#include "codemem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,10 @@ void jitNameCode(const void* start, const void* end, const char* name) {
 static bool compileBlock(struct PlxJit* j, int core, struct Block* b, const struct Inst* insts, struct JitLink* links, int* linkCount) {
 #ifdef PLX_NATIVE
 	if (j->native) {
-		return backendCompile(j, core, b, insts, links, linkCount);
+		codeMemWrite();
+		bool const ok = backendCompile(j, core, b, insts, links, linkCount);
+		codeMemRun();
+		return ok;
 	}
 #endif
 	return opsCompile(j, core, b, insts, links, linkCount);
@@ -40,7 +44,9 @@ static bool compileBlock(struct PlxJit* j, int core, struct Block* b, const stru
 static void patchJump(const struct PlxJit* j, uint8_t* site, const void* target) {
 #ifdef PLX_NATIVE
 	if (j->native) {
+		codeMemWrite();
 		backendPatchJump(site, target);
+		codeMemRun();
 		return;
 	}
 #endif
@@ -63,12 +69,15 @@ static void freeCode(struct PlxJit* j) {
 static bool startCode(struct PlxJit* j, bool native) {
 #ifdef PLX_NATIVE
 	if (native) {
-		void* const code = mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		void* const code = mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 		if (code != MAP_FAILED) {
 			j->code = code;
 			j->codeEnd = j->code + CODE_SIZE;
 			j->native = true;
-			if (backendInit(j)) {
+			codeMemWrite();
+			bool const ok = backendInit(j);
+			codeMemRun();
+			if (ok) {
 				return true;
 			}
 			freeCode(j);

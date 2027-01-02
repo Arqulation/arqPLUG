@@ -4,6 +4,7 @@
  */
 #include "../cmjit-internal.h"
 #include "a64/emit.h"
+#include "codemem.h"
 
 #include <string.h>
 
@@ -40,14 +41,16 @@ enum { CC_EXCEPTION = 32 };   // (addresses from 0xFFFFFFE0 on end an exception)
 static uint32_t regOffset(int r) { return (uint32_t) (offsetof(struct GpArm, s.cpu) + offsetof(struct GpArmCpu, r) + 4 * (size_t) r); }
 
 static void flushCode(void* start, void* end) {
-	__builtin___clear_cache((char*) start, (char*) end);
+	codeMemFlush((char*) start, (char*) end);
 }
 
 void cmBackendPatchJump(uint8_t* site, const void* target) {
+	codeMemWrite();
 	uint32_t const jump = 0x14000000;
 	memcpy(site, &jump, 4);
 	patchBranch(site, target);
 	flushCode(site, site + 4);
+	codeMemRun();
 }
 
 static uint8_t* cbzX(struct Emitter* e, int rt, const void* target) {
